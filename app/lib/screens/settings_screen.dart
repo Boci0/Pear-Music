@@ -16,6 +16,7 @@ import '../widgets/pear_switch_tile.dart';
 import '../widgets/about_dialog.dart';
 import '../widgets/audio_engine_card.dart';
 import '../widgets/filter_pill.dart';
+import '../widgets/player/equalizer_dialog.dart';
 import '../widgets/player/player_controls.dart';
 import '../widgets/immersion_filter.dart';
 import '../widgets/player/visualizer_permission.dart';
@@ -118,6 +119,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
               TactileFeedback.selection();
               await identity.setLoudnessNormalization(val);
               await controller.player.setLoudnessNormalization(val);
+            },
+          ),
+          const Divider(height: 1),
+          ListenableBuilder(
+            listenable: controller.player,
+            builder: (context, _) {
+              final player = controller.player;
+              return ListTile(
+                leading: const Icon(Icons.tune_rounded),
+                title: const Text('Equalizer'),
+                subtitle: Text(
+                  player.equalizerEnabled
+                      ? 'On (${player.equalizerPresetLabel})'
+                      : 'Off',
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () {
+                  TactileFeedback.selection();
+                  showEqualizerDialog(context, player);
+                },
+              );
             },
           ),
           const Divider(height: 1),
@@ -262,10 +284,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const Divider(height: 1),
           PearSwitchTile(
-            secondary: const Icon(Icons.auto_awesome_rounded),
-            title: const Text('Sparks on the beat'),
+            secondary: const Icon(Icons.grain_rounded),
+            title: const Text('Reactive dot plane'),
             subtitle: const Text(
-              'Small sparks float up from the bottom on kicks and snares',
+              'Architectural dotted plane that ripples with bass, snares, and highs',
             ),
             value: identity.beatSparks,
             onChanged: identity.synthesizerBar

@@ -15,6 +15,7 @@ import '../widgets/player/player_artwork.dart';
 import '../widgets/player/player_desktop_body.dart';
 import '../widgets/player/player_landscape_body.dart';
 import '../widgets/player/player_stage_body.dart';
+import '../widgets/player/equalizer_dialog.dart';
 import '../widgets/player/playback_speed_dialog.dart';
 import '../widgets/player/queue_bottom_sheet.dart';
 import '../widgets/player/sleep_timer_dialog.dart';
@@ -248,6 +249,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                 : null,
             leading: BackButton(onPressed: close),
             actions: [
+              EqualizerButton(player: player),
               PlaybackSpeedButton(player: player),
               SleepTimerButton(player: player),
               StreamQualityInfoButton(player: player),

@@ -14,6 +14,7 @@ import '../screens/playlist_detail_screen.dart';
 import '../widgets/import_export_sheet.dart';
 import '../widgets/pear_page_route.dart';
 import '../widgets/pear_sheet.dart';
+import '../widgets/player/equalizer_dialog.dart';
 import '../widgets/player/lyric_sync_sheet.dart';
 import '../widgets/player/playback_speed_dialog.dart';
 import '../widgets/player/queue_bottom_sheet.dart';
@@ -511,6 +512,9 @@ Future<HttpServer?> startTestControl(
                   unawaited(showSleepTimerDialog(ctx, player));
                 case 'speed':
                   unawaited(showPlaybackSpeedDialog(ctx, player));
+                case 'eq':
+                case 'equalizer':
+                  unawaited(showEqualizerDialog(ctx, player));
                 case 'playlist':
                   unawaited(
                     showPlaylistOptionsFor(ctx, controller.playlists.first),

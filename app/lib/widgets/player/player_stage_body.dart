@@ -16,6 +16,7 @@ import '../../theme/glass.dart';
 import '../pear_app_bar.dart';
 import '../song_tile.dart';
 import '../tactile_button.dart';
+import 'equalizer_dialog.dart';
 import 'lyric_sync_sheet.dart';
 import 'lyrics_view.dart';
 import 'playback_speed_dialog.dart';
@@ -596,6 +597,8 @@ class StageToolsRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final speed = context.select<PlayerService, double>((p) => p.speed);
+    final eqEnabled =
+        context.select<PlayerService, bool>((p) => p.equalizerEnabled);
     final isStream = song.sourceDeviceId == 'stream';
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceAround,
@@ -612,6 +615,12 @@ class StageToolsRow extends StatelessWidget {
           active: speed != 1.0,
           caption: speed == 1.0 ? null : '${_speedLabel(speed)}×',
           onTap: () => showPlaybackSpeedDialog(context, player),
+        ),
+        StageToolIcon(
+          icon: Icons.equalizer_rounded,
+          tooltip: 'Equalizer',
+          active: eqEnabled,
+          onTap: () => showEqualizerDialog(context, player),
         ),
         isStream
             ? StageToolIcon(

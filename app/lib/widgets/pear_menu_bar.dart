@@ -7,6 +7,7 @@ import '../controllers/app_controller.dart';
 import '../services/player_service.dart';
 import 'about_dialog.dart';
 import 'import_export_sheet.dart';
+import 'player/equalizer_dialog.dart';
 import 'player/playback_speed_dialog.dart';
 
 /// Classic desktop menu bar for wide windows. Deliberately app-level only:
@@ -158,6 +159,12 @@ class PearMenuBar extends StatelessWidget {
                 child: const Text('Endless Play'),
               ),
               const Divider(height: 1),
+              MenuItemButton(
+                style: _itemStyle,
+                leadingIcon: const Icon(Icons.equalizer_rounded, size: 16),
+                onPressed: () => showEqualizerDialog(context, player),
+                child: const Text('Equalizer...'),
+              ),
               MenuItemButton(
                 style: _itemStyle,
                 leadingIcon: const Icon(Icons.speed_rounded, size: 16),

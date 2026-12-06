@@ -3,6 +3,7 @@ part of '../player_service.dart';
 mixin _PlayerPlayback
     on
         ChangeNotifier,
+        _PlayerEqualizer,
         _PlayerCrossfade,
         _PlayerLive,
         _PlayerRecommendations,
@@ -31,7 +32,10 @@ mixin _PlayerPlayback
   abstract Timer? _saveVolumeDebounceTimer;
   void _setPlaybackError(PlaybackError error);
   set _songGain(double value);
+  @override
+  set _androidEqActivated(bool value);
   void _syncEngineLoop();
+  @override
   abstract double _userVolume;
   PearAudioHandler? get audioHandler;
   void cancelSleepTimer();
@@ -56,6 +60,11 @@ mixin _PlayerPlayback
     _openPending = true;
     try {
       await _player.setAudioSource(source).timeout(limit);
+      final eq = _androidEqualizer;
+      if (eq != null) {
+        _androidEqActivated = true;
+        unawaited(_syncAndroidEqualizerInstance(eq, force: true));
+      }
     } on TimeoutException {
       if (attempt != _openAttempt) {
         throw PlayerInterruptedException('a newer song was opened');
@@ -1179,6 +1188,9 @@ mixin _PlayerPlayback
     _userVolume = clamped;
     volumeNotifier.value = clamped;
     await _player.setVolume(_effectiveVolume);
+    if (_androidEqualizer != null && _eqEnabled && _eqPreampDb > 0.05) {
+      unawaited(_enqueueEngineApply());
+    }
     _saveVolumeDebounceTimer?.cancel();
     _saveVolumeDebounceTimer = Timer(
       const Duration(milliseconds: 400),

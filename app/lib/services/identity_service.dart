@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/song.dart';
+import 'equalizer.dart';
 import 'stream_cache_manager.dart';
 import 'youtube_search_service.dart';
 import 'debug_log.dart';
@@ -38,6 +39,13 @@ class IdentityService extends ChangeNotifier {
   static const _popLyricsKey = 'peerm_pop_lyrics';
   static const _playbackVolumeKey = 'peerm_playback_volume';
   static const _playbackSpeedKey = 'peerm_playback_speed';
+  static const _equalizerEnabledKey = 'peerm_eq_enabled';
+  static const _equalizerPresetKey = 'peerm_eq_preset';
+  static const _equalizerBandsKey = 'peerm_eq_bands';
+  static const _equalizerBandCountKey = 'peerm_eq_band_count';
+  static const _equalizerPreampKey = 'peerm_eq_preamp';
+  static const _equalizerAutoHeadroomKey = 'peerm_eq_auto_headroom';
+  static const _equalizerCustomPresetsKey = 'peerm_eq_custom_presets';
   static const _extendedSearchKey = 'peerm_extended_search';
   static const _backupEngineKey = 'peerm_backup_engine';
   static const _fastEngineKey = 'peerm_fast_engine';
@@ -75,6 +83,13 @@ class IdentityService extends ChangeNotifier {
   late bool _popLyrics;
   late double _playbackVolume;
   late double _playbackSpeed;
+  late bool _equalizerEnabled;
+  late String _equalizerPreset;
+  late int _equalizerBandCount;
+  late List<double> _equalizerBands;
+  late double _equalizerPreampDb;
+  late bool _equalizerAutoHeadroom;
+  late List<CustomEqualizerPreset> _customEqualizerPresets;
   late bool _extendedSearch;
   late bool _backupEngine;
   late bool _fastEngine;
@@ -175,6 +190,29 @@ class IdentityService extends ChangeNotifier {
     _popLyrics = _prefs.getBool(_popLyricsKey) ?? false;
     _playbackVolume = _prefs.getDouble(_playbackVolumeKey) ?? 0.75;
     _playbackSpeed = _prefs.getDouble(_playbackSpeedKey) ?? 1.0;
+    _equalizerEnabled = _prefs.getBool(_equalizerEnabledKey) ?? false;
+    _equalizerPreset =
+        _prefs.getString(_equalizerPresetKey) ?? EqualizerProfile.flatPresetId;
+    final rawCount = _prefs.getInt(_equalizerBandCountKey);
+    final defaultBandCount = (!kIsWeb && Platform.isAndroid)
+        ? EqualizerProfile.compactBandCount
+        : EqualizerProfile.studioBandCount;
+    _equalizerBandCount = rawCount == null
+        ? defaultBandCount
+        : (rawCount == EqualizerProfile.compactBandCount
+              ? EqualizerProfile.compactBandCount
+              : EqualizerProfile.studioBandCount);
+    _equalizerBands = _readEqualizerBands(
+      _prefs.getString(_equalizerBandsKey),
+      bandCount: _equalizerBandCount,
+    );
+    _equalizerPreampDb = (_prefs.getDouble(_equalizerPreampKey) ?? 0.0)
+        .clamp(EqualizerProfile.minPreampDb, EqualizerProfile.maxPreampDb)
+        .toDouble();
+    _equalizerAutoHeadroom = _prefs.getBool(_equalizerAutoHeadroomKey) ?? false;
+    _customEqualizerPresets = _readCustomEqualizerPresets(
+      _prefs.getString(_equalizerCustomPresetsKey),
+    );
     _extendedSearch = _prefs.getBool(_extendedSearchKey) ?? false;
     YouTubeSearchService.allowVideoResults = _extendedSearch;
     _backupEngine = _prefs.getBool(_backupEngineKey) ?? true;
@@ -520,6 +558,148 @@ class IdentityService extends ChangeNotifier {
     if ((_playbackSpeed - clamped).abs() < 0.01) return;
     _playbackSpeed = clamped;
     await _prefs.setDouble(_playbackSpeedKey, clamped);
+    notifyListeners();
+  }
+
+  static List<double> _readEqualizerBands(
+    String? raw, {
+    required int bandCount,
+  }) {
+    if (raw == null || raw.isEmpty) {
+      return EqualizerProfile.sanitizeBands(null, bandCount: bandCount);
+    }
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        final parsed = decoded
+            .map((e) => e is num ? e.toDouble() : 0.0)
+            .toList();
+        if (parsed.length != bandCount && parsed.isNotEmpty) {
+          return EqualizerProfile.resampleBands(parsed, toBandCount: bandCount);
+        }
+        return EqualizerProfile.sanitizeBands(parsed, bandCount: bandCount);
+      }
+    } catch (_) {}
+    return EqualizerProfile.sanitizeBands(null, bandCount: bandCount);
+  }
+
+  static List<CustomEqualizerPreset> _readCustomEqualizerPresets(String? raw) {
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        final out = <CustomEqualizerPreset>[];
+        for (final item in decoded) {
+          final parsed = CustomEqualizerPreset.fromJson(item);
+          if (parsed != null) out.add(parsed);
+        }
+        return out;
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  bool get equalizerEnabled => _equalizerEnabled;
+  String get equalizerPreset => _equalizerPreset;
+  int get equalizerBandCount => _equalizerBandCount;
+  List<double> get equalizerBands => List<double>.unmodifiable(_equalizerBands);
+  double get equalizerPreampDb => _equalizerPreampDb;
+  bool get equalizerAutoHeadroom => _equalizerAutoHeadroom;
+  List<CustomEqualizerPreset> get customEqualizerPresets =>
+      List<CustomEqualizerPreset>.unmodifiable(_customEqualizerPresets);
+
+  static bool _customPresetsEqual(
+    List<CustomEqualizerPreset> a,
+    List<CustomEqualizerPreset> b,
+  ) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final pa = a[i];
+      final pb = b[i];
+      if (pa.id != pb.id ||
+          pa.name != pb.name ||
+          (pa.preampDb - pb.preampDb).abs() >= 0.01 ||
+          pa.gains.length != pb.gains.length) {
+        return false;
+      }
+      for (var j = 0; j < pa.gains.length; j++) {
+        if ((pa.gains[j] - pb.gains[j]).abs() >= 0.01) return false;
+      }
+    }
+    return true;
+  }
+
+  Future<void> setEqualizerState({
+    required bool enabled,
+    required String preset,
+    required List<double> bands,
+    int? bandCount,
+    double? preampDb,
+    bool? autoHeadroom,
+    List<CustomEqualizerPreset>? customPresets,
+  }) async {
+    final targetCount = bandCount ?? _equalizerBandCount;
+    final sanitized = EqualizerProfile.sanitizeBands(
+      bands,
+      bandCount: targetCount,
+    );
+    final nextPreamp = (preampDb ?? _equalizerPreampDb)
+        .clamp(EqualizerProfile.minPreampDb, EqualizerProfile.maxPreampDb)
+        .toDouble();
+    final nextAutoHeadroom = autoHeadroom ?? _equalizerAutoHeadroom;
+    final nextCustom = customPresets ?? _customEqualizerPresets;
+
+    final enabledChanged = _equalizerEnabled != enabled;
+    final presetChanged = _equalizerPreset != preset;
+    final countChanged = _equalizerBandCount != targetCount;
+    final preampChanged = (_equalizerPreampDb - nextPreamp).abs() >= 0.01;
+    final headroomChanged = _equalizerAutoHeadroom != nextAutoHeadroom;
+    final customChanged = !_customPresetsEqual(_customEqualizerPresets, nextCustom);
+    var bandsChanged = _equalizerBands.length != sanitized.length;
+    if (!bandsChanged) {
+      for (var i = 0; i < sanitized.length; i++) {
+        if ((_equalizerBands[i] - sanitized[i]).abs() >= 0.01) {
+          bandsChanged = true;
+          break;
+        }
+      }
+    }
+    if (!enabledChanged &&
+        !presetChanged &&
+        !countChanged &&
+        !preampChanged &&
+        !headroomChanged &&
+        !customChanged &&
+        !bandsChanged) {
+      return;
+    }
+    _equalizerEnabled = enabled;
+    _equalizerPreset = preset;
+    _equalizerBandCount = targetCount;
+    _equalizerBands = sanitized;
+    _equalizerPreampDb = nextPreamp;
+    _equalizerAutoHeadroom = nextAutoHeadroom;
+    if (customChanged) {
+      _customEqualizerPresets = List<CustomEqualizerPreset>.from(nextCustom);
+    }
+    final writes = <Future<bool>>[
+      if (enabledChanged) _prefs.setBool(_equalizerEnabledKey, enabled),
+      if (presetChanged) _prefs.setString(_equalizerPresetKey, preset),
+      if (countChanged) _prefs.setInt(_equalizerBandCountKey, targetCount),
+      if (bandsChanged) _prefs.setString(_equalizerBandsKey, jsonEncode(sanitized)),
+      if (preampChanged) _prefs.setDouble(_equalizerPreampKey, nextPreamp),
+      if (headroomChanged)
+        _prefs.setBool(_equalizerAutoHeadroomKey, nextAutoHeadroom),
+      if (customChanged)
+        _prefs.setString(
+          _equalizerCustomPresetsKey,
+          jsonEncode(_customEqualizerPresets.map((e) => e.toJson()).toList()),
+        ),
+    ];
+    if (writes.isNotEmpty) {
+      await Future.wait(writes);
+    }
     notifyListeners();
   }
 

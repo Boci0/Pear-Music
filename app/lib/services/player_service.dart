@@ -6,6 +6,7 @@ import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart' show PaintingBinding;
 import 'package:just_audio/just_audio.dart';
+import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 import 'package:path/path.dart' as p;
 import 'package:permission_handler/permission_handler.dart';
 
@@ -13,6 +14,7 @@ import '../models/song.dart';
 import 'artwork_palette.dart';
 import 'artwork_service.dart';
 import 'debug_log.dart';
+import 'equalizer.dart';
 import 'growing_file_audio_source.dart';
 import 'history_service.dart';
 import 'identity_service.dart';
@@ -43,6 +45,8 @@ part 'player_service/recommendations.dart';
 part 'player_service/live.dart';
 
 part 'player_service/crossfade.dart';
+
+part 'player_service/equalizer.dart';
 
 /// How the queue advances when a track ends or the user skips.
 enum LoopSetting { off, all, one }
@@ -81,6 +85,7 @@ class PlaybackError {
 /// carries a [MediaItem] tag so the `audio_service` handler renders the
 /// notification (play/pause, next/previous, repeat, shuffle).
 class PlayerService extends ChangeNotifier with
+        _PlayerEqualizer,
         _PlayerCrossfade,
         _PlayerLive,
         _PlayerRecommendations,
@@ -97,6 +102,12 @@ class PlayerService extends ChangeNotifier with
   final HistoryService? history;
   @override
   late final AudioPlayer _player;
+  @override
+  late final AndroidEqualizer? _androidEqualizer;
+  @override
+  late final bool _hasInjectedPlayer;
+  @override
+  bool _androidEqActivated = false;
   bool _loudnessNormalization = true;
   @override
   final math.Random _random = math.Random();
@@ -237,17 +248,29 @@ class PlayerService extends ChangeNotifier with
       AudioPlayer? player,
       this.history,
       AudioPlayer Function()? tailPlayerFactory})
-      : _tailPlayerFactory = tailPlayerFactory ?? _defaultTailPlayer {
+      : _hasInjectedPlayer = player != null,
+        _hasInjectedTailFactory = tailPlayerFactory != null,
+        _tailPlayerFactory = tailPlayerFactory ?? _defaultTailPlayer {
     // Request headers (needed when streaming a resolved link before it is
     // cached) go straight to the engine: media_kit and ExoPlayer both accept
     // them, so just_audio's local proxy stays out of the audio path.
-    _player = player ?? AudioPlayer(useProxyForRequestHeaders: false);
+    final useAndroidEq = player == null && !kIsWeb && Platform.isAndroid;
+    final androidEq = useAndroidEq ? AndroidEqualizer() : null;
+    _androidEqualizer = androidEq;
+    _player = player ??
+        AudioPlayer(
+          useProxyForRequestHeaders: false,
+          audioPipeline: androidEq != null
+              ? AudioPipeline(androidAudioEffects: [androidEq])
+              : null,
+        );
     if (identity != null) {
       _autoRerollSeed = identity!.autoRerollSeed;
       _autoplay = identity!.autoplay;
       _crossfadeSeconds = identity!.crossfadeSeconds;
       _speed = identity!.playbackSpeed;
     }
+    _initEqualizerState();
     if ((_speed - 1.0).abs() > 0.01) {
       unawaited(_player.setSpeed(_speed));
     }
@@ -338,7 +361,11 @@ class PlayerService extends ChangeNotifier with
   /// song levelled. A lift for a quiet song only goes as far as full volume.
   @override
   double get _effectiveVolume =>
-      (_userVolume * _mixerGain(_loudnessNormalization ? _songGain : 1.0))
+      (_userVolume *
+              _mixerGain(
+                (_loudnessNormalization ? _songGain : 1.0) *
+                    _equalizerHeadroomGain,
+              ))
           .clamp(0.0, 1.0);
 
   /// True when the engine applies volume on mpv's cubic scale (media_kit on
@@ -736,6 +763,8 @@ class PlayerService extends ChangeNotifier with
   }
 
   @override
+  final bool _hasInjectedTailFactory;
+  @override
   final AudioPlayer Function() _tailPlayerFactory;
   static AudioPlayer _defaultTailPlayer() => AudioPlayer(
         // The tail only finishes a song the main player already owns: it must
@@ -1074,6 +1103,7 @@ class PlayerService extends ChangeNotifier with
     _preloadDebounceTimer?.cancel();
     _autoRerollDebounceTimer?.cancel();
     _saveVolumeDebounceTimer?.cancel();
+    _disposeEqualizer();
     _sleep.cancel();
     StreamCacheManager.cancelPreload();
     StreamCacheManager.cancelActiveDownload();

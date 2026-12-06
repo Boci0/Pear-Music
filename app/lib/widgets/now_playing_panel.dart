@@ -12,6 +12,7 @@ import '../services/player_service.dart';
 import '../services/video_service.dart';
 import '../theme/glass.dart';
 import '../theme/tokens.dart';
+import 'player/equalizer_dialog.dart';
 import 'player/playback_speed_dialog.dart';
 import 'player/player_artwork.dart';
 import 'player/console_parts.dart';
@@ -117,6 +118,7 @@ class NowPlayingPanel extends StatelessWidget {
               const SizedBox(width: 10),
               PlayerViewTabs(song: song, accent: accent, lyrics: false),
               const Spacer(),
+              EqualizerButton(player: player),
               PlaybackSpeedButton(player: player),
               SleepTimerButton(player: player),
               if (song.sourceDeviceId == 'stream')

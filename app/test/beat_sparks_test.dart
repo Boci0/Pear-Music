@@ -143,4 +143,55 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     feed.targetBins.fillRange(0, feed.targetBins.length, 0);
   });
+
+  testWidgets('compact phone viewport caps spark count and paints cleanly', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 740);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    for (final name in [
+      'system_audio_visualizer/methods',
+      'system_audio_visualizer/fft',
+    ]) {
+      messenger.setMockMethodCallHandler(
+        MethodChannel(name),
+        (_) async => null,
+      );
+    }
+    final feed = VisualizerFeed.instance;
+    final player = _FakePlayer();
+    int sparks() =>
+        (tester.state(find.byType(BeatSparks)) as dynamic).debugSparkCount
+            as int;
+
+    feed.debugSetNativeFft(true);
+    addTearDown(() => feed.debugSetNativeFft(false));
+
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(size: Size(360, 740)),
+        child: MaterialApp(
+          home: Scaffold(body: BeatSparks(enabled: true, player: player)),
+        ),
+      ),
+    );
+    // Repeated heavy kicks should cap at the phone limit (28) without errors.
+    for (var burst = 0; burst < 20; burst++) {
+      feed.targetBins.fillRange(0, 3, 0.05);
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      feed.targetBins.fillRange(0, 3, 0.98);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(sparks(), inInclusiveRange(1, 28));
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    feed.targetBins.fillRange(0, feed.targetBins.length, 0);
+  });
 }

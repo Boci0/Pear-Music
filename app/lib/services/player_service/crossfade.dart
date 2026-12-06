@@ -1,9 +1,12 @@
 part of '../player_service.dart';
 
-mixin _PlayerCrossfade on ChangeNotifier {
+mixin _PlayerCrossfade on ChangeNotifier, _PlayerEqualizer {
   // What the crossfade needs from the player it is mixed into.
+  @override
   AudioPlayer get _player;
   AudioPlayer Function() get _tailPlayerFactory;
+  bool get _hasInjectedTailFactory;
+  @override
   IdentityService? get identity;
   LibraryService get library;
   abstract Song? currentSong;
@@ -11,6 +14,7 @@ mixin _PlayerCrossfade on ChangeNotifier {
   abstract int _queueIndex;
   abstract bool _shuffle;
   abstract LoopSetting _loopMode;
+  @override
   abstract bool _isManuallyPaused;
   abstract bool _isLoadingTrack;
   abstract bool _isAdvancing;
@@ -23,6 +27,7 @@ mixin _PlayerCrossfade on ChangeNotifier {
   Set<String> get _shufflePlayedSongIds;
   math.Random get _random;
   SleepTimer get _sleep;
+  @override
   double get _effectiveVolume;
   LoopMode get _engineLoopMode;
   Future<void> _fadeVolume(
@@ -46,10 +51,15 @@ mixin _PlayerCrossfade on ChangeNotifier {
   int _crossfadeSeconds = 0;
   int get crossfadeSeconds => _crossfadeSeconds;
   AudioPlayer? _tailPlayer;
+  @override
+  AndroidEqualizer? _tailAndroidEqualizer;
   RamAudioSource? _tailRamSource;
   bool _crossfadeStarting = false;
   int _crossfadedToken = -1;
   int _tailToken = 0;
+
+  @override
+  bool get _isCrossfading => _crossfadeStarting || _tailPlayer != null;
   Duration? _pendingFadeIn;
 
   /// The shuffle pick a crossfade committed to, used by the next advance.
@@ -275,7 +285,22 @@ mixin _PlayerCrossfade on ChangeNotifier {
           !_player.playing) {
         return;
       }
-      final tail = _tailPlayer ??= _tailPlayerFactory();
+      AudioPlayer tail;
+      if (_tailPlayer != null) {
+        tail = _tailPlayer!;
+      } else if (!_hasInjectedTailFactory && !kIsWeb && Platform.isAndroid) {
+        final tailEq = AndroidEqualizer();
+        _tailAndroidEqualizer = tailEq;
+        tail = _tailPlayer = AudioPlayer(
+          handleInterruptions: false,
+          handleAudioSessionActivation: false,
+          androidApplyAudioAttributes: false,
+          useProxyForRequestHeaders: false,
+          audioPipeline: AudioPipeline(androidAudioEffects: [tailEq]),
+        );
+      } else {
+        tail = _tailPlayer = _tailPlayerFactory();
+      }
       final tailToken = ++_tailToken;
       final handoverVolume = _player.volume;
       final handover = Stopwatch()..start();
@@ -309,6 +334,13 @@ mixin _PlayerCrossfade on ChangeNotifier {
         tailSource,
         initialPosition: _player.position + lead,
       );
+      if (_tailAndroidEqualizer != null && _eqEnabled) {
+        await _syncAndroidEqualizerInstance(
+          _tailAndroidEqualizer!,
+          force: true,
+          timeout: const Duration(milliseconds: 500),
+        );
+      }
       if (stale()) {
         if (tailToken == _tailToken) _disposeTailPlayer(tail);
         return;
@@ -478,6 +510,7 @@ mixin _PlayerCrossfade on ChangeNotifier {
     final tail = target ?? _tailPlayer;
     if (identical(tail, _tailPlayer)) {
       _tailPlayer = null;
+      _tailAndroidEqualizer = null;
     }
     _tailRamSource?.close();
     _tailRamSource = null;
