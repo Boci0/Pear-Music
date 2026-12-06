@@ -16,7 +16,7 @@ publish_to: "none" # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 6.2.5+11460
+version: 6.2.6+11461
 
 environment:
   sdk: ^3.12.2
@@ -87,6 +87,10 @@ dependency_overrides:
   # license file kept in that folder.
   system_audio_visualizer:
     path: third_party/system_audio_visualizer
+  # Patched copy: exposes mpv `af` audio filter control so the desktop equalizer
+  # applies to both the main player and crossfade tail players.
+  just_audio_media_kit:
+    path: third_party/just_audio_media_kit
 
 
 # For information on the generic Dart part of this file, see the
