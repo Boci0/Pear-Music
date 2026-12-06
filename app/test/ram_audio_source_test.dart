@@ -274,8 +274,8 @@ void main() {
       await StreamCacheManager.clearCache();
       final dir = await StreamCacheManager.getCacheDirectory();
 
-      // Fill maxRamCacheTracks + 1 tracks (4 + 1 = 5). Touch 'ram_0' via
-      // getRamCachedBuffer before adding 'ram_4' so 'ram_1' becomes the LRU victim.
+      // Fill maxRamCacheTracks + 1 tracks. Touch 'ram_0' via
+      // getRamCachedBuffer before adding 'ram_extra' so 'ram_1' becomes the LRU victim.
       for (var i = 0; i < StreamCacheManager.maxRamCacheTracks; i++) {
         await StreamCacheManager.ensureStreamCached('ram_$i', isPreload: true);
       }
@@ -285,10 +285,10 @@ void main() {
       expect(StreamCacheManager.getRamCachedBuffer('ram_0'), isNotNull);
       expect(StreamCacheManager.isStreamCachedSync('ram_0'), isTrue);
 
-      await StreamCacheManager.ensureStreamCached('ram_4', isPreload: true);
+      await StreamCacheManager.ensureStreamCached('ram_extra', isPreload: true);
       expect(StreamCacheManager.getRamCachedBuffer('ram_1'), isNull);
       expect(StreamCacheManager.getRamCachedBuffer('ram_0'), isNotNull);
-      expect(StreamCacheManager.getRamCachedBuffer('ram_4'), isNotNull);
+      expect(StreamCacheManager.getRamCachedBuffer('ram_extra'), isNotNull);
       expect(dir.listSync().whereType<File>(), isEmpty);
 
       // Flush ram_0 to disk once and confirm RAM entry is released.
@@ -301,29 +301,41 @@ void main() {
 
       // clearCache clears both disk and remaining RAM buffers.
       await StreamCacheManager.clearCache();
-      expect(StreamCacheManager.getRamCachedBuffer('ram_4'), isNull);
-      expect(StreamCacheManager.isStreamCachedSync('ram_4'), isFalse);
+      expect(StreamCacheManager.getRamCachedBuffer('ram_extra'), isNull);
+      expect(StreamCacheManager.isStreamCachedSync('ram_extra'), isFalse);
       expect(StreamCacheManager.isStreamCachedSync('ram_0'), isFalse);
     });
 
     test('evicts LRU entries when total RAM exceeds maxRamCacheBytes', () async {
       StreamCacheManager.debugAllowFastEngineInTests = true;
-      const trackSize = 12 * 1024 * 1024; // 12 MB each -> 3 tracks = 36 MB > 32 MB
+      const trackSize = 7 * 1024 * 1024; // 7 MB each -> 2 tracks = 14 MB > 12 MB
       InnerTubeAudioEngine.debugPlayerOverride =
           (_, _) async => _playerOk(size: trackSize);
       InnerTubeAudioEngine.debugOpenOverride =
           (url, bytes) => Stream.value(List.filled(bytes, 1));
 
       await StreamCacheManager.ensureStreamCached('big_0', isPreload: true);
-      await StreamCacheManager.ensureStreamCached('big_1', isPreload: true);
       expect(StreamCacheManager.getRamCachedBuffer('big_0'), isNotNull);
-      expect(StreamCacheManager.getRamCachedBuffer('big_1'), isNotNull);
 
-      await StreamCacheManager.ensureStreamCached('big_2', isPreload: true);
-      // 36 MB > 32 MB cap -> big_0 evicted even though track count is 3 <= 4.
+      await StreamCacheManager.ensureStreamCached('big_1', isPreload: true);
+      // 14 MB > 12 MB cap -> big_0 evicted even though track count is 2 <= maxRamCacheTracks.
       expect(StreamCacheManager.getRamCachedBuffer('big_0'), isNull);
       expect(StreamCacheManager.getRamCachedBuffer('big_1'), isNotNull);
-      expect(StreamCacheManager.getRamCachedBuffer('big_2'), isNotNull);
+    });
+
+    test('compactRamCache evicts idle tracks while keeping active track', () async {
+      StreamCacheManager.debugAllowFastEngineInTests = true;
+      InnerTubeAudioEngine.debugPlayerOverride =
+          (_, _) async => _playerOk(size: 80000);
+      InnerTubeAudioEngine.debugOpenOverride =
+          (url, bytes) => Stream.value(List.filled(bytes, 5));
+
+      await StreamCacheManager.ensureStreamCached('keep_me', isPreload: true);
+      await StreamCacheManager.ensureStreamCached('drop_me', isPreload: true);
+      StreamCacheManager.compactRamCache(keepVideoId: 'keep_me');
+
+      expect(StreamCacheManager.getRamCachedBuffer('keep_me'), isNotNull);
+      expect(StreamCacheManager.getRamCachedBuffer('drop_me'), isNull);
     });
 
     test('a song played from RAM is on disk before it ends', () async {

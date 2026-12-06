@@ -107,6 +107,12 @@ class _HomeShellState extends State<HomeShell>
   /// their indexes and the control port keep working unchanged.
   static const int _homeTab = 5;
 
+  /// Tabs that preserve stateful UI (search query, open playlist stack,
+  /// Explore results) are mounted lazily on first visit and kept alive once
+  /// visited. Stateless tabs (History, Settings, Home feed) mount only while
+  /// active so off-tab widget trees and GPU raster layers are freed.
+  final Set<int> _mountedStatefulTabs = <int>{};
+
   /// On a phone-shaped window the bar holds Home, Explore and Library;
   /// Playlists, History and Settings open from Home.
   static const List<int> _tabs = [_homeTab, 2, 0];
@@ -184,26 +190,44 @@ class _HomeShellState extends State<HomeShell>
   static const double _minCentre = 480;
 
   List<Widget> get _screens => [
-    const PearContentFrame(maxWidth: _contentMaxWidth, child: HomeScreen()),
-    PearContentFrame(
-      maxWidth: _contentMaxWidth,
-      child: Navigator(
-        key: _playlistsNavKey,
-        observers: [_openPlaylist],
-        onGenerateRoute: (settings) =>
-            PearPageRoute(builder: (_) => const PlaylistsScreen()),
-      ),
-    ),
-    PearContentFrame(
-      maxWidth: _contentMaxWidth,
-      child: ExploreScreen(isActive: _index == 2),
-    ),
-    const PearContentFrame(maxWidth: _contentMaxWidth, child: HistoryScreen()),
-    const PearContentFrame(maxWidth: _contentMaxWidth, child: SettingsScreen()),
-    PearContentFrame(
-      maxWidth: _contentMaxWidth,
-      child: HomeFeedScreen(onOpenTab: _onDestinationSelected),
-    ),
+    _index == 0 || _mountedStatefulTabs.contains(0)
+        ? const PearContentFrame(maxWidth: _contentMaxWidth, child: HomeScreen())
+        : const SizedBox.shrink(),
+    _index == 1 || _mountedStatefulTabs.contains(1)
+        ? PearContentFrame(
+            maxWidth: _contentMaxWidth,
+            child: Navigator(
+              key: _playlistsNavKey,
+              observers: [_openPlaylist],
+              onGenerateRoute: (settings) =>
+                  PearPageRoute(builder: (_) => const PlaylistsScreen()),
+            ),
+          )
+        : const SizedBox.shrink(),
+    _index == 2 || _mountedStatefulTabs.contains(2)
+        ? PearContentFrame(
+            maxWidth: _contentMaxWidth,
+            child: ExploreScreen(isActive: _index == 2),
+          )
+        : const SizedBox.shrink(),
+    _index == 3
+        ? const PearContentFrame(
+            maxWidth: _contentMaxWidth,
+            child: HistoryScreen(),
+          )
+        : const SizedBox.shrink(),
+    _index == 4
+        ? const PearContentFrame(
+            maxWidth: _contentMaxWidth,
+            child: SettingsScreen(),
+          )
+        : const SizedBox.shrink(),
+    _index == 5
+        ? PearContentFrame(
+            maxWidth: _contentMaxWidth,
+            child: HomeFeedScreen(onOpenTab: _onDestinationSelected),
+          )
+        : const SizedBox.shrink(),
   ];
 
   @override
@@ -593,15 +617,29 @@ class _HomeShellState extends State<HomeShell>
   /// the wide rail), on top of the playlist list.
   void _openInPlaylists(Widget page, String name) {
     _onDestinationSelected(1);
-    final nav = _playlistsNavKey.currentState;
-    nav?.popUntil((route) => route.isFirst);
-    nav?.push(
-      PearPageRoute(builder: (_) => page, settings: RouteSettings(name: name)),
-    );
+    void push() {
+      final nav = _playlistsNavKey.currentState;
+      if (nav == null) return;
+      nav.popUntil((route) => route.isFirst);
+      nav.push(
+        PearPageRoute(builder: (_) => page, settings: RouteSettings(name: name)),
+      );
+    }
+
+    if (_playlistsNavKey.currentState != null) {
+      push();
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) push();
+      });
+    }
   }
 
   void _onDestinationSelected(int i) {
     _theater = false;
+    if (i == 0 || i == 1 || i == 2) {
+      _mountedStatefulTabs.add(i);
+    }
     if (i == 1 && _index == 1) {
       _playlistsNavKey.currentState?.popUntil((route) => route.isFirst);
     }

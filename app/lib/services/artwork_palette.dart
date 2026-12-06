@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' show Color;
+import 'dart:ui' as ui show Codec, FrameInfo, ImageByteFormat, instantiateImageCodec;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart' show HSLColor;
@@ -24,18 +25,18 @@ class ArtworkPalette {
   /// Theme seed colour — the fallback for songs with no artwork (Emerald Green).
   static const Color fallback = Color(0xFF10B981);
 
-  // Bounded LRU caches. Memory caps optimized for high responsiveness and minimal RAM.
-  static const int _maxBytesEntries = 96;
-  static const int _maxAsyncBytesEntries = 128;
-  static const int _maxColorEntries = 128;
-  static const int _maxHalftoneEntries = 24;
+  // Bounded LRU caches tuned for snappy scrolling with minimal resident RAM.
+  static const int _maxBytesEntries = 32;
+  static const int _maxColorEntries = 64;
+  static const int _maxHalftoneEntries = 8;
   static const int halftoneGridSize = 48;
   static final LinkedHashMap<String, Future<Color>> _cache =
       LinkedHashMap<String, Future<Color>>();
   static final LinkedHashMap<String, Uint8List> _bytesCache =
       LinkedHashMap<String, Uint8List>();
-  static final LinkedHashMap<String, Future<Uint8List?>> _asyncBytesCache =
-      LinkedHashMap<String, Future<Uint8List?>>();
+  // Tracks ONLY in-flight async base64 decodes so completed byte buffers are
+  // never pinned past [_bytesCache]'s LRU cap.
+  static final Map<String, Future<Uint8List?>> _asyncBytesInFlight = {};
   static final LinkedHashMap<String, Uint8List> _halftoneCache =
       LinkedHashMap<String, Uint8List>();
   static final LinkedHashMap<String, Future<Uint8List?>> _halftoneInFlight =
@@ -49,7 +50,7 @@ class ArtworkPalette {
   /// Aggressively compacts in-memory decoded byte caches during backgrounding.
   static void compactMemory() {
     _bytesCache.clear();
-    _asyncBytesCache.clear();
+    _asyncBytesInFlight.clear();
     _cache.clear();
     _halftoneCache.clear();
     _halftoneInFlight.clear();
@@ -201,16 +202,14 @@ class ArtworkPalette {
     final art = song.artwork;
     if (art == null || art.isEmpty) return Future.value(null);
     final id = song.id;
-    final cachedFuture = _asyncBytesCache[id];
-    if (cachedFuture != null) {
-      return cachedFuture;
-    }
-    final syncCached = _bytesCache[id];
+    final syncCached = _bytesCache.remove(id);
     if (syncCached != null) {
-      final fut = Future.value(syncCached);
-      _asyncBytesCache[id] = fut;
-      _trim(_asyncBytesCache, _maxAsyncBytesEntries);
-      return fut;
+      _bytesCache[id] = syncCached;
+      return Future.value(syncCached);
+    }
+    final inFlight = _asyncBytesInFlight[id];
+    if (inFlight != null) {
+      return inFlight;
     }
     if (art.length < 65536) {
       final decoded = _decodeArtwork(art);
@@ -218,10 +217,7 @@ class ArtworkPalette {
         _bytesCache[id] = decoded;
         _trim(_bytesCache, _maxBytesEntries);
       }
-      final fut = Future.value(decoded);
-      _asyncBytesCache[id] = fut;
-      _trim(_asyncBytesCache, _maxAsyncBytesEntries);
-      return fut;
+      return Future.value(decoded);
     }
     final future = compute(_decodeArtwork, art).then((decoded) {
       if (decoded != null) {
@@ -230,9 +226,10 @@ class ArtworkPalette {
         _trim(_bytesCache, _maxBytesEntries);
       }
       return decoded;
+    }).whenComplete(() {
+      _asyncBytesInFlight.remove(id);
     });
-    _asyncBytesCache[id] = future;
-    _trim(_asyncBytesCache, _maxAsyncBytesEntries);
+    _asyncBytesInFlight[id] = future;
     return future;
   }
 
@@ -242,7 +239,7 @@ class ArtworkPalette {
   /// Called when the app is backgrounded to reclaim RAM.
   static void clearMemoryCaches() {
     _bytesCache.clear();
-    _asyncBytesCache.clear();
+    _asyncBytesInFlight.clear();
   }
 
   static void _trim<K, V>(LinkedHashMap<K, V> map, int max) {
@@ -252,6 +249,166 @@ class ArtworkPalette {
   }
 
   static final Map<String, Future<(Color?, double?)>> _inFlightHttpExtracts = {};
+
+  /// Decodes raw image bytes using the engine's native C++ codec directly at a
+  /// small bounded width (~96 px -> ~36 KB RGBA), avoiding multi-MB pure-Dart
+  /// isolate image decode allocations. Returns null if the native codec cannot
+  /// decode (caller falls back to pure-Dart `compute`).
+  static Future<({Uint8List rgba, int width, int height})?>
+  _decodeSmallRgbaNative(Uint8List bytes, {int targetWidth = 96}) async {
+    ui.Codec? codec;
+    ui.FrameInfo? frame;
+    try {
+      codec = await ui.instantiateImageCodec(bytes, targetWidth: targetWidth);
+      frame = await codec.getNextFrame();
+      final image = frame.image;
+      final byteData = await image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      if (byteData == null) return null;
+      return (
+        rgba: byteData.buffer.asUint8List(
+          byteData.offsetInBytes,
+          byteData.lengthInBytes,
+        ),
+        width: image.width,
+        height: image.height,
+      );
+    } catch (_) {
+      return null;
+    } finally {
+      frame?.image.dispose();
+      codec?.dispose();
+    }
+  }
+
+  static (Color, double) _paletteFromRgba(Uint8List rgba, int w, int h) {
+    if (w <= 0 || h <= 0 || rgba.length < w * h * 4) return (fallback, 0.0);
+    final counts = <int, int>{};
+    double totalLum = 0.0;
+    double totalWeight = 0.0;
+    final centerLums = <double>[];
+    const grid = 32;
+    for (var gy = 0; gy < grid; gy++) {
+      final sy = ((gy + 0.5) * h / grid).floor().clamp(0, h - 1);
+      final dy = (gy - 15.5).abs() / 15.5;
+      for (var gx = 0; gx < grid; gx++) {
+        final sx = ((gx + 0.5) * w / grid).floor().clamp(0, w - 1);
+        final off = (sy * w + sx) * 4;
+        final r = rgba[off];
+        final g = rgba[off + 1];
+        final b = rgba[off + 2];
+        final lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+        final dx = (gx - 15.5).abs() / 15.5;
+        final d = math.max(dx, dy).clamp(0.0, 1.0);
+        final weight = d <= 0.55 ? 1.0 : 1.0 - ((d - 0.55) / 0.45) * 0.75;
+        totalLum += lum * weight;
+        totalWeight += weight;
+        if (d <= 0.55) centerLums.add(lum);
+
+        final key = ((r & 0xF0) << 16) | ((g & 0xF0) << 8) | (b & 0xF0);
+        counts[key] = (counts[key] ?? 0) + 1;
+      }
+    }
+    final meanLum = totalWeight > 0 ? (totalLum / totalWeight) : 0.0;
+    var avgLum = meanLum;
+    if (centerLums.length >= 10) {
+      centerLums.sort();
+      final p10 = centerLums[((centerLums.length - 1) * 0.10).floor()];
+      avgLum = math.min(meanLum, p10);
+    }
+    int? best;
+    double bestScore = -1;
+    for (final entry in counts.entries) {
+      final key = entry.key;
+      final r = (key >> 16) & 0xFF;
+      final g = (key >> 8) & 0xFF;
+      final b = key & 0xFF;
+      final maxC = math.max(r, math.max(g, b));
+      final minC = math.min(r, math.min(g, b));
+      final sat = (maxC - minC) / 255.0;
+      final lum = (maxC + minC) / 510.0;
+      var score = entry.value * (1 + sat * 2.5);
+      if (lum < 0.15 || lum > 0.88) score *= 0.3;
+      if (sat < 0.15) score *= 0.4;
+      if (score > bestScore) {
+        bestScore = score;
+        best = key;
+      }
+    }
+    if (best == null) return (fallback, avgLum);
+    return (readableAccent(Color(0xFF000000 | best)), avgLum);
+  }
+
+  static Uint8List? _halftoneGridFromRgba(Uint8List rgba, int w, int h) {
+    if (w <= 0 || h <= 0 || rgba.length < w * h * 4) return null;
+    var top = 0;
+    var cropH = h;
+    if (w > h && h >= 24) {
+      final maxTrim = (h * 0.18).round();
+      double rowAvgLum(int y) {
+        var sum = 0.0;
+        var count = 0;
+        for (var x = 0; x < w; x += 2) {
+          final off = (y * w + x) * 4;
+          sum += 0.2126 * rgba[off] + 0.7152 * rgba[off + 1] + 0.0722 * rgba[off + 2];
+          count++;
+        }
+        return count > 0 ? sum / count : 255.0;
+      }
+
+      var t = 0;
+      while (t < maxTrim && rowAvgLum(t) < 16.0) {
+        t++;
+      }
+      var b = 0;
+      while (b < maxTrim && rowAvgLum(h - 1 - b) < 16.0) {
+        b++;
+      }
+      final trim = math.min(t, b);
+      if (trim >= 2 && h - trim * 2 >= 16) {
+        top = trim;
+        cropH = h - trim * 2;
+      }
+    }
+    final side = math.min(w, cropH);
+    final ox = (w - side) ~/ 2;
+    final oy = top + (cropH - side) ~/ 2;
+    final out = Uint8List(halftoneGridSize * halftoneGridSize * 3);
+    var o = 0;
+    final scale = side / halftoneGridSize;
+    for (var gy = 0; gy < halftoneGridSize; gy++) {
+      final y0 = oy + (gy * scale).floor();
+      final y1 = math.max(y0 + 1, oy + ((gy + 1) * scale).ceil()).clamp(oy + 1, oy + side);
+      for (var gx = 0; gx < halftoneGridSize; gx++) {
+        final x0 = ox + (gx * scale).floor();
+        final x1 = math.max(x0 + 1, ox + ((gx + 1) * scale).ceil()).clamp(ox + 1, ox + side);
+        var sr = 0;
+        var sg = 0;
+        var sb = 0;
+        var cnt = 0;
+        for (var sy = y0; sy < y1; sy++) {
+          for (var sx = x0; sx < x1; sx++) {
+            final off = (sy * w + sx) * 4;
+            sr += rgba[off];
+            sg += rgba[off + 1];
+            sb += rgba[off + 2];
+            cnt++;
+          }
+        }
+        if (cnt > 0) {
+          out[o++] = (sr ~/ cnt).clamp(0, 255);
+          out[o++] = (sg ~/ cnt).clamp(0, 255);
+          out[o++] = (sb ~/ cnt).clamp(0, 255);
+        } else {
+          out[o++] = 0;
+          out[o++] = 0;
+          out[o++] = 0;
+        }
+      }
+    }
+    return out;
+  }
 
   static Future<(Color?, double?)> _extract(String art) async {
     try {
@@ -266,6 +423,13 @@ class ArtworkPalette {
           _inFlightHttpExtracts.remove(art);
         }
       } else {
+        final bytes = _decodeArtwork(art);
+        if (bytes != null && bytes.isNotEmpty) {
+          final native = await _decodeSmallRgbaNative(bytes);
+          if (native != null) {
+            return _paletteFromRgba(native.rgba, native.width, native.height);
+          }
+        }
         return await compute(computePaletteData, art);
       }
     } catch (e) {
@@ -321,7 +485,10 @@ class ArtworkPalette {
     final microUrl = microThumbnailUrl(url);
     final microBytes = await _downloadBytes(microUrl);
     if (microBytes != null && microBytes.isNotEmpty) {
-      final res = await compute(computePaletteDataFromBytes, microBytes);
+      final native = await _decodeSmallRgbaNative(microBytes);
+      final res = native != null
+          ? _paletteFromRgba(native.rgba, native.width, native.height)
+          : await compute(computePaletteDataFromBytes, microBytes);
       if (res.$1 != fallback) return res;
     }
 
@@ -329,7 +496,10 @@ class ArtworkPalette {
     if (microUrl != url) {
       final originalBytes = await _downloadBytes(url);
       if (originalBytes != null && originalBytes.isNotEmpty) {
-        final res = await compute(computePaletteDataFromBytes, originalBytes);
+        final native = await _decodeSmallRgbaNative(originalBytes);
+        final res = native != null
+            ? _paletteFromRgba(native.rgba, native.width, native.height)
+            : await compute(computePaletteDataFromBytes, originalBytes);
         if (res.$1 != fallback) return res;
       }
     }
@@ -502,17 +672,26 @@ class ArtworkPalette {
 
   static Future<Uint8List?> _extractHalftoneGrid(Song song, String art) async {
     try {
+      Uint8List? data;
       if (art.startsWith('http')) {
         final microUrl = microThumbnailUrl(art);
-        var data = await _downloadBytes(microUrl);
+        data = await _downloadBytes(microUrl);
         if ((data == null || data.isEmpty) && microUrl != art) {
           data = await _downloadBytes(art);
         }
-        if (data == null || data.isEmpty) return null;
-        return await compute(computeHalftoneGridFromBytes, data);
+      } else {
+        data = await bytesAsync(song);
       }
-      final data = await bytesAsync(song);
       if (data == null || data.isEmpty) return null;
+      final native = await _decodeSmallRgbaNative(data);
+      if (native != null) {
+        final grid = _halftoneGridFromRgba(
+          native.rgba,
+          native.width,
+          native.height,
+        );
+        if (grid != null) return grid;
+      }
       return await compute(computeHalftoneGridFromBytes, data);
     } catch (_) {
       return null;

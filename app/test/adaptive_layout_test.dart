@@ -255,16 +255,18 @@ void main() {
     // strip between its content and the Now Playing pane. Playlists (1300),
     // Explore (1200) and Settings (960) used to cap at their own narrower
     // widths while the Library and History frames filled the region.
-    final widths = <double>{
-      for (final finder in <Finder>[
-        find.byType(HomeScreen, skipOffstage: false),
-        find.byType(PlaylistsScreen, skipOffstage: false),
-        find.byType(ExploreScreen, skipOffstage: false),
-        find.byType(HistoryScreen, skipOffstage: false),
-        find.byType(SettingsScreen, skipOffstage: false),
-      ])
-        tester.getSize(finder).width,
-    };
+    final widths = <double>{};
+    for (final (tabIndex, finder) in <(int, Finder)>[
+      (0, find.byType(HomeScreen)),
+      (1, find.byType(PlaylistsScreen)),
+      (2, find.byType(ExploreScreen)),
+      (3, find.byType(HistoryScreen)),
+      (4, find.byType(SettingsScreen)),
+    ]) {
+      HomeShell.requestTab(tabIndex);
+      await tester.pumpAndSettle();
+      widths.add(tester.getSize(finder).width);
+    }
     expect(widths, hasLength(1));
     expect(widths.single, greaterThan(900));
   });

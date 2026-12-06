@@ -102,9 +102,9 @@ class _BeatSparksState extends State<BeatSparks>
   int _lastPaintUs = -_minPaintGapUs;
   double _smoothDt = 1.0 / 60.0;
 
-  /// Cap canvas repaints to ~60 Hz so 120/144 Hz displays do not double GPU
-  /// cost while physics stay frame-rate independent.
-  static const int _minPaintGapUs = 15000;
+  /// Cap canvas repaints to ~30 Hz for the ambient background dots so GPU
+  /// compositing work is halved while beat physics stay frame-rate independent.
+  static const int _minPaintGapUs = 32000;
 
   bool _acquired = false;
   bool _calm = false;
@@ -146,6 +146,18 @@ class _BeatSparksState extends State<BeatSparks>
   /// For tests: whether an album-art halftone grid is currently loaded.
   @visibleForTesting
   bool get debugHasArtwork => _buffers.hasRawArtwork;
+
+  /// For tests: highest alpha channel byte (0..255) painted on the last frame.
+  @visibleForTesting
+  int get debugMaxPaintedAlpha {
+    var maxA = 0;
+    final cols = _buffers.colors;
+    for (var i = 0; i < cols.length; i++) {
+      final a = (cols[i] >> 24) & 0xFF;
+      if (a > maxA) maxA = a;
+    }
+    return maxA;
+  }
 
   @override
   void initState() {
@@ -472,12 +484,12 @@ class _BeatSparksState extends State<BeatSparks>
 }
 
 /// Precomputed static halftone lattice, mapped album-art pixel buffers,
-/// organic fallback weights, baked 32x32 sprite, and reusable `drawRawAtlas`
+/// organic fallback weights, baked 24x24 sprite, and reusable `drawRawAtlas`
 /// buffers (zero per-frame allocations, single GPU draw call).
 class _HalftoneBuffers {
-  static const int spriteSize = 32;
+  static const int spriteSize = 24;
   static const double spriteHalf = spriteSize * 0.5;
-  static const double spriteCoreRadius = 9.5;
+  static const double spriteCoreRadius = 7.2;
 
   ui.Image? sprite;
 
@@ -497,18 +509,14 @@ class _HalftoneBuffers {
   Float32List grain = Float32List(0);
   Uint8List binIdx = Uint8List(0);
 
-  // Mapped per-dot album artwork (current and previous for smooth cross-fade).
+  // Mapped per-dot album artwork (compact RGB bytes + luminance for smooth cross-fade).
   Uint8List? _rawArtwork;
   bool _artMapped = false;
   bool _prevHadArt = false;
   bool _currHasArt = false;
-  Float32List artR = Float32List(0);
-  Float32List artG = Float32List(0);
-  Float32List artB = Float32List(0);
+  Uint8List artRgb = Uint8List(0);
   Float32List artLum = Float32List(0);
-  Float32List prevArtR = Float32List(0);
-  Float32List prevArtG = Float32List(0);
-  Float32List prevArtB = Float32List(0);
+  Uint8List prevArtRgb = Uint8List(0);
   Float32List prevArtLum = Float32List(0);
 
   // Reusable drawRawAtlas buffers: rects are static; rstTransforms and colors
@@ -533,9 +541,7 @@ class _HalftoneBuffers {
     // Snapshot current artwork into prev buffers for cross-fade.
     _prevHadArt = _currHasArt;
     if (_currHasArt && count > 0) {
-      prevArtR.setAll(0, artR);
-      prevArtG.setAll(0, artG);
-      prevArtB.setAll(0, artB);
+      prevArtRgb.setAll(0, artRgb);
       prevArtLum.setAll(0, artLum);
     }
     _rawArtwork = grid;
@@ -543,8 +549,8 @@ class _HalftoneBuffers {
     _restPopulated = false;
   }
 
-  /// Bakes a single 32x32 anti-aliased white dot with a subtle optical halo
-  /// once per lifecycle (4 KB VRAM, zero per-frame blur masks).
+  /// Bakes a single 24x24 anti-aliased white dot with a tight optical halo
+  /// once per lifecycle (~2.3 KB VRAM, zero per-frame blur masks).
   void ensureSprite() {
     if (sprite != null) return;
     final recorder = ui.PictureRecorder();
@@ -556,11 +562,11 @@ class _HalftoneBuffers {
         center,
         spriteHalf - 0.5,
         const [
-          Color(0x52FFFFFF),
-          Color(0x22FFFFFF),
+          Color(0x2CFFFFFF),
+          Color(0x10FFFFFF),
           Color(0x00FFFFFF),
         ],
-        const [0.0, 0.58, 1.0],
+        const [0.0, 0.55, 1.0],
       );
     canvas.drawCircle(center, spriteHalf - 0.5, haloPaint);
 
@@ -589,17 +595,18 @@ class _HalftoneBuffers {
       _artMapped = false;
       _prevHadArt = false;
 
-      // Crisp screenprint halftone pitch: fine enough that album cover shapes
-      // read unmistakably, bounded so drawRawAtlas stays under ~0.3 ms.
-      final targetStep = compact ? 14.0 : 17.5;
+      // Balanced screenprint halftone pitch: fine enough that album cover
+      // shapes read clearly across all covers while preserving dark gutters
+      // between dots for crisp text legibility.
+      final targetStep = compact ? 16.0 : 20.0;
       final cols = (w / targetStep).round().clamp(
-        compact ? 22 : 30,
-        compact ? 32 : 62,
+        compact ? 18 : 24,
+        compact ? 28 : 50,
       );
       final step = w / math.max(1, cols - 1);
       final rows = ((h / step).ceil() + 1).clamp(
-        compact ? 24 : 22,
-        compact ? 60 : 48,
+        compact ? 20 : 18,
+        compact ? 48 : 38,
       );
       final n = cols * rows;
 
@@ -612,13 +619,9 @@ class _HalftoneBuffers {
         wHigh = Float32List(n);
         grain = Float32List(n);
         binIdx = Uint8List(n);
-        artR = Float32List(n);
-        artG = Float32List(n);
-        artB = Float32List(n);
+        artRgb = Uint8List(n * 3);
         artLum = Float32List(n);
-        prevArtR = Float32List(n);
-        prevArtG = Float32List(n);
-        prevArtB = Float32List(n);
+        prevArtRgb = Uint8List(n * 3);
         prevArtLum = Float32List(n);
         rects = Float32List(n * 4);
         rstTransforms = Float32List(n * 4);
@@ -732,6 +735,39 @@ class _HalftoneBuffers {
     final invSide = 1.0 / math.max(1.0, side);
     const maxIdx = s - 1;
 
+    // Per-cover auto-exposure: compute the 90th-percentile visual strength
+    // (luminance or chroma) so dark/moody covers lift into clear, rich dots
+    // while bright white covers stay naturally capped for text readability.
+    final hist = Int32List(64);
+    const totalPixels = s * s;
+    for (var p = 0; p < totalPixels; p++) {
+      final po = p * 3;
+      final pr = src[po];
+      final pg = src[po + 1];
+      final pb = src[po + 2];
+      final pLum = (0.2126 * pr + 0.7152 * pg + 0.0722 * pb) / 255.0;
+      final maxC = math.max(pr, math.max(pg, pb));
+      final minC = math.min(pr, math.min(pg, pb));
+      final chroma = (maxC - minC) / 255.0;
+      final strength = math.max(pLum, chroma * 0.75);
+      hist[(strength * 63.0).round().clamp(0, 63)]++;
+    }
+    var acc = 0;
+    var p90Bin = 63;
+    final targetCount = (totalPixels * 0.90).round();
+    for (var b = 0; b < 64; b++) {
+      acc += hist[b];
+      if (acc >= targetCount) {
+        p90Bin = b;
+        break;
+      }
+    }
+    final coverP90 = (p90Bin / 63.0).clamp(0.24, 0.96);
+    final invCoverSpan = 1.0 / math.max(0.20, coverP90 - 0.025);
+    // Lift dark-cover dot colors so moody blues/reds stay legible on obsidian,
+    // while leaving bright covers untouched.
+    final colorLift = (0.72 / coverP90).clamp(1.0, 2.05);
+
     for (var i = 0; i < count; i++) {
       final rawU = (dotX[i] - cx) * invSide + 0.5;
       final rawV = (dotY[i] - cy) * invSide + 0.5;
@@ -783,25 +819,31 @@ class _HalftoneBuffers {
           src[i11 + 2] * w11;
 
       final rawLum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+      final maxC = math.max(r, math.max(g, b));
+      final minC = math.min(r, math.min(g, b));
+      final chroma = (maxC - minC) / 255.0;
+      final visualStrength = math.max(rawLum, chroma * 0.75);
 
-      // Gentle saturation boost around luminance so album colors read clearly
-      // on a dark backdrop without clipping.
+      // Boost saturation and apply dark-cover lift while capping near-white
+      // glare so bright covers stay rich without washing out UI text.
       final gray = rawLum * 255.0;
       const satBoost = 1.24;
-      r = (gray + (r - gray) * satBoost).clamp(0.0, 255.0);
-      g = (gray + (g - gray) * satBoost).clamp(0.0, 255.0);
-      b = (gray + (b - gray) * satBoost).clamp(0.0, 255.0);
+      final rgbCap = rawLum > 0.78 && chroma < 0.22 ? 205.0 : 232.0;
+      r = ((gray + (r - gray) * satBoost) * colorLift).clamp(0.0, rgbCap);
+      g = ((gray + (g - gray) * satBoost) * colorLift).clamp(0.0, rgbCap);
+      b = ((gray + (b - gray) * satBoost) * colorLift).clamp(0.0, rgbCap);
 
-      // Halftone contrast curve: keep deep blacks tiny so silhouettes stay
-      // sharp while lifting midtones so artwork details are clearly readable.
-      final normLum = ((rawLum - 0.035) / 0.92).clamp(0.0, 1.0);
+      // Auto-exposed halftone curve: silhouettes stay dark while midtones and
+      // rich colors pop consistently across both dark and bright album art.
+      final normLum = ((visualStrength - 0.025) * invCoverSpan).clamp(0.0, 1.0);
       final shapedLum =
-          (normLum > 0.0 ? math.pow(normLum, 0.82).toDouble() : 0.0) *
+          (normLum > 0.0 ? math.pow(normLum, 0.78).toDouble() : 0.0) *
           frameFade;
 
-      artR[i] = r;
-      artG[i] = g;
-      artB[i] = b;
+      final rgbOff = i * 3;
+      artRgb[rgbOff] = r.round();
+      artRgb[rgbOff + 1] = g.round();
+      artRgb[rgbOff + 2] = b.round();
       artLum[i] = shapedLum;
     }
   }
@@ -946,12 +988,12 @@ class _HalftoneAtlasPainter extends CustomPainter {
     buffers._restPopulated = false;
 
     final minScale =
-        (compact ? 0.72 : 0.85) / _HalftoneBuffers.spriteCoreRadius;
+        (compact ? 0.75 : 0.85) / _HalftoneBuffers.spriteCoreRadius;
     final maxScale =
-        (compact ? 4.35 : 5.45) / _HalftoneBuffers.spriteCoreRadius;
+        (compact ? 3.85 : 4.55) / _HalftoneBuffers.spriteCoreRadius;
     final scaleSpan = maxScale - minScale;
-    final shadowAlpha = compact ? 0.08 : 0.09;
-    final peakAlpha = compact ? 0.72 : 0.78;
+    final shadowAlpha = compact ? 0.06 : 0.07;
+    final peakAlpha = compact ? 0.48 : 0.52;
     final alphaSpan = peakAlpha - shadowAlpha;
 
     final bLvl = bassDrive() * act;
@@ -959,13 +1001,9 @@ class _HalftoneAtlasPainter extends CustomPainter {
     final hLvl = highDrive() * act;
     final specScale = 0.16 * act;
 
-    final artR = buffers.artR;
-    final artG = buffers.artG;
-    final artB = buffers.artB;
+    final artRgb = buffers.artRgb;
     final artLum = buffers.artLum;
-    final prevR = buffers.prevArtR;
-    final prevG = buffers.prevArtG;
-    final prevB = buffers.prevArtB;
+    final prevRgb = buffers.prevArtRgb;
     final prevLum = buffers.prevArtLum;
     final binIdx = buffers.binIdx;
 
@@ -974,44 +1012,45 @@ class _HalftoneAtlasPainter extends CustomPainter {
     final invT = 1.0 - t;
     final blending = fade < 1.0;
 
-    // Even during a quiet passage while playing, keep a clear calm halftone
-    // presence (~0.56) and surge up smoothly with bass, mids, and treble.
-    final basePresence = 0.56 + bLvl * 0.42;
+    // Clear resting halftone presence (~0.52) so album artwork reads clearly
+    // on every cover while staying well below text-washout opacity.
+    final basePresence = 0.52 + bLvl * 0.36;
     final midPresence = mLvl * 0.24;
-    final highPresence = hLvl * 0.28;
-    final floorLift = bLvl * 0.055;
+    final highPresence = hLvl * 0.26;
+    final floorLift = bLvl * 0.045;
 
     for (var i = 0; i < n; i++) {
+      final rgbOff = i * 3;
       final double r;
       final double g;
       final double b;
       final double lum;
 
       if (!blending) {
-        r = artR[i];
-        g = artG[i];
-        b = artB[i];
+        r = artRgb[rgbOff].toDouble();
+        g = artRgb[rgbOff + 1].toDouble();
+        b = artRgb[rgbOff + 2].toDouble();
         lum = artLum[i];
       } else if (hasCurrArt && hasPrevArt) {
-        r = prevR[i] * invT + artR[i] * t;
-        g = prevG[i] * invT + artG[i] * t;
-        b = prevB[i] * invT + artB[i] * t;
+        r = prevRgb[rgbOff] * invT + artRgb[rgbOff] * t;
+        g = prevRgb[rgbOff + 1] * invT + artRgb[rgbOff + 1] * t;
+        b = prevRgb[rgbOff + 2] * invT + artRgb[rgbOff + 2] * t;
         lum = prevLum[i] * invT + artLum[i] * t;
       } else if (hasCurrArt) {
-        r = artR[i];
-        g = artG[i];
-        b = artB[i];
+        r = artRgb[rgbOff].toDouble();
+        g = artRgb[rgbOff + 1].toDouble();
+        b = artRgb[rgbOff + 2].toDouble();
         lum = artLum[i] * t;
       } else {
-        r = prevR[i];
-        g = prevG[i];
-        b = prevB[i];
+        r = prevRgb[rgbOff].toDouble();
+        g = prevRgb[rgbOff + 1].toDouble();
+        b = prevRgb[rgbOff + 2].toDouble();
         lum = prevLum[i] * invT;
       }
 
-      // Mid-tones swell with vocals/snares; bright highlights sparkle with
-      // treble; bass lifts the whole cover smoothly.
-      final midBell = lum * (1.0 - lum) * 3.6;
+      // Mid-tones swell with vocals/snares; bright highlights sparkle gently
+      // with treble; bass lifts the whole cover smoothly.
+      final midBell = lum * (1.0 - lum) * 3.4;
       final highSpark = lum * lum;
       final localSpec = octaveEnergy[binIdx[i]] * specScale * lum;
       final raw =
@@ -1030,12 +1069,11 @@ class _HalftoneAtlasPainter extends CustomPainter {
       rst[o + 3] = dotY[i] - offset;
 
       final a = ((shadowAlpha + alphaSpan * v) * 255.0).round().clamp(0, 255);
-      // Slight highlight luminance boost on strong treble hits so white/bright
-      // artwork details stay crisp.
-      final hiLift = highSpark * hLvl * 36.0;
-      final ri = (r + hiLift).round().clamp(0, 255);
-      final gi = (g + hiLift).round().clamp(0, 255);
-      final bi = (b + hiLift).round().clamp(0, 255);
+      // Gentle treble highlight lift capped below blinding white.
+      final hiLift = highSpark * hLvl * 18.0;
+      final ri = (r + hiLift).round().clamp(0, 236);
+      final gi = (g + hiLift).round().clamp(0, 236);
+      final bi = (b + hiLift).round().clamp(0, 236);
       cols[i] = (a << 24) | (ri << 16) | (gi << 8) | bi;
     }
 
@@ -1062,12 +1100,12 @@ class _HalftoneAtlasPainter extends CustomPainter {
     required double act,
   }) {
     final minScale =
-        (compact ? 0.85 : 1.00) / _HalftoneBuffers.spriteCoreRadius;
+        (compact ? 0.80 : 0.95) / _HalftoneBuffers.spriteCoreRadius;
     final maxScale =
-        (compact ? 3.55 : 4.45) / _HalftoneBuffers.spriteCoreRadius;
+        (compact ? 3.25 : 3.90) / _HalftoneBuffers.spriteCoreRadius;
     final scaleSpan = maxScale - minScale;
-    final restAlpha = compact ? 0.10 : 0.12;
-    final peakAlpha = compact ? 0.66 : 0.72;
+    final restAlpha = compact ? 0.07 : 0.08;
+    final peakAlpha = compact ? 0.42 : 0.46;
     final alphaSpan = peakAlpha - restAlpha;
 
     if (act <= 0.002) {

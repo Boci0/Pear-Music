@@ -27,7 +27,6 @@ import 'services/player_service.dart';
 import 'services/player_theme.dart';
 import 'services/self_test_service.dart';
 import 'services/session_diagnostics.dart';
-import 'services/stream_cache_manager.dart';
 import 'services/video_service.dart';
 import 'services/window_focus.dart';
 import 'services/window_occlusion.dart';
@@ -56,9 +55,10 @@ Future<void> main([List<String> args = const []]) async {
     // covered, which otherwise piles up native memory.
     WindowOcclusion.start(enabled: !args.contains('--no-occlusion'));
 
-    // Clamp Flutter image cache to 25 MB to prevent high memory usage on mobile devices
-    PaintingBinding.instance.imageCache.maximumSizeBytes = 25 * 1024 * 1024;
-    PaintingBinding.instance.imageCache.maximumSize = 80;
+    // Clamp Flutter image cache to 12 MB / 48 entries; thumbnails decode at
+    // <= 96 px (~36 KB each), so 12 MB easily covers active lists and covers.
+    PaintingBinding.instance.imageCache.maximumSizeBytes = 12 * 1024 * 1024;
+    PaintingBinding.instance.imageCache.maximumSize = 48;
 
     // Mirror every debugPrint into a rotating peerm_debug.log file so release
     // builds (no console on Windows) can still be diagnosed in the field:
@@ -75,10 +75,10 @@ Future<void> main([List<String> args = const []]) async {
     };
 
     // Enables the media_kit backend for Windows audio playback.
-    // Cap libmpv demuxer buffers for audio-only playback (4 MB forward + 4 MB
-    // back instead of the 32 MB video-sized default per AudioPlayer).
+    // Cap libmpv demuxer buffers for audio-only playback (1.5 MB forward +
+    // 1.5 MB back holds ~3+ minutes of 128 kbps audio instead of 32 MB video defaults).
     try {
-      JustAudioMediaKit.bufferSize = 4 * 1024 * 1024;
+      JustAudioMediaKit.bufferSize = 1536 * 1024;
       JustAudioMediaKit.ensureInitialized();
     } catch (e) {
       debugPrint('[pearmusic] JustAudioMediaKit.ensureInitialized error: $e');
@@ -158,10 +158,11 @@ Future<void> _bootstrapAndRunApp(List<String> args) async {
   // Desktop window caption follows the playing song.
   WindowTitle.init(player);
   final youtube = YoutubeService();
-  // The yt-dlp spare is booted only after the self-update check: while the
-  // spare holds the binary open, Windows would block yt-dlp from replacing it.
-  unawaited(YoutubeService.checkDesktopYtDlpUpdate()
-      .then((_) => StreamCacheManager.prewarmDesktopYtDlp()));
+  // Check for desktop yt-dlp updates in the background; do not spawn an idle
+  // yt-dlp spare at startup (~40-55 MB Python child) since local playback and
+  // the InnerTube fast engine do not need it. Spares still boot on demand
+  // after a fallback fetch runs.
+  unawaited(YoutubeService.checkDesktopYtDlpUpdate());
   unawaited(YoutubeService.cleanupOrphanedTempDirs());
 
   final controller = AppController(

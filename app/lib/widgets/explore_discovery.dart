@@ -340,9 +340,14 @@ class ExploreChip extends StatelessWidget {
             : Colors.white)
         : Colors.white70;
     final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(8),
       side: selected
           ? BorderSide.none
-          : BorderSide(color: Colors.white.withValues(alpha: PearGlassTokens.edge)),
+          : BorderSide(
+              color: PearGlassTokens.hairlineTint.withValues(
+                alpha: PearGlassTokens.edge,
+              ),
+            ),
     );
     return Semantics(
       button: true,
@@ -350,7 +355,7 @@ class ExploreChip extends StatelessWidget {
       child: Material(
         color: selected
             ? accent
-            : Colors.white.withValues(alpha: PearGlassTokens.cardFill),
+            : const Color(0xFF0C0E14).withValues(alpha: 0.90),
         shape: shape,
         child: InkWell(
           mouseCursor: WidgetStateMouseCursor.clickable,
@@ -464,7 +469,8 @@ class _QuickMix extends StatelessWidget {
             FilledButton.icon(
               onPressed: onPlay,
               style: FilledButton.styleFrom(
-                shape: const RoundedRectangleBorder(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
                 ),
               ),
               icon: const Icon(Icons.play_arrow_rounded, size: 20),
@@ -566,10 +572,12 @@ class ExploreCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final accent = theme.colorScheme.primary;
+    final radius = BorderRadius.circular(8);
     final shape = RoundedRectangleBorder(
+      borderRadius: radius,
       side: BorderSide(
         color: isCurrent ? accent : PearGlassTokens.cardRim,
-        width: isCurrent ? 2 : 1,
+        width: isCurrent ? 1.5 : 1,
       ),
     );
     final thumb = result.thumbnailUrl;
@@ -581,6 +589,7 @@ class ExploreCard extends StatelessWidget {
       width: size,
       child: InkWell(
         mouseCursor: WidgetStateMouseCursor.clickable,
+        borderRadius: radius,
         onTap: () =>
             context.read<AppController>().player.startRadio(result.toSong()),
         child: Column(
@@ -605,22 +614,27 @@ class ExploreCard extends StatelessWidget {
                       errorBuilder: (_, _, _) => placeholder,
                     ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             Text(
               result.title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodyMedium?.copyWith(
-                fontWeight: FontWeight.w700,
-                color: isCurrent ? accent : null,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                letterSpacing: -0.15,
+                color: isCurrent ? accent : Colors.white.withValues(alpha: 0.92),
               ),
             ),
+            const SizedBox(height: 2),
             Text(
               result.author,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              style: theme.textTheme.bodySmall?.copyWith(
+                fontSize: 12,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
             ),
           ],
         ),
@@ -689,7 +703,8 @@ class ExploreStatePanel extends StatelessWidget {
               FilledButton.tonal(
                 onPressed: onAction,
                 style: FilledButton.styleFrom(
-                  shape: const RoundedRectangleBorder(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
                   ),
                 ),
                 child: Text(actionLabel!),

@@ -339,6 +339,22 @@ class _ArtworkVisualizerPainter extends CustomPainter {
   final List<double> liveBins;
   final List<double> trailBins;
 
+  final Paint _ghostPaint = Paint();
+  final Paint _fillPaint = Paint();
+  final Paint _edgePaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 3.4
+    ..strokeJoin = StrokeJoin.round;
+  final Paint _crestPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.8
+    ..strokeJoin = StrokeJoin.round;
+
+  Size _cachedSize = Size.zero;
+  int _cachedFadeStep = -1;
+  ui.Shader? _fillShader;
+  ui.Shader? _crestShader;
+
   _ArtworkVisualizerPainter({
     required this.accentColor,
     this.onBrightArt = false,
@@ -390,62 +406,59 @@ class _ArtworkVisualizerPainter extends CustomPainter {
     // turns into a deep shade of the accent with a light edge instead.
     final ink = _deepInk(accentColor);
     final light = Color.lerp(accentColor, Colors.white, 0.6)!;
-    final fillTop = (onBrightArt ? ink : light).withValues(alpha: 0.16 * fade);
-    final fillBottom = onBrightArt
-        ? Color.lerp(accentColor, ink, 0.5)!.withValues(alpha: 0.10 * fade)
-        : accentColor.withValues(alpha: 0.10 * fade);
     final ghostColor =
         (onBrightArt ? ink : light).withValues(alpha: 0.07 * fade);
-    final crestColor = onBrightArt ? ink : Colors.white;
     // A thin opposite-tone edge keeps the crest readable on any cover: which
     // polarity a cover wants is guessed from its middle, but the wave sits
     // along the bottom, where it can be brighter or darker than that.
     final edgeColor = (onBrightArt ? Colors.white : Colors.black)
         .withValues(alpha: (onBrightArt ? 0.30 : 0.14) * fade);
 
+    // Quantise fade to 64 steps so steady-state playback (act == 1.0) reuses
+    // cached gradient shaders instead of allocating 120 shaders/sec.
+    final fadeStep = (fade * 64).round().clamp(0, 64);
+    if (_fillShader == null ||
+        _crestShader == null ||
+        _cachedSize != size ||
+        _cachedFadeStep != fadeStep) {
+      _cachedSize = size;
+      _cachedFadeStep = fadeStep;
+      final qFade = fadeStep / 64.0;
+      final fillTop =
+          (onBrightArt ? ink : light).withValues(alpha: 0.16 * qFade);
+      final fillBottom = onBrightArt
+          ? Color.lerp(accentColor, ink, 0.5)!.withValues(alpha: 0.10 * qFade)
+          : accentColor.withValues(alpha: 0.10 * qFade);
+      final crestColor = onBrightArt ? ink : Colors.white;
+      _fillShader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [fillTop, fillBottom],
+      ).createShader(Rect.fromLTRB(0, bandTop, size.width, size.height));
+      _crestShader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [
+          crestColor.withValues(alpha: 0.55 * qFade),
+          crestColor.withValues(alpha: 0.85 * qFade),
+        ],
+      ).createShader(Rect.fromLTRB(0, bandTop, size.width, baseY));
+    }
+
     // The fill runs down to the card's bottom edge so the wave sits in the
     // cover rather than on a stripe of bare art; the crest keeps its floor.
-    canvas.drawPath(
-      ribbonCurve(ghost, closeAtY: size.height),
-      Paint()..color = ghostColor,
-    );
-    canvas.drawPath(
-      ribbonCurve(live, closeAtY: size.height),
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [fillTop, fillBottom],
-        ).createShader(
-          Rect.fromLTRB(0, bandTop, size.width, size.height),
-        ),
-    );
+    _ghostPaint.color = ghostColor;
+    canvas.drawPath(ribbonCurve(ghost, closeAtY: size.height), _ghostPaint);
+
+    _fillPaint.shader = _fillShader;
+    canvas.drawPath(ribbonCurve(live, closeAtY: size.height), _fillPaint);
+
     final crest = ribbonCurve(live);
-    canvas.drawPath(
-      crest,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3.4
-        ..strokeJoin = StrokeJoin.round
-        ..color = edgeColor,
-    );
-    canvas.drawPath(
-      crest,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.8
-        ..strokeJoin = StrokeJoin.round
-        // Quieter at the peaks, firmer where the wave is low, so the crest
-        // reads as the edge of the fill rather than a wire laid over it.
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            crestColor.withValues(alpha: 0.55 * fade),
-            crestColor.withValues(alpha: 0.85 * fade),
-          ],
-        ).createShader(Rect.fromLTRB(0, bandTop, size.width, baseY)),
-    );
+    _edgePaint.color = edgeColor;
+    canvas.drawPath(crest, _edgePaint);
+
+    _crestPaint.shader = _crestShader;
+    canvas.drawPath(crest, _crestPaint);
   }
 
   /// A very dark shade of [accent] when it has real colour, otherwise a

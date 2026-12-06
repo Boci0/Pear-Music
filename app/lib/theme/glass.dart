@@ -6,8 +6,6 @@
 /// fill and one edge.
 library;
 
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 
 
@@ -15,17 +13,19 @@ import 'package:flutter/material.dart';
 class PearGlassTokens {
   PearGlassTokens._();
 
-  /// Hairline edge of panels and rules.
-  static const double edge = 0.12;
+  /// Whisper-quiet hairline alpha of panels and rules.
+  static const double edge = 0.08;
+
+  /// Cool moonlight tint for subtle midnight hairlines (never stark grey-white).
+  static const Color hairlineTint = Color(0xFFD8E4FF);
 
   /// Resting fill for cards and rows that sit on the page.
   static const double cardFill = 0.04;
 
   /// Hairline edge of tiles and cards.
-  static const Color cardRim = Color.fromRGBO(255, 255, 255, 0.10);
+  static const Color cardRim = Color.fromRGBO(216, 228, 255, 0.08);
 
-  /// Corner radius of floating chrome before [r] squares it off: side rail,
-  /// nav bar, mini player.
+  /// Corner radius of floating chrome: side rail, nav bar, mini player.
   static const double floatingRadius = 20;
 
   /// Inner margin of the phone dock (mini player over nav bar): the cover,
@@ -33,41 +33,53 @@ class PearGlassTokens {
   static const double dockInset = 10;
   static const double dockInnerRadius = floatingRadius - dockInset;
 
-  /// [radius] squared off to a 2px soften: Graphite has no round corners.
-  static double r(double radius) => math.min(radius, 2);
+  /// Architectural corner scale: softens harsh square edges to a disciplined
+  /// hardware radius (capped at 12 px) so panels, rows, fields and covers
+  /// share one cohesive geometry.
+  static double r(double radius) {
+    if (radius <= 0) return 0;
+    if (radius >= 900) return 999;
+    if (radius >= 18) return 12;
+    if (radius >= 12) return 8;
+    return 6;
+  }
 
-  /// The one corner a panel cuts off (bottom right), and its fill.
+  /// Panel corner radius shared by floating Graphite cards and dialogs.
+  static const double panelRadius = 10;
+
+  /// The one corner a hero panel cuts off (bottom right), and its midnight fill.
   static const double cut = 10;
-  static const Color angularPanel = Color(0xFF1B1C1F);
+  static const Color angularPanel = Color(0xFF0B0D12);
 
-  /// A panel's outline: square with a thin light line.
+  /// A panel's outline: crisp architectural corners with a quiet midnight hairline.
   static ShapeBorder angularShape() => RoundedRectangleBorder(
-        side: BorderSide(color: Colors.white.withValues(alpha: edge)),
+        borderRadius: BorderRadius.circular(panelRadius),
+        side: BorderSide(color: hairlineTint.withValues(alpha: edge)),
       );
 
   /// The outline of the few hero surfaces (player cover frame, Continue
-  /// listening card): square with one cut corner.
+  /// listening card): architectural card with one signature cut corner.
   static ShapeBorder heroShape() => BeveledRectangleBorder(
         borderRadius: const BorderRadius.only(
           bottomRight: Radius.circular(cut),
         ),
-        side: BorderSide(color: Colors.white.withValues(alpha: edge)),
+        side: BorderSide(color: hairlineTint.withValues(alpha: edge)),
       );
 
-  /// Navigation (phone bar, both rails) is the one rounded thing in the app:
-  /// a capsule of [color], the accent tint ([navTint]) for the selected
-  /// destination. Never animate its size; it only fades.
+  /// Navigation (phone bar, sideways rail) capsule indicator: the accent tint
+  /// ([navTint]) for the selected destination. Never animate its size.
   static BoxDecoration navPill(Color color) => BoxDecoration(
         color: color,
         borderRadius: BorderRadius.circular(999),
       );
   static Color navTint(ColorScheme scheme) =>
-      scheme.primary.withValues(alpha: 0.16);
+      scheme.primary.withValues(alpha: 0.14);
 
-  /// The selected section in Settings' section list: a faint square
-  /// highlight with the accent as a bar along its foot.
+  /// The selected section in Settings' section list: a refined tinted bar
+  /// with the accent as a crisp edge along its foot.
   static BoxDecoration selectionPill(ColorScheme scheme) => BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.07),
+        color: scheme.primary.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(6),
         border: Border(bottom: BorderSide(color: scheme.primary, width: 2)),
       );
 }
@@ -114,7 +126,9 @@ class PearGlass extends StatelessWidget {
     final inked = Material(type: MaterialType.transparency, child: child);
     if (edge != PearGlassEdge.all) {
       final line = BorderSide(
-        color: Colors.white.withValues(alpha: PearGlassTokens.edge),
+        color: PearGlassTokens.hairlineTint.withValues(
+          alpha: PearGlassTokens.edge,
+        ),
       );
       return DecoratedBox(
         decoration: BoxDecoration(
@@ -165,9 +179,10 @@ class PearRowLook extends InheritedWidget {
   /// Corner radius of a row (its body and its hover fill).
   static double radius() => PearGlassTokens.r(14);
 
-  /// A song row's body: square with no sheen; the playing row gets a faint
-  /// fill (and the notch from [accentBar]), a selected row a light accent.
-  /// Every variant keeps a 1px edge so the row stays [PearRow.extent] tall.
+  /// A song row's body: clean rounded geometry; the playing row gets a subtle
+  /// accent wash and hairline (plus the left accent mark), a selected row gets
+  /// a deeper highlight. Every variant keeps a 1px border so the row stays
+  /// [PearRow.extent] tall.
   static BoxDecoration body(
     BuildContext context, {
     required bool current,
@@ -175,12 +190,17 @@ class PearRowLook extends InheritedWidget {
   }) {
     final scheme = Theme.of(context).colorScheme;
     return BoxDecoration(
+      borderRadius: BorderRadius.circular(radius()),
       color: current
-          ? Colors.white.withValues(alpha: 0.05)
+          ? scheme.primary.withValues(alpha: 0.085)
           : selected
           ? scheme.primaryContainer.withValues(alpha: 0.22)
           : null,
-      border: Border.all(color: Colors.transparent),
+      border: Border.all(
+        color: current
+            ? scheme.primary.withValues(alpha: 0.16)
+            : Colors.transparent,
+      ),
     );
   }
 
@@ -222,7 +242,7 @@ class PearRowRule extends StatelessWidget {
   Widget build(BuildContext context) => PearRowLook.dividedOf(context)
       ? CustomPaint(
           foregroundPainter: _RowRulePainter(
-            0.07,
+            0.06,
             indent: _RowRulePainter.baseIndent +
                 (numbered ? PearRowLook.numberWidth : 0),
           ),

@@ -388,6 +388,12 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
       player.flushSavedVolume();
       ArtworkPalette.compactMemory();
       LyricsService.compactMemory();
+      final curSongId = player.currentSong?.id;
+      StreamCacheManager.compactRamCache(
+        keepVideoId: curSongId != null && curSongId.startsWith('stream_')
+            ? curSongId.substring(7)
+            : null,
+      );
       PaintingBinding.instance.imageCache.clearLiveImages();
       PaintingBinding.instance.imageCache.clear();
       LibraryService.killHashWorker();

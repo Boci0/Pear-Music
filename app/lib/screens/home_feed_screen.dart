@@ -114,7 +114,7 @@ class HomeFeedScreen extends StatelessWidget {
           padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
           child: Text(
             'Songs you play show up here.',
-            style: TextStyle(color: Colors.white.withValues(alpha: 0.5)),
+            style: TextStyle(color: Colors.white.withValues(alpha: 0.68)),
           ),
         )
       else
@@ -188,28 +188,40 @@ class _Header extends StatelessWidget {
   final Widget? action;
 
   @override
-  Widget build(BuildContext context) => Container(
-    height: 36,
-    padding: _gutter,
-    child: Row(
-      children: [
-        Expanded(
-          child: Text(
-            text.toUpperCase(),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 10.5,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 1.4,
-              color: Colors.white.withValues(alpha: 0.38),
+  Widget build(BuildContext context) {
+    final accent = Theme.of(context).colorScheme.primary;
+    return Container(
+      height: 36,
+      padding: _gutter,
+      child: Row(
+        children: [
+          Container(
+            width: 2.5,
+            height: 11,
+            decoration: BoxDecoration(
+              color: accent,
+              borderRadius: BorderRadius.circular(2),
             ),
           ),
-        ),
-        ?action,
-      ],
-    ),
-  );
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text.toUpperCase(),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 1.5,
+                color: Colors.white.withValues(alpha: 0.56),
+              ),
+            ),
+          ),
+          ?action,
+        ],
+      ),
+    );
+  }
 }
 
 /// An angular tile with an icon, a label and how many songs or lists it holds.
@@ -235,18 +247,25 @@ class _Shortcut extends StatelessWidget {
   Widget build(BuildContext context) {
     final accent = Theme.of(context).colorScheme.primary;
     final labelText = Text(
-      label.toUpperCase(),
+      label,
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
-      style: const TextStyle(
-        fontSize: 11,
-        fontWeight: FontWeight.w700,
-        letterSpacing: 1.2,
+      style: TextStyle(
+        fontSize: row ? 13 : 13.5,
+        fontWeight: FontWeight.w600,
+        letterSpacing: -0.1,
+        color: Colors.white.withValues(alpha: 0.90),
       ),
     );
     final countText = Text(
       '$count',
-      style: TextStyle(fontSize: 11, color: Colors.white.withValues(alpha: 0.5)),
+      style: TextStyle(
+        fontSize: row ? 12 : 20,
+        fontWeight: row ? FontWeight.w600 : FontWeight.w700,
+        height: 1.0,
+        fontFeatures: const [FontFeature.tabularFigures()],
+        color: Colors.white.withValues(alpha: row ? 0.54 : 0.92),
+      ),
     );
     return Material(
       color: PearGlassTokens.angularPanel,
@@ -260,13 +279,13 @@ class _Shortcut extends StatelessWidget {
         },
         child: row
             ? SizedBox(
-                height: 48,
+                height: 46,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: Row(
                     children: [
-                      Icon(icon, size: 18, color: accent),
-                      const SizedBox(width: 12),
+                      Icon(icon, size: 17, color: accent),
+                      const SizedBox(width: 10),
                       Expanded(child: labelText),
                       countText,
                     ],
@@ -274,15 +293,28 @@ class _Shortcut extends StatelessWidget {
                 ),
               )
             : Padding(
-                padding: const EdgeInsets.fromLTRB(12, 12, 8, 12),
+                padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(icon, size: 20, color: accent),
-                    const SizedBox(height: 10),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Icon(icon, size: 16, color: accent),
+                        ),
+                        const Spacer(),
+                        countText,
+                      ],
+                    ),
+                    const SizedBox(height: 12),
                     labelText,
-                    const SizedBox(height: 2),
-                    countText,
                   ],
                 ),
               ),

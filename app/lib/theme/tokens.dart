@@ -11,9 +11,6 @@
 /// radius (20, side rail and mini player). New work picks from the roles.
 library;
 
-import 'dart:math' as math;
-
-
 import 'package:flutter/foundation.dart';
 
 import 'package:flutter/material.dart';
@@ -42,32 +39,30 @@ class PearSpacing {
 }
 
 /// Corner-radius roles. Pick by what the surface is, not by its size.
-/// Graphite squares every role off to a 2px soften.
+/// Disciplined architectural radii shared across tiles, fields and panels.
 class PearRadius {
   PearRadius._();
 
-  static double _style(double radius) => math.min(radius, 2);
-
   /// Small chips, badges, icon-button hit shapes.
-  static double get chip => _style(8);
+  static double get chip => 6;
 
-  /// Artwork thumbnails in list rows (44-48px).
-  static double get thumb => _style(10);
+  /// Artwork thumbnails in list rows (36-44px).
+  static double get thumb => 6;
 
   /// Song, queue and list rows, and buttons inside them.
-  static double get row => _style(12);
+  static double get row => 8;
 
   /// Search fields and filter pills.
-  static double get field => _style(14);
+  static double get field => 10;
 
   /// Content cards (settings, home panels).
-  static double get card => _style(18);
+  static double get card => 10;
 
   /// Dialogs, bottom sheets, the Now Playing pane.
-  static double get sheet => _style(24);
+  static double get sheet => 12;
 
   /// Fully rounded (capsule): accent bars, pills, the nav indicator.
-  static double get pill => _style(999);
+  static double get pill => 999;
 
   static BorderRadius get chipAll => BorderRadius.circular(chip);
   static BorderRadius get thumbAll => BorderRadius.circular(thumb);

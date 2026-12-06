@@ -6,10 +6,9 @@ import 'package:flutter/material.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:provider/provider.dart';
 
-import '../../controllers/app_controller.dart';
 import '../../services/video_relay.dart';
-import '../../theme/tokens.dart';
 import '../../services/video_service.dart';
+import '../../theme/glass.dart';
 import 'player_artwork.dart';
 import 'player_fullscreen.dart';
 
@@ -18,7 +17,7 @@ import 'player_fullscreen.dart';
 /// are trimmed, see `VideoService.crop`). The player's own controls stay the
 /// only controls; this adds only the way back to the artwork and, for a
 /// streamed picture, what it has used so far, as the livestream shows.
-class PlayerVideoView extends StatelessWidget {
+class PlayerVideoView extends StatefulWidget {
   final Color accent;
   final double maxWidth;
   final double maxHeight;
@@ -35,6 +34,13 @@ class PlayerVideoView extends StatelessWidget {
     this.fullscreen = false,
   });
 
+  @override
+  State<PlayerVideoView> createState() => _PlayerVideoViewState();
+}
+
+class _PlayerVideoViewState extends State<PlayerVideoView> {
+  bool _hovered = false;
+
   static String _size(int bytes) => bytes < 1024 * 1024
       ? '${(bytes / 1024).round()} KB'
       : '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
@@ -46,58 +52,18 @@ class PlayerVideoView extends StatelessWidget {
     final crop = video.crop;
     final frame = video.frameAspect ?? 16 / 9;
     final aspect = frame * (crop.width / crop.height);
-    final width = math.min(maxWidth, maxHeight * aspect);
+    final width = math.min(widget.maxWidth, widget.maxHeight * aspect);
     final height = width / aspect;
     final fullWidth = width / crop.width;
     final fullHeight = height / crop.height;
-    final radius = BorderRadius.circular(fullscreen ? 0 : PearRadius.sheet);
-    final reducedEffects = context.select<AppController?, bool>(
-      (c) => c?.identity.reducedEffects ?? false,
-    );
-    // The card's edge dissolves into its accent glow, as the artwork's does.
-    // The fade is two mask layers over a playing picture, so reduced effects
-    // and phones (where that costs battery) keep a plain outline instead.
-    // Reduced effects also drops the glow for a plain drop shadow.
+    final fullscreen = widget.fullscreen;
+    final radius = BorderRadius.circular(fullscreen ? 0 : 10);
     final phone =
         defaultTargetPlatform == TargetPlatform.android ||
         defaultTargetPlatform == TargetPlatform.iOS;
-    final feathered = !fullscreen && !reducedEffects && !phone;
-
-    final BoxDecoration edge;
-    if (fullscreen) {
-      edge = const BoxDecoration();
-    } else if (!reducedEffects) {
-      // The glow is a static shadow in its own repaint boundary, cheap enough
-      // for phones; only the edge fade over the playing picture is not.
-      edge = BoxDecoration(
-        borderRadius: radius,
-        boxShadow: [
-          BoxShadow(
-            color: accent.withValues(alpha: 0.30),
-            blurRadius: 36,
-            offset: const Offset(0, 10),
-            spreadRadius: 2,
-          ),
-          BoxShadow(
-            color: accent.withValues(alpha: 0.18),
-            blurRadius: 18,
-            offset: const Offset(0, 4),
-            spreadRadius: 1,
-          ),
-        ],
-      );
-    } else {
-      edge = BoxDecoration(
-        borderRadius: radius,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.30),
-            blurRadius: 16,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      );
-    }
+    // On desktop, keep overlay buttons quiet until the pointer hovers over the
+    // video frame so they stay clickable without obstructing the picture.
+    final controlsOpacity = phone ? 0.88 : (_hovered ? 1.0 : 0.34);
 
     final picture = ColoredBox(
       color: Colors.black,
@@ -151,81 +117,124 @@ class PlayerVideoView extends StatelessWidget {
                 child: CircularProgressIndicator(strokeWidth: 2),
               ),
             ),
+          if (controller != null && video.isBuffering)
+            Center(
+              child: Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.56),
+                  shape: BoxShape.circle,
+                ),
+                padding: const EdgeInsets.all(10),
+                child: const CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Colors.white,
+                ),
+              ),
+            ),
         ],
+      ),
+    );
+
+    final frameWidget = SizedBox(
+      width: width,
+      height: height,
+      child: DecoratedBox(
+        decoration: fullscreen
+            ? const BoxDecoration()
+            : BoxDecoration(
+                borderRadius: radius,
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.32),
+                    blurRadius: 12,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+        child: ClipRRect(
+          borderRadius: radius,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              fullscreen
+                  ? picture
+                  : GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onDoubleTap: () => PlayerFullscreenPage.open(context),
+                      child: picture,
+                    ),
+              if (!fullscreen) ...[
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: radius,
+                        border: Border.all(
+                          color: PearGlassTokens.hairlineTint.withValues(
+                            alpha: 0.12,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 10,
+                  left: 10,
+                  child: AnimatedOpacity(
+                    opacity: controlsOpacity,
+                    duration: const Duration(milliseconds: 160),
+                    child: PlayerPillButton(
+                      isCircle: true,
+                      activeColor: widget.accent,
+                      tooltip: 'Fullscreen',
+                      onTap: () => PlayerFullscreenPage.open(context),
+                      child: const Icon(
+                        Icons.fullscreen_rounded,
+                        size: 16,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 10,
+                  right: 10,
+                  child: AnimatedOpacity(
+                    opacity: controlsOpacity,
+                    duration: const Duration(milliseconds: 160),
+                    child: PlayerPillButton(
+                      isCircle: true,
+                      activeColor: widget.accent,
+                      tooltip: 'Show album artwork',
+                      onTap: video.hide,
+                      child: const Icon(
+                        Icons.image_rounded,
+                        size: 16,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
       ),
     );
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        SizedBox(
-          width: width,
-          height: height,
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              // The glow is its own layer, so a new video frame does not
-              // re-record the blurred shadows.
-              Positioned.fill(
-                child: RepaintBoundary(child: DecoratedBox(decoration: edge)),
+        fullscreen
+            ? frameWidget
+            : MouseRegion(
+                onEnter: (_) => setState(() => _hovered = true),
+                onExit: (_) => setState(() => _hovered = false),
+                child: frameWidget,
               ),
-              ClipRRect(
-                borderRadius: radius,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    feathered ? EdgeFeather(child: picture) : picture,
-                    if (!fullscreen) ...[
-                      if (!feathered)
-                        Positioned.fill(
-                          child: IgnorePointer(
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                borderRadius: radius,
-                                border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.16),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      Positioned(
-                        top: 10,
-                        left: 10,
-                        child: PlayerPillButton(
-                          isCircle: true,
-                          activeColor: accent,
-                          tooltip: 'Fullscreen',
-                          onTap: () => PlayerFullscreenPage.open(context),
-                          child: const Icon(
-                            Icons.fullscreen_rounded,
-                            size: 16,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                      Positioned(
-                        top: 10,
-                        right: 10,
-                        child: PlayerPillButton(
-                          isCircle: true,
-                          activeColor: accent,
-                          tooltip: 'Show album artwork',
-                          onTap: video.hide,
-                          child: const Icon(
-                            Icons.image_rounded,
-                            size: 16,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
         ValueListenableBuilder<int>(
           valueListenable: VideoRelay.bytesUsed,
           builder: (context, bytes, _) {

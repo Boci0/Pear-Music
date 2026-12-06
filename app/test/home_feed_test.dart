@@ -81,7 +81,7 @@ void main() {
       for (final label in ['Playlists', 'History', 'Settings']) {
         expect(barLabel(label), findsNothing);
       }
-      expect(find.text('LIKED'), findsOneWidget);
+      expect(find.text('Liked'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   }

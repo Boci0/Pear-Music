@@ -405,7 +405,7 @@ class SongTile extends StatelessWidget {
                                         color: isCurrent
                                             ? theme.colorScheme.primary
                                             : Colors.white.withValues(
-                                                alpha: 0.35,
+                                                alpha: 0.55,
                                               ),
                                       ),
                                     ),
@@ -625,61 +625,55 @@ class _Artwork extends StatelessWidget {
     final isNetwork = song.artwork != null && song.artwork!.startsWith('http');
     final Widget image;
     if (isNetwork) {
-      image = RepaintBoundary(
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-          child: Image.network(
-            ArtworkService.optimizeArtworkUrl(song.artwork!),
-            key: ValueKey('tile_net_${song.id}'),
-            width: PearRow.cover,
-            height: PearRow.cover,
-            cacheWidth: 96,
-            fit: BoxFit.cover,
-            gaplessPlayback: true,
-            errorBuilder: (_, _, _) => _placeholder(scheme),
-          ),
+      image = ClipRRect(
+        borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
+        child: Image.network(
+          ArtworkService.optimizeArtworkUrl(song.artwork!),
+          key: ValueKey('tile_net_${song.id}'),
+          width: PearRow.cover,
+          height: PearRow.cover,
+          cacheWidth: 96,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          errorBuilder: (_, _, _) => _placeholder(scheme),
         ),
       );
     } else if (initialBytes != null && initialBytes.isNotEmpty) {
-      image = RepaintBoundary(
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-          child: Image.memory(
-            initialBytes,
-            key: ValueKey('tile_mem_${song.id}'),
-            width: PearRow.cover,
-            height: PearRow.cover,
-            cacheWidth: 96,
-            fit: BoxFit.cover,
-            gaplessPlayback: true,
-            errorBuilder: (_, _, _) => _placeholder(scheme),
-          ),
+      image = ClipRRect(
+        borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
+        child: Image.memory(
+          initialBytes,
+          key: ValueKey('tile_mem_${song.id}'),
+          width: PearRow.cover,
+          height: PearRow.cover,
+          cacheWidth: 96,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          errorBuilder: (_, _, _) => _placeholder(scheme),
         ),
       );
     } else {
-      image = RepaintBoundary(
-        child: FutureBuilder<Uint8List?>(
-          key: ValueKey('tile_async_${song.id}'),
-          initialData: initialBytes,
-          future: ArtworkPalette.bytesAsync(song),
-          builder: (context, snapshot) {
-            final bytes = snapshot.data ?? initialBytes;
-            if (bytes == null || bytes.isEmpty) return _placeholder(scheme);
-            return ClipRRect(
-              borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-              child: Image.memory(
-                bytes,
-                key: ValueKey('tile_mem_${song.id}'),
-                width: PearRow.cover,
-                height: PearRow.cover,
-                cacheWidth: 96,
-                fit: BoxFit.cover,
-                gaplessPlayback: true,
-                errorBuilder: (_, _, _) => _placeholder(scheme),
-              ),
-            );
-          },
-        ),
+      image = FutureBuilder<Uint8List?>(
+        key: ValueKey('tile_async_${song.id}'),
+        initialData: initialBytes,
+        future: ArtworkPalette.bytesAsync(song),
+        builder: (context, snapshot) {
+          final bytes = snapshot.data ?? initialBytes;
+          if (bytes == null || bytes.isEmpty) return _placeholder(scheme);
+          return ClipRRect(
+            borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
+            child: Image.memory(
+              bytes,
+              key: ValueKey('tile_mem_${song.id}'),
+              width: PearRow.cover,
+              height: PearRow.cover,
+              cacheWidth: 96,
+              fit: BoxFit.cover,
+              gaplessPlayback: true,
+              errorBuilder: (_, _, _) => _placeholder(scheme),
+            ),
+          );
+        },
       );
     }
     return image;

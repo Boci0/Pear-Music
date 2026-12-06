@@ -520,12 +520,33 @@ class StreamCacheManager {
     return (file: file, cachedInRam: false);
   }
 
-  static const int maxRamCacheTracks = 4;
-  static const int maxRamCacheBytes = 32 * 1024 * 1024;
+  static const int maxRamCacheTracks = 2;
+  static const int maxRamCacheBytes = 12 * 1024 * 1024;
   static final LinkedHashMap<String, RamAudioBuffer> _ramCache =
       LinkedHashMap();
   static int _ramCacheBytes = 0;
   static final Map<String, Future<File?>> _inFlightFlushes = {};
+
+  /// Evicts idle completed RAM audio buffers (preserving active downloads,
+  /// the next preloaded track, and optional [keepVideoId]) to reclaim Dart heap.
+  static void compactRamCache({String? keepVideoId}) {
+    final victims = <String>[];
+    for (final key in _ramCache.keys) {
+      if (key == keepVideoId ||
+          key == _activeDownloadingVideoId ||
+          key == _preservedPreloadVideoId) {
+        continue;
+      }
+      victims.add(key);
+    }
+    for (final key in victims) {
+      final removed = _ramCache.remove(key);
+      if (removed != null) {
+        final next = _ramCacheBytes - removed.length;
+        _ramCacheBytes = next < 0 ? 0 : next;
+      }
+    }
+  }
 
   /// Returns the completed in-memory buffer for [videoId] and marks it most
   /// recently used, or null if not buffered in RAM.

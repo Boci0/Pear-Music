@@ -166,7 +166,7 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
       artworkPrefersDarkText: isLight,
     );
     final useSynthesizer = context.select<AppController?, bool>(
-      (c) => c?.identity.synthesizerBar ?? false,
+      (c) => (c?.identity.synthesizerBar ?? false) && !(c?.identity.reducedEffects ?? false),
     );
     _useSynthesizer = useSynthesizer;
     _updateScreenAwake();
@@ -294,9 +294,56 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
         (initialBytes?.isNotEmpty ?? false) ||
         (song?.artwork?.isNotEmpty ?? false);
 
-    final Widget? glassBackdrop = (song != null &&
-            playerService != null &&
-            hasArtwork)
+    // Low-res blurred cover for the lyrics backdrop: 96 px decoded with
+    // sigma 6 looks identical to blurring the 768 px cover at sigma 18 while
+    // using ~64x less GPU blur memory.
+    Widget? lowResBackdropImage;
+    if (song != null && playerService != null && hasArtwork) {
+      if (effectiveNetworkUrl != null && effectiveNetworkUrl.isNotEmpty) {
+        lowResBackdropImage = Image.network(
+          effectiveNetworkUrl,
+          width: size,
+          height: size,
+          cacheWidth: 96,
+          fit: BoxFit.cover,
+          alignment: Alignment.center,
+          gaplessPlayback: true,
+          errorBuilder: (_, _, _) => _placeholder(scheme),
+        );
+      } else if (initialBytes != null && initialBytes.isNotEmpty) {
+        lowResBackdropImage = Image.memory(
+          initialBytes,
+          width: size,
+          height: size,
+          cacheWidth: 96,
+          fit: BoxFit.cover,
+          alignment: Alignment.center,
+          gaplessPlayback: true,
+          errorBuilder: (_, _, _) => _placeholder(scheme),
+        );
+      } else {
+        lowResBackdropImage = FutureBuilder<Uint8List?>(
+          key: ValueKey('blur_async_${song.id}'),
+          future: ArtworkPalette.bytesAsync(song),
+          builder: (context, snapshot) {
+            final bytes = snapshot.data;
+            if (bytes == null || bytes.isEmpty) return _placeholder(scheme);
+            return Image.memory(
+              bytes,
+              width: size,
+              height: size,
+              cacheWidth: 96,
+              fit: BoxFit.cover,
+              alignment: Alignment.center,
+              gaplessPlayback: true,
+              errorBuilder: (_, _, _) => _placeholder(scheme),
+            );
+          },
+        );
+      }
+    }
+
+    final Widget? glassBackdrop = lowResBackdropImage != null
         ? RepaintBoundary(
             child: ClipRRect(
               borderRadius: radius,
@@ -304,8 +351,8 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
               child: Transform.scale(
                 scale: 1.15,
                 child: ImageFiltered(
-                  imageFilter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                  child: imageWidget,
+                  imageFilter: ui.ImageFilter.blur(sigmaX: 6, sigmaY: 6),
+                  child: lowResBackdropImage,
                 ),
               ),
             ),

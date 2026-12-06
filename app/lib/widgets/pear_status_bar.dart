@@ -19,13 +19,17 @@ class PearStatusBar extends StatelessWidget {
       key: const ValueKey('pear_status_bar'),
       edge: PearGlassEdge.top,
       child: Container(
-        height: 26,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
+        height: 28,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
         child: Row(
           children: [
             Text(
               '${controller.songs.length} songs · ${controller.playlists.length} playlists',
-              style: const TextStyle(fontSize: 11.5, color: Colors.white70),
+              style: TextStyle(
+                fontSize: 11.5,
+                fontFeatures: const [FontFeature.tabularFigures()],
+                color: Colors.white.withValues(alpha: 0.52),
+              ),
             ),
             const Spacer(),
             // The time ticks 4 times a second while playing: its own layer,
@@ -34,7 +38,10 @@ class PearStatusBar extends StatelessWidget {
             const SizedBox(width: 20),
             Text(
               'Pear Music v${UpdateService.displayVersion}',
-              style: const TextStyle(fontSize: 11.5, color: Colors.white70),
+              style: TextStyle(
+                fontSize: 11.5,
+                color: Colors.white.withValues(alpha: 0.48),
+              ),
             ),
           ],
         ),
@@ -62,9 +69,12 @@ class _PlaybackStatus extends StatelessWidget {
     final theme = Theme.of(context);
 
     if (song == null) {
-      return const Text(
+      return Text(
         'Stopped',
-        style: TextStyle(fontSize: 11.5, color: Colors.white70),
+        style: TextStyle(
+          fontSize: 11.5,
+          color: Colors.white.withValues(alpha: 0.45),
+        ),
       );
     }
 
@@ -77,28 +87,37 @@ class _PlaybackStatus extends StatelessWidget {
         return Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              player.playing ? Icons.play_arrow_rounded : Icons.pause_rounded,
-              size: 13,
-              color: theme.colorScheme.primary,
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: player.playing
+                    ? theme.colorScheme.primary
+                    : Colors.white.withValues(alpha: 0.30),
+              ),
             ),
-            const SizedBox(width: 4),
+            const SizedBox(width: 7),
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 320),
               child: Text(
                 '${player.playing ? 'Playing' : 'Paused'}: ${song.title}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 11.5, color: Colors.white70),
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
+                  color: Colors.white.withValues(alpha: 0.86),
+                ),
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 10),
             Text(
               '${_formatTime(position)} / ${_formatTime(duration)}',
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 11.5,
-                color: Colors.white54,
-                fontFeatures: [FontFeature.tabularFigures()],
+                color: Colors.white.withValues(alpha: 0.48),
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
           ],

@@ -417,63 +417,57 @@ class _SongRow extends StatelessWidget {
 
     Widget artworkWidget;
     if (isNetwork) {
-      artworkWidget = RepaintBoundary(
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-          child: Image.network(
-            ArtworkService.optimizeArtworkUrl(song.artwork!),
-            key: ValueKey('pl_net_${song.id}'),
-            width: PearRow.cover,
-            height: PearRow.cover,
-            cacheWidth: 96,
-            fit: BoxFit.cover,
-            gaplessPlayback: true,
-            errorBuilder: (_, _, _) => _placeholder(theme.colorScheme),
-          ),
+      artworkWidget = ClipRRect(
+        borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
+        child: Image.network(
+          ArtworkService.optimizeArtworkUrl(song.artwork!),
+          key: ValueKey('pl_net_${song.id}'),
+          width: PearRow.cover,
+          height: PearRow.cover,
+          cacheWidth: 96,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          errorBuilder: (_, _, _) => _placeholder(theme.colorScheme),
         ),
       );
     } else if (initialBytes != null && initialBytes.isNotEmpty) {
-      artworkWidget = RepaintBoundary(
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-          child: Image.memory(
-            initialBytes,
-            key: ValueKey('pl_mem_${song.id}'),
-            width: PearRow.cover,
-            height: PearRow.cover,
-            cacheWidth: 96,
-            fit: BoxFit.cover,
-            gaplessPlayback: true,
-            errorBuilder: (_, _, _) => _placeholder(theme.colorScheme),
-          ),
+      artworkWidget = ClipRRect(
+        borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
+        child: Image.memory(
+          initialBytes,
+          key: ValueKey('pl_mem_${song.id}'),
+          width: PearRow.cover,
+          height: PearRow.cover,
+          cacheWidth: 96,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          errorBuilder: (_, _, _) => _placeholder(theme.colorScheme),
         ),
       );
     } else {
-      artworkWidget = RepaintBoundary(
-        child: FutureBuilder<Uint8List?>(
-          key: ValueKey('pl_async_${song.id}'),
-          initialData: initialBytes,
-          future: ArtworkPalette.bytesAsync(song),
-          builder: (context, snapshot) {
-            final bytes = snapshot.data ?? initialBytes;
-            if (bytes == null || bytes.isEmpty) {
-              return _placeholder(theme.colorScheme);
-            }
-            return ClipRRect(
-              borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-              child: Image.memory(
-                bytes,
-                key: ValueKey('pl_mem_${song.id}'),
-                width: PearRow.cover,
-                height: PearRow.cover,
-                cacheWidth: 96,
-                fit: BoxFit.cover,
-                gaplessPlayback: true,
-                errorBuilder: (_, _, _) => _placeholder(theme.colorScheme),
-              ),
-            );
-          },
-        ),
+      artworkWidget = FutureBuilder<Uint8List?>(
+        key: ValueKey('pl_async_${song.id}'),
+        initialData: initialBytes,
+        future: ArtworkPalette.bytesAsync(song),
+        builder: (context, snapshot) {
+          final bytes = snapshot.data ?? initialBytes;
+          if (bytes == null || bytes.isEmpty) {
+            return _placeholder(theme.colorScheme);
+          }
+          return ClipRRect(
+            borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
+            child: Image.memory(
+              bytes,
+              key: ValueKey('pl_mem_${song.id}'),
+              width: PearRow.cover,
+              height: PearRow.cover,
+              cacheWidth: 96,
+              fit: BoxFit.cover,
+              gaplessPlayback: true,
+              errorBuilder: (_, _, _) => _placeholder(theme.colorScheme),
+            ),
+          );
+        },
       );
     }
 

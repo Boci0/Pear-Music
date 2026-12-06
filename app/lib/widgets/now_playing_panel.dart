@@ -297,16 +297,30 @@ class NowPlayingPanel extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              Icons.music_note_rounded,
-              size: 42,
-              color: Colors.white.withValues(alpha: 0.35),
+            Container(
+              width: 56,
+              height: 56,
+              decoration: BoxDecoration(
+                color: const Color(0xFF10131B),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: PearGlassTokens.hairlineTint.withValues(
+                    alpha: PearGlassTokens.edge,
+                  ),
+                ),
+              ),
+              child: Icon(
+                Icons.music_note_rounded,
+                size: 26,
+                color: Colors.white.withValues(alpha: 0.36),
+              ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 16),
             Text(
               'Nothing playing',
               style: theme.textTheme.titleMedium?.copyWith(
-                color: Colors.white.withValues(alpha: 0.75),
+                fontWeight: FontWeight.w600,
+                color: Colors.white.withValues(alpha: 0.82),
               ),
             ),
             const SizedBox(height: 4),
@@ -314,7 +328,7 @@ class NowPlayingPanel extends StatelessWidget {
               'Pick a song to start listening',
               textAlign: TextAlign.center,
               style: theme.textTheme.bodyMedium?.copyWith(
-                color: Colors.white.withValues(alpha: 0.55),
+                color: Colors.white.withValues(alpha: 0.48),
               ),
             ),
           ],
@@ -892,6 +906,7 @@ class _Artwork extends StatelessWidget {
           if (bytes == null || bytes.isEmpty) return placeholder;
           return Image.memory(
             bytes,
+            cacheWidth: cacheWidth,
             fit: BoxFit.cover,
             gaplessPlayback: true,
             errorBuilder: (_, _, _) => placeholder,

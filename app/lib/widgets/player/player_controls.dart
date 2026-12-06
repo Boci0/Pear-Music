@@ -228,12 +228,16 @@ class _PlayPauseButtonState extends State<_PlayPauseButton> {
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     color: bgColor,
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.16),
+                      width: 1,
+                    ),
                     boxShadow: [
                       BoxShadow(
-                        color: effectiveColor.withValues(
-                          alpha: _isHovered ? 0.30 : 0.22,
+                        color: Colors.black.withValues(
+                          alpha: _isHovered ? 0.38 : 0.28,
                         ),
-                        blurRadius: _isHovered ? 14 : 10,
+                        blurRadius: _isHovered ? 12 : 8,
                         offset: const Offset(0, 3),
                       ),
                     ],

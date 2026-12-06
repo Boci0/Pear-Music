@@ -133,15 +133,33 @@ class _PlayerFullscreenPageState extends State<PlayerFullscreenPage> {
         _fill ?? PlayerFullscreenPage.fillsByDefault(aspect, size.aspectRatio);
 
     return CallbackShortcuts(
-      bindings: {const SingleActivator(LogicalKeyboardKey.escape): _close},
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): _close,
+        const SingleActivator(LogicalKeyboardKey.keyF): _close,
+        const SingleActivator(LogicalKeyboardKey.space): () {
+          controller.togglePlayback();
+          if (!_controls) setState(() => _controls = true);
+          _armHide();
+        },
+      },
       child: Focus(
         autofocus: true,
         child: Scaffold(
           backgroundColor: Colors.black,
-          body: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: _toggle,
-            child: Stack(
+          body: MouseRegion(
+            onHover: (_) {
+              if (!_controls) setState(() => _controls = true);
+              _armHide();
+            },
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _toggle,
+              onDoubleTap: () {
+                setState(() => _fill = !fill);
+                if (!_controls) setState(() => _controls = true);
+                _armHide();
+              },
+              child: Stack(
               fit: StackFit.expand,
               children: [
                 Center(
@@ -277,6 +295,7 @@ class _PlayerFullscreenPageState extends State<PlayerFullscreenPage> {
                   ),
                 ),
               ],
+            ),
             ),
           ),
         ),

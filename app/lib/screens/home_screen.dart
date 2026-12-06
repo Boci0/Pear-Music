@@ -74,6 +74,11 @@ class _HomeScreenState extends State<HomeScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     HomeScreen._searchRequests.addListener(_onSearchRequest);
+    final pendingQuery = HomeScreen._searchRequests.value.trim();
+    if (pendingQuery.isNotEmpty) {
+      _searchController.text = pendingQuery;
+      _searchQuery = pendingQuery;
+    }
   }
 
   void _onSearchRequest() {

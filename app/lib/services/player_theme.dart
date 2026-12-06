@@ -47,29 +47,29 @@ class PlayerTheme extends ChangeNotifier {
   );
 
   static ThemeData buildFromScheme(ColorScheme scheme) {
-    // Neutral graphite ramp: canvas, card and chrome sit a whisker apart so
-    // the room reads in layers. Only the accent follows the song.
-    const bgDark = Color(0xFF0A0A0C);
-    const surfaceDark = Color(0xFF121215);
-    const surfaceHighlight = Color(0xFF18181B);
+    // Restrained midnight obsidian ramp: deep ink canvas with ultra-dark cards
+    // almost matching the backdrop, separated cleanly by quiet cool hairlines.
+    const bgDark = Color(0xFF06070B);
+    const surfaceDark = Color(0xFF0B0D12);
+    const surfaceHighlight = Color(0xFF10131B);
 
     return ThemeData(
       useMaterial3: true,
       // Hover and press fills: plain enough to stay calm, strong enough that
       // every click visibly lands.
-      hoverColor: Colors.white.withValues(alpha: 0.06),
+      hoverColor: const Color(0xFFD8E4FF).withValues(alpha: 0.05),
       // Keyboard focus gets its own subtle fill (plus the Material focus
       // overlay on icon buttons) so tabbing through the desktop shell is
       // visible without being loud.
-      focusColor: Colors.white.withValues(alpha: 0.06),
+      focusColor: const Color(0xFFD8E4FF).withValues(alpha: 0.06),
       splashColor: scheme.primary.withValues(alpha: 0.12),
-      highlightColor: Colors.white.withValues(alpha: 0.06),
+      highlightColor: const Color(0xFFD8E4FF).withValues(alpha: 0.06),
       colorScheme: scheme.copyWith(
         surface: bgDark,
-        surfaceContainerLow: const Color(0xFF0E0E10),
+        surfaceContainerLow: const Color(0xFF080A0F),
         surfaceContainer: surfaceDark,
         surfaceContainerHigh: surfaceHighlight,
-        surfaceContainerHighest: const Color(0xFF202024),
+        surfaceContainerHighest: const Color(0xFF171B26),
       ),
       // Screens stay transparent so PearBackdrop can paint the canvas (and its
       // watermark) once, behind every route.
@@ -110,14 +110,16 @@ class PlayerTheme extends ChangeNotifier {
         titleSpacing: 16,
       ),
       cardTheme: CardThemeData(
-        // Soft glass: a faint white sheet with a hairline rim, so the
-        // backdrop's colour glows stay visible through every card.
-        color: Colors.white.withValues(alpha: PearGlassTokens.cardFill),
+        // Deep midnight card fill matching the canvas depth so content cards
+        // stay grounded without heavy contrast blocks.
+        color: const Color(0xFF0B0D12).withValues(alpha: 0.90),
         elevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(PearGlassTokens.r(PearRadius.card)),
           side: BorderSide(
-            color: Colors.white.withValues(alpha: PearGlassTokens.edge),
+            color: PearGlassTokens.hairlineTint.withValues(
+              alpha: PearGlassTokens.edge,
+            ),
           ),
         ),
       ),
@@ -162,9 +164,9 @@ class PlayerTheme extends ChangeNotifier {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: Colors.white.withValues(alpha: 0.06),
+        fillColor: const Color(0xFF0D1017).withValues(alpha: 0.92),
         contentPadding: const EdgeInsets.symmetric(
-          horizontal: 16,
+          horizontal: 14,
           vertical: 12,
         ),
         border: OutlineInputBorder(
@@ -243,11 +245,11 @@ class PlayerTheme extends ChangeNotifier {
         ),
       ),
       // The Explore search bar drops its elevated grey slab and matches the
-      // borderless field the library header uses.
+      // anodized field the library header uses.
       searchBarTheme: SearchBarThemeData(
         elevation: const WidgetStatePropertyAll(0),
         backgroundColor: WidgetStatePropertyAll(
-          Colors.white.withValues(alpha: 0.06),
+          const Color(0xFF0D1017).withValues(alpha: 0.92),
         ),
         surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
         shadowColor: const WidgetStatePropertyAll(Colors.transparent),
@@ -320,7 +322,7 @@ class PlayerTheme extends ChangeNotifier {
         space: 1,
       ),
       navigationBarTheme: NavigationBarThemeData(
-        backgroundColor: const Color(0xFF131315),
+        backgroundColor: const Color(0xFF0B0D12),
         elevation: 0,
         height: 65,
         indicatorColor: scheme.primary.withValues(alpha: 0.2),

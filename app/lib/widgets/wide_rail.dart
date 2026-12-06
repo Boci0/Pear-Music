@@ -82,7 +82,7 @@ class _WideRailState extends State<WideRail> {
     // on it, where a box would cover it.
     return Material(
       key: const ValueKey('wide_rail'),
-      color: const Color(0xFF111114),
+      color: const Color(0xFF080A0F),
       shape: const Border(right: BorderSide(color: PearGlassTokens.cardRim)),
       child: SizedBox(
         width: compact ? WideRail.compactWidth : WideRail.width,
@@ -140,23 +140,19 @@ class _WideRailState extends State<WideRail> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.only(left: 6, bottom: 18),
-            child: Row(
-              children: [
-                const Text(
-                  'PEAR',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 3,
-                  ),
-                ),
-              ],
+          const Padding(
+            padding: EdgeInsets.only(left: 8, bottom: 18),
+            child: Text(
+              'PEAR',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 3.4,
+              ),
             ),
           ),
           SizedBox(
-            height: 38,
+            height: 36,
             child: TextField(
               key: const ValueKey('rail_search'),
               controller: _search,
@@ -167,31 +163,58 @@ class _WideRailState extends State<WideRail> {
               decoration: InputDecoration(
                 hintText: 'Search',
                 hintStyle: TextStyle(fontSize: 13, color: muted),
-                prefixIcon: Icon(Icons.search_rounded, size: 17, color: muted),
+                prefixIcon: Icon(Icons.search_rounded, size: 16, color: muted),
                 suffixIcon: Padding(
                   padding: const EdgeInsets.only(right: 8),
                   child: Center(
                     widthFactor: 1,
-                    child: Text(
-                      'Ctrl K',
-                      style: TextStyle(fontSize: 11, color: muted),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF131722),
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(
+                          color: PearGlassTokens.hairlineTint.withValues(
+                            alpha: 0.08,
+                          ),
+                        ),
+                      ),
+                      child: Text(
+                        'Ctrl K',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w500,
+                          color: Colors.white.withValues(alpha: 0.50),
+                        ),
+                      ),
                     ),
                   ),
                 ),
                 filled: true,
-                fillColor: const Color(0xFF18191C),
+                fillColor: const Color(0xFF0D1017),
                 contentPadding: EdgeInsets.zero,
-                border: const OutlineInputBorder(
-                  borderRadius: BorderRadius.all(Radius.circular(19)),
-                  borderSide: BorderSide(color: Color(0x14FFFFFF)),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(
+                    color: PearGlassTokens.hairlineTint.withValues(
+                      alpha: PearGlassTokens.edge,
+                    ),
+                  ),
                 ),
-                enabledBorder: const OutlineInputBorder(
-                  borderRadius: BorderRadius.all(Radius.circular(19)),
-                  borderSide: BorderSide(color: Color(0x14FFFFFF)),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(
+                    color: PearGlassTokens.hairlineTint.withValues(
+                      alpha: PearGlassTokens.edge,
+                    ),
+                  ),
                 ),
                 focusedBorder: OutlineInputBorder(
-                  borderRadius: const BorderRadius.all(Radius.circular(19)),
-                  borderSide: BorderSide(color: accent.withValues(alpha: 0.6)),
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(color: accent.withValues(alpha: 0.55)),
                 ),
               ),
             ),
@@ -204,13 +227,20 @@ class _WideRailState extends State<WideRail> {
               selected: widget.selectedIndex == s.index,
               onTap: () => widget.onDestinationSelected(s.index),
             ),
-          const SizedBox(height: 14),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Divider(
+              height: 1,
+              color: Colors.white.withValues(alpha: 0.06),
+            ),
+          ),
           _RailRow(
             label: 'Playlists',
             icon: Icons.queue_music_outlined,
             selected: widget.selectedIndex == 1 && openList == null,
             onTap: () => widget.onDestinationSelected(1),
           ),
+          const SizedBox(height: 4),
           Expanded(
             child: ListView(
               padding: EdgeInsets.zero,
@@ -251,6 +281,13 @@ class _WideRailState extends State<WideRail> {
                     onTap: () => widget.onOpenPlaylist(p),
                   ),
               ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 8, bottom: 8),
+            child: Divider(
+              height: 1,
+              color: Colors.white.withValues(alpha: 0.06),
             ),
           ),
           _RailRow(
@@ -294,27 +331,41 @@ class _RailRow extends StatelessWidget {
             TactileFeedback.click();
             onTap();
           },
-          customBorder: const StadiumBorder(),
+          customBorder: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(8),
+          ),
           hoverColor: _railHover,
           highlightColor: _railPress,
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
+            duration: const Duration(milliseconds: 180),
             curve: Curves.easeOut,
-            height: 38,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            decoration: PearGlassTokens.navPill(
-              selected ? PearGlassTokens.navTint(scheme) : Colors.transparent,
+            height: 36,
+            decoration: BoxDecoration(
+              color: selected
+                  ? scheme.primary.withValues(alpha: 0.12)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
             ),
             child: Row(
               children: [
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  width: 2.5,
+                  height: selected ? 16 : 0,
+                  decoration: BoxDecoration(
+                    color: selected ? scheme.primary : Colors.transparent,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                const SizedBox(width: 9.5),
                 Icon(
                   icon,
-                  size: 19,
+                  size: 18,
                   color: selected
                       ? scheme.primary
-                      : Colors.white.withValues(alpha: 0.6),
+                      : Colors.white.withValues(alpha: 0.56),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 11),
                 Expanded(
                   child: Text(
                     label,
@@ -326,10 +377,11 @@ class _RailRow extends StatelessWidget {
                           selected ? FontWeight.w600 : FontWeight.w500,
                       color: selected
                           ? scheme.primary
-                          : Colors.white.withValues(alpha: 0.85),
+                          : Colors.white.withValues(alpha: 0.84),
                     ),
                   ),
                 ),
+                const SizedBox(width: 10),
               ],
             ),
           ),
@@ -373,19 +425,33 @@ class _PlaylistRow extends StatelessWidget {
             TactileFeedback.click();
             onTap();
           },
-          customBorder: const StadiumBorder(),
+          customBorder: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(8),
+          ),
           hoverColor: _railHover,
           highlightColor: _railPress,
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
+            duration: const Duration(milliseconds: 180),
             curve: Curves.easeOut,
-            height: 36,
-            decoration: PearGlassTokens.navPill(
-              selected ? PearGlassTokens.navTint(scheme) : Colors.transparent,
+            height: 34,
+            decoration: BoxDecoration(
+              color: selected
+                  ? scheme.primary.withValues(alpha: 0.12)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
             ),
             child: Row(
               children: [
-                const SizedBox(width: 10),
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  width: 2.5,
+                  height: selected ? 14 : 0,
+                  decoration: BoxDecoration(
+                    color: selected ? scheme.primary : Colors.transparent,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                const SizedBox(width: 8.5),
                 thumb,
                 const SizedBox(width: 10),
                 Expanded(
@@ -398,10 +464,11 @@ class _PlaylistRow extends StatelessWidget {
                       fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                       color: selected
                           ? scheme.primary
-                          : Colors.white.withValues(alpha: 0.8),
+                          : Colors.white.withValues(alpha: 0.78),
                     ),
                   ),
                 ),
+                const SizedBox(width: 8),
               ],
             ),
           ),

@@ -65,6 +65,9 @@ class MediaKitPlayer extends AudioPlayerPlatform {
   }) {
     _player = Player(
         configuration: PlayerConfiguration(
+      vo: 'null',
+      osc: false,
+      libass: false,
       pitch: JustAudioMediaKit.pitch,
       protocolWhitelist: JustAudioMediaKit.protocolWhitelist,
       title: JustAudioMediaKit.title,
@@ -73,6 +76,7 @@ class MediaKitPlayer extends AudioPlayerPlatform {
       ready: () => _readyCompleter.complete(),
     ));
 
+    setProperty(_player, 'sid', 'no');
     if (JustAudioMediaKit.prefetchPlaylist) {
       setProperty(_player, 'prefetch-playlist', 'yes');
     }

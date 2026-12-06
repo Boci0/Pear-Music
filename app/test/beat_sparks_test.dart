@@ -422,4 +422,112 @@ void main() {
     expect(painters[0].indent, 80.0);
     expect(painters[1].indent, 80.0 + PearRowLook.numberWidth);
   });
+
+  testWidgets('bright white album art keeps dot alpha bounded for text readability', (
+    tester,
+  ) async {
+    mockWindowsVisualizerChannels();
+    final whiteImg = img.Image(width: 16, height: 16);
+    for (var y = 0; y < 16; y++) {
+      for (var x = 0; x < 16; x++) {
+        whiteImg.setPixelRgb(x, y, 255, 255, 255);
+      }
+    }
+    final song = Song(
+      id: 'bright_white_art_song',
+      title: 'Bright Cover',
+      fileName: 'bright.mp3',
+      size: 0,
+      checksum: '0',
+      addedAt: DateTime(2026),
+      artwork: base64Encode(img.encodePng(whiteImg)),
+    );
+
+    final feed = VisualizerFeed.instance;
+    final player = _FakePlayer(playing: true, song: song);
+    addTearDown(() {
+      feed.debugSetNativeFft(false);
+      feed.targetBins.fillRange(0, feed.targetBins.length, 0);
+      player.dispose();
+    });
+
+    feed.debugSetNativeFft(true);
+    feed.targetBins.fillRange(0, feed.targetBins.length, 1.0);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: BeatSparks(enabled: true, player: player)),
+      ),
+    );
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 120)),
+    );
+    for (var i = 0; i < 15; i++) {
+      await tester.pump(const Duration(milliseconds: 35));
+    }
+
+    final state = tester.state(find.byType(BeatSparks)) as dynamic;
+    expect(state.debugHasArtwork, isTrue);
+    expect(state.debugPaintCount as int, greaterThan(0));
+    final maxAlpha = state.debugMaxPaintedAlpha as int;
+    expect(
+      maxAlpha,
+      inInclusiveRange(60, 145),
+      reason: 'dots stay clearly visible without washing out foreground text',
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('dark moody album art auto-exposes to stay clearly visible', (
+    tester,
+  ) async {
+    mockWindowsVisualizerChannels();
+    final darkImg = img.Image(width: 16, height: 16);
+    for (var y = 0; y < 16; y++) {
+      for (var x = 0; x < 16; x++) {
+        darkImg.setPixelRgb(x, y, x < 8 ? 20 : 6, x < 8 ? 42 : 8, x < 8 ? 96 : 16);
+      }
+    }
+    final song = Song(
+      id: 'dark_moody_art_song',
+      title: 'Dark Cover',
+      fileName: 'dark.mp3',
+      size: 0,
+      checksum: '0',
+      addedAt: DateTime(2026),
+      artwork: base64Encode(img.encodePng(darkImg)),
+    );
+
+    final feed = VisualizerFeed.instance;
+    final player = _FakePlayer(playing: true, song: song);
+    addTearDown(() {
+      feed.debugSetNativeFft(false);
+      feed.targetBins.fillRange(0, feed.targetBins.length, 0);
+      player.dispose();
+    });
+
+    feed.debugSetNativeFft(true);
+    feed.targetBins.fillRange(0, feed.targetBins.length, 0.7);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: BeatSparks(enabled: true, player: player)),
+      ),
+    );
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 120)),
+    );
+    for (var i = 0; i < 15; i++) {
+      await tester.pump(const Duration(milliseconds: 35));
+    }
+
+    final state = tester.state(find.byType(BeatSparks)) as dynamic;
+    expect(state.debugHasArtwork, isTrue);
+    expect(
+      state.debugMaxPaintedAlpha as int,
+      greaterThanOrEqualTo(70),
+      reason: 'dark covers must auto-expose rather than vanishing into the canvas',
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }

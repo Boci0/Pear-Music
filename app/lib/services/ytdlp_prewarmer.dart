@@ -43,7 +43,7 @@ class YtDlpPrewarmer {
   static void setEnabledForTesting(bool? value) => _enabled = value;
 
   /// How long an unused spare stays alive before being killed to free memory.
-  static const Duration defaultIdleTimeout = Duration(minutes: 5);
+  static const Duration defaultIdleTimeout = Duration(minutes: 2);
 
   @visibleForTesting
   static Duration idleTimeout = defaultIdleTimeout;

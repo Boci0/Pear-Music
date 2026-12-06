@@ -582,6 +582,7 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
   VideoController? _controller;
   String? _loadedId;
   bool _ready = false;
+  bool _buffering = false;
   int _token = 0;
   Timer? _follow;
   Duration? _lastSeekTarget;
@@ -710,6 +711,9 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
   /// Where the picture is drawn; null until a file with video is loaded.
   VideoController? get controller => _ready ? _controller : null;
 
+  /// True while an already-open video is rebuffering mid-playback.
+  bool get isBuffering => _ready && _buffering;
+
   /// Whether to offer the video button for [song].
   bool canOffer(Song? song) =>
       supported &&
@@ -765,6 +769,7 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
     _shown = true;
     _failed.clear();
     WidgetsBinding.instance.addObserver(this);
+    WindowOcclusion.covered.addListener(_onOcclusionChanged);
     _player.addListener(_sync);
     _follow = Timer.periodic(_followEvery, (_) => _followAudio());
     notifyListeners();
@@ -775,11 +780,25 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
     if (!_shown) return;
     _shown = false;
     WidgetsBinding.instance.removeObserver(this);
+    WindowOcclusion.covered.removeListener(_onOcclusionChanged);
     _player.removeListener(_sync);
     _follow?.cancel();
     _follow = null;
     _teardown();
     notifyListeners();
+  }
+
+  void _onOcclusionChanged() {
+    if (!_shown || !_ready) return;
+    final video = _video;
+    if (video == null) return;
+    if (WindowOcclusion.covered.value) {
+      // Pause video decoding while another window completely covers us.
+      if (video.state.playing) unawaited(video.pause());
+    } else {
+      // Snap back into sync with audio as soon as the window is visible again.
+      _followAudio();
+    }
   }
 
   Future<void> _sync() async {
@@ -798,6 +817,10 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (_loadedId != song.id && !_failed.containsKey(song.id)) {
       await _load(song);
+    } else if (_ready && _loadedId == song.id) {
+      // React immediately to play, pause, seek, or speed changes instead of
+      // waiting for the next 300 ms follow tick.
+      _followAudio();
     }
   }
 
@@ -1108,6 +1131,10 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
   /// A rebuffering while the picture plays. Two close together, or one that
   /// drags on, mean the link is below the picture's rate.
   void _onBuffering(bool buffering) {
+    if (_buffering != buffering) {
+      _buffering = buffering;
+      if (_ready) notifyListeners();
+    }
     _longStall?.cancel();
     if (!buffering ||
         !_ready ||
@@ -1180,17 +1207,31 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
       await Future<void>.delayed(wait);
       if (token != _token || !_shown) return;
       try {
-        final png = await video.screenshot(format: 'image/png');
-        if (png == null) continue;
-        final codec = await ui.instantiateImageCodec(png);
-        final frame = await codec.getNextFrame();
-        final image = frame.image;
-        final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
-        final scan = data == null
-            ? (conclusive: false, crop: null as Rect?)
-            : scanBars(data.buffer.asUint8List(), image.width, image.height);
-        image.dispose();
-        codec.dispose();
+        // Use fast JPEG encode and decode downscaled to 160 px (~57 KB RGBA vs
+        // 8.3 MB full 1080p PNG) so black-bar detection never stutters playback.
+        final shot = await video.screenshot(format: 'image/jpeg');
+        if (shot == null) continue;
+        ui.Codec? codec;
+        ui.FrameInfo? frame;
+        ({bool conclusive, Rect? crop}) scan = (conclusive: false, crop: null);
+        try {
+          codec = await ui.instantiateImageCodec(shot, targetWidth: 160);
+          frame = await codec.getNextFrame();
+          final image = frame.image;
+          final data = await image.toByteData(
+            format: ui.ImageByteFormat.rawRgba,
+          );
+          if (data != null) {
+            scan = scanBars(
+              data.buffer.asUint8List(),
+              image.width,
+              image.height,
+            );
+          }
+        } finally {
+          frame?.image.dispose();
+          codec?.dispose();
+        }
         if (token != _token) return;
         final found = scan.crop;
         if (found != null) {
@@ -1235,34 +1276,42 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
       configuration: const PlayerConfiguration(
         title: 'Pear Music video',
         logLevel: MPVLogLevel.error,
-        // Room for about 30 s of a 1080p stream; the time limits below are
-        // what normally bound the cache.
-        bufferSize: 24 * 1024 * 1024,
+        osc: false,
+        libass: false,
+        // Room for ~25-30 s of 720p/1080p video without ballooning RAM.
+        bufferSize: 12 * 1024 * 1024,
       ),
     );
     final platform = player.platform;
     if (platform is NativePlayer) {
-      // The audio player owns the sound: no audio decoding here.
+      // The audio player owns the sound: no audio or subtitle decoding here.
       await platform.setProperty('aid', 'no');
+      await platform.setProperty('sid', 'no');
+      await platform.setProperty('sub-auto', 'no');
+      // Prefer GPU hardware decoding where available and lightweight lavc paths.
+      await platform.setProperty('hwdec', 'auto-safe');
+      await platform.setProperty('vd-lavc-fast', 'yes');
       // Keep the cache in memory (media_kit spools to disk by default) and
       // bound it by time as well as bytes.
       await platform.setProperty('cache-on-disk', 'no');
-      // Seconds of lead to ride out a slow stretch on a mobile link; 8 s was
-      // gone in one bad moment. The wait to resume after a stall is longer
-      // too, so it does not stall again at once. media_kit gives the data kept
-      // behind the position as much room as ahead: nothing here seeks back far.
-      await platform.setProperty('cache-secs', '30');
-      await platform.setProperty('demuxer-readahead-secs', '30');
+      // Seconds of lead to ride out a slow stretch while bounding RAM usage.
+      await platform.setProperty('cache-secs', '18');
+      await platform.setProperty('demuxer-readahead-secs', '18');
       await platform.setProperty('demuxer-max-back-bytes', '${2 * 1024 * 1024}');
       await platform.setProperty('cache-pause', 'yes');
-      await platform.setProperty('cache-pause-wait', '3');
+      await platform.setProperty('cache-pause-wait', '2.5');
       // The relay answers in windows: ask for the next one at a window's end.
       await platform.setProperty(
         'stream-lavf-o',
         'reconnect=1,reconnect_streamed=1,reconnect_delay_max=2',
       );
     }
-    _controller = VideoController(player);
+    _controller = VideoController(
+      player,
+      configuration: const VideoControllerConfiguration(
+        enableHardwareAcceleration: true,
+      ),
+    );
     unawaited(_bufferingSub?.cancel());
     _bufferingSub = player.stream.buffering.listen(_onBuffering);
     return player;
@@ -1294,6 +1343,10 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
   void _followAudio() {
     final video = _video;
     if (!_ready || video == null) return;
+    if (WindowOcclusion.covered.value) {
+      if (video.state.playing) unawaited(video.pause());
+      return;
+    }
     final playing = _player.playing;
     final audioPos = _player.position ?? Duration.zero;
     final stream = _streamMedia;
@@ -1368,6 +1421,7 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
   void _teardown() {
     _token++;
     _ready = false;
+    _buffering = false;
     _loadedId = null;
     _resetPicture();
     final video = _video;
@@ -1385,6 +1439,7 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
     if (_shown) {
       _shown = false;
       WidgetsBinding.instance.removeObserver(this);
+      WindowOcclusion.covered.removeListener(_onOcclusionChanged);
     }
     _player.removeListener(_sync);
     _follow?.cancel();
