@@ -299,7 +299,9 @@ class SongTile extends StatelessWidget {
         : '$length · $effectiveSuffix';
 
     return RepaintBoundary(
-      child: PearRowRule(child: Padding(
+      child: PearRowRule(
+        numbered: number != null,
+        child: Padding(
         padding: const EdgeInsets.symmetric(
           horizontal: 10,
           vertical: PearRow.gap,

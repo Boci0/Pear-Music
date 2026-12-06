@@ -6,17 +6,19 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
+import '../models/song.dart';
+import '../services/artwork_palette.dart';
 import '../services/player_service.dart';
 import '../services/visualizer_feed.dart';
 
 /// Turns a band into a 0..1 hit level: a hit louder than the recent average
 /// jumps the level up, then it falls away smoothly, so a steady bass line
-/// does not keep setting off waves.
+/// does not keep setting off false spikes.
 class BeatEnvelope {
   BeatEnvelope({this.gain = 2.5, this.decay = 0.88});
 
   /// How strongly a hit above the average counts. Low enough that a soft kick
-  /// gives a small wave and only a hard one reaches the top.
+  /// gives a small boost and only a hard one reaches the top.
   final double gain;
 
   /// What is left of the level after one 60 Hz frame.
@@ -54,69 +56,19 @@ class BeatEnvelope {
   }
 }
 
-enum _WaveKind {
-  /// Deep, wide circular bass swell that physically lifts dots in 3D in the
-  /// song's saturated primary accent color.
-  bassRipple,
-
-  /// Fast, crisp, narrow radial snare/clap ring in a warm harmonic accent
-  /// shift that cuts cleanly across slower bass swells.
-  snarePulse,
-
-  /// Snappy, compact pinpoint dot sparkle on hi-hats/vocals/treble in a cool
-  /// harmonic shift with fast decay so rapid rhythms read individually.
-  treblePop,
-}
-
-class _WavePulse {
-  _WavePulse({
-    required this.kind,
-    required this.cx,
-    required this.cy,
-    required this.speed,
-    required this.bandWidth,
-    required this.life,
-    required this.strength,
-  });
-
-  final _WaveKind kind;
-
-  /// Origin in normalized viewport coordinates (0..1).
-  final double cx;
-  final double cy;
-
-  /// Propagation speed in isotropic shortest-side units per second.
-  final double speed;
-
-  /// Width of the Gaussian wave envelope.
-  final double bandWidth;
-
-  /// Total lifetime in seconds.
-  final double life;
-
-  /// Amplitude 0..1.
-  double strength;
-
-  double age = 0;
-
-  double get progress => (age / life).clamp(0.0, 1.0);
-}
-
-/// An architectural Reactive Topo / Dot Grid with separated frequency channels
-/// so busy mixes remain readable instead of overriding into white soup:
-/// - **Bass / kicks:** wide, deep circular 3D elevation ripples in the song's
-///   primary accent color that heave the horizontal contour lines.
-/// - **Snares / claps:** razor-thin, fast diagonal scan-waves in a warm
-///   harmonic hue shift that slice cleanly across the mesh with crisp edge
-///   highlights.
-/// - **Treble / hi-hats / vocals:** rapid, compact pinpoint pops in a cool
-///   harmonic hue shift with surgical `+` reticles and short decay so fast
-///   rhythms stay distinct.
-///
-/// Built with preallocated `Float32List` channel buffers, 1 base mesh path,
-/// and batched `Canvas.drawRawPoints` dot passes (zero `MaskFilter.blur`, zero
-/// per-frame shaders, zero large overlapping additive quads), staying smooth
-/// on both Windows Intel iGPUs and Android Impeller.
+/// Fixed-grid Album-Art Breathing Halftone backdrop rendered in a single
+/// GPU-instanced `Canvas.drawRawAtlas` call:
+/// - Recreates the currently playing song's album cover across the dot lattice:
+///   bright cover areas render as larger, vivid halftone dots in the cover's
+///   actual local colors while dark areas stay tiny pinpoints, preserving crisp
+///   contrast behind the app UI.
+/// - Real-time bass, mid, treble, and 8-band spectrum energy make the halftone
+///   artwork breathe and pulse cleanly with the music (zero wave warp).
+/// - Songs without artwork fall back smoothly to an organic 3-zone theme-tinted
+///   halftone field, and track changes cross-fade fluidly.
+/// - All artwork decoding runs once per song in a background isolate; painting
+///   performs zero per-frame allocations, zero `MaskFilter.blur`, zero trig,
+///   and 1 GPU draw call capped to ~60 Hz.
 class BeatSparks extends StatefulWidget {
   const BeatSparks({super.key, required this.enabled, required this.player});
 
@@ -129,58 +81,76 @@ class BeatSparks extends StatefulWidget {
 
 class _BeatSparksState extends State<BeatSparks>
     with SingleTickerProviderStateMixin {
+  static const int _octaveBands = 8;
+
   final VisualizerFeed _feed = VisualizerFeed.instance;
-  final BeatEnvelope _kick = BeatEnvelope(gain: 2.6, decay: 0.88);
-  // Snares and claps sit in the low-to-upper mids.
-  final BeatEnvelope _snare = BeatEnvelope(gain: 3.1, decay: 0.83);
-  // Crisp hi-hats, cymbals, and bright vocal transients.
-  final BeatEnvelope _treble = BeatEnvelope(gain: 3.4, decay: 0.80);
-  // Whole-spectrum flux fallback for outputs with light bass.
-  final BeatEnvelope _flux = BeatEnvelope(gain: 11.0, decay: 0.85);
+  final BeatEnvelope _kick = BeatEnvelope(gain: 2.4, decay: 0.88);
+  final BeatEnvelope _snare = BeatEnvelope(gain: 2.9, decay: 0.84);
+  final BeatEnvelope _treble = BeatEnvelope(gain: 3.2, decay: 0.82);
+  final BeatEnvelope _flux = BeatEnvelope(gain: 10.0, decay: 0.85);
   final List<double> _prevBins = List<double>.filled(
     VisualizerFeed.barCount,
     0,
   );
-  final Float32List _smoothBins = Float32List(VisualizerFeed.barCount);
+  final Float32List _octaveEnergy = Float32List(_octaveBands);
+  final _HalftoneBuffers _buffers = _HalftoneBuffers();
   final ValueNotifier<int> _repaint = ValueNotifier<int>(0);
-  final math.Random _rng = math.Random();
-  final List<_WavePulse> _pulses = [];
 
   late final Ticker _ticker = createTicker(_onFrame);
   Timer? _listen;
   Duration _lastTick = Duration.zero;
+  int _lastPaintUs = -_minPaintGapUs;
   double _smoothDt = 1.0 / 60.0;
+
+  /// Cap canvas repaints to ~60 Hz so 120/144 Hz displays do not double GPU
+  /// cost while physics stay frame-rate independent.
+  static const int _minPaintGapUs = 15000;
+
   bool _acquired = false;
   bool _calm = false;
-  bool _compact = false;
   bool _running = false;
 
-  // Independent per-channel cooldowns so kicks, snares, and treble never
-  // starve or override each other during dense choruses.
-  static const double _kickGapFrames = 17; // ~280 ms
-  static const double _snareGapFrames = 15; // ~250 ms
-  static const double _trebleGapFrames = 7; // ~115 ms (tracks fast hi-hats)
-  double _framesSinceKick = _kickGapFrames;
-  double _framesSinceSnare = _snareGapFrames;
-  double _framesSinceTreble = _trebleGapFrames;
+  // Currently tracked song for album-art halftone sampling.
+  String? _artSongId;
+  String? _artSource;
+  int _artToken = 0;
 
-  int get _maxKicks => 2;
-  int get _maxSnares => _compact ? 2 : 3;
-  int get _maxTreble => _compact ? 3 : 5;
+  // Cross-fade progress (0..1) when switching between album covers.
+  double _artFade = 1.0;
 
-  int _quadrantCursor = 0;
-  double _surge = 0;
-  double _shownSurge = 0;
+  // Critically damped visual drives (0..1.2) for smooth halftone breathing.
+  double _bassDrive = 0;
+  double _midDrive = 0;
+  double _highDrive = 0;
   double _activity = 0;
-  double _phaseTime = 0;
 
-  /// For tests: number of active wave pulses across all channels.
+  // Active beat-hit channels (for test observability).
+  int _activeHitChannels = 0;
+
+  /// For tests: number of frequency channels currently carrying a beat boost.
   @visibleForTesting
-  int get debugSparkCount => _pulses.length;
+  int get debugSparkCount => _activeHitChannels;
+
+  /// For tests: smoothed overall visual activity (0..1).
+  @visibleForTesting
+  double get debugActivity => _activity;
+
+  /// For tests: whether the backdrop is currently active and allowed to paint.
+  @visibleForTesting
+  bool get debugRunning => _running;
+
+  /// For tests: number of active frames painted by the custom painter.
+  @visibleForTesting
+  int get debugPaintCount => _buffers.paintCount;
+
+  /// For tests: whether an album-art halftone grid is currently loaded.
+  @visibleForTesting
+  bool get debugHasArtwork => _buffers.hasRawArtwork;
 
   @override
   void initState() {
     super.initState();
+    _buffers.ensureSprite();
     _feed.changes.addListener(_sync);
     _sync();
   }
@@ -189,8 +159,6 @@ class _BeatSparksState extends State<BeatSparks>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _calm = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    final size = MediaQuery.maybeSizeOf(context);
-    _compact = size != null && (size.width < 600 || size.shortestSide < 500);
     _sync();
   }
 
@@ -217,6 +185,67 @@ class _BeatSparksState extends State<BeatSparks>
     _listen = null;
   }
 
+  void _startTicker() {
+    _stopIdleListener();
+    if (_ticker.isActive) return;
+    _lastTick = Duration.zero;
+    _lastPaintUs = -_minPaintGapUs;
+    _smoothDt = 1.0 / 60.0;
+    _ticker.start();
+  }
+
+  void _syncArtwork(PlayerService? player, bool active) {
+    if (!active || player == null) {
+      if (_artSongId != null || _artSource != null || _buffers.hasRawArtwork) {
+        _artSongId = null;
+        _artSource = null;
+        _artToken++;
+        _buffers.setRawArtwork(null);
+      }
+      return;
+    }
+    Song? song;
+    try {
+      song = player.currentSong;
+    } catch (_) {
+      song = null;
+    }
+    final songId = song?.id;
+    final art = song?.artwork;
+    if (songId == _artSongId && art == _artSource) return;
+
+    _artSongId = songId;
+    _artSource = art;
+    final token = ++_artToken;
+
+    if (song == null || art == null || art.isEmpty) {
+      _applyArtGrid(null);
+      return;
+    }
+
+    final syncGrid = ArtworkPalette.halftoneGridSync(song);
+    if (syncGrid != null) {
+      _applyArtGrid(syncGrid);
+      return;
+    }
+
+    unawaited(
+      ArtworkPalette.halftoneGrid(song).then((grid) {
+        if (!mounted || token != _artToken) return;
+        _applyArtGrid(grid);
+      }),
+    );
+  }
+
+  void _applyArtGrid(Uint8List? grid) {
+    _buffers.setRawArtwork(grid);
+    _artFade = 0.0;
+    if (_running) {
+      _startTicker();
+      _repaint.value++;
+    }
+  }
+
   void _sync() {
     if (!mounted) return;
     final player = widget.player;
@@ -228,13 +257,23 @@ class _BeatSparksState extends State<BeatSparks>
       _feed.release();
       _acquired = false;
     }
+    _syncArtwork(player, on);
     final run =
         on && player.playing && _feed.hasNativeFft && _feed.renderActive;
     final stateChanged = _running != run;
     _running = run;
     if (run) {
-      _startIdleListener();
-      if (stateChanged) _repaint.value++;
+      if (!_ticker.isActive) {
+        if (_artFade < 1.0) {
+          _startTicker();
+        } else {
+          _startIdleListener();
+        }
+      }
+      if (stateChanged) {
+        _buffers.markRestDirty();
+        _repaint.value++;
+      }
     } else {
       _stopIdleListener();
       if (_ticker.isActive) _ticker.stop();
@@ -243,37 +282,51 @@ class _BeatSparksState extends State<BeatSparks>
       _treble.reset();
       _flux.reset();
       _prevBins.fillRange(0, _prevBins.length, 0);
-      _smoothBins.fillRange(0, _smoothBins.length, 0);
+      _octaveEnergy.fillRange(0, _octaveEnergy.length, 0);
       final hadVisualState =
           stateChanged ||
-          _pulses.isNotEmpty ||
-          _surge != 0 ||
-          _shownSurge != 0 ||
-          _activity != 0;
-      _pulses.clear();
-      _surge = 0;
-      _shownSurge = 0;
+          _bassDrive > 0 ||
+          _midDrive > 0 ||
+          _highDrive > 0 ||
+          _activity > 0 ||
+          _activeHitChannels > 0;
+      _bassDrive = 0;
+      _midDrive = 0;
+      _highDrive = 0;
       _activity = 0;
+      _activeHitChannels = 0;
+      _buffers.markRestDirty();
       if (hadVisualState) _repaint.value++;
     }
   }
 
+  bool get _hasEnergy =>
+      _bassDrive > 0.008 ||
+      _midDrive > 0.008 ||
+      _highDrive > 0.008 ||
+      _activeHitChannels > 0;
+
   void _onListen() {
+    if (!_running) {
+      _stopIdleListener();
+      return;
+    }
     if (_ticker.isActive) {
       _stopIdleListener();
       return;
     }
     _step(1);
-    if (_pulses.isNotEmpty) {
-      _stopIdleListener();
-      _lastTick = Duration.zero;
-      _smoothDt = 1.0 / 60.0;
-      _ticker.start();
+    if (_hasEnergy || _artFade < 1.0) {
+      _startTicker();
       _repaint.value++;
     }
   }
 
   void _onFrame(Duration elapsed) {
+    if (!_running) {
+      _ticker.stop();
+      return;
+    }
     final double rawDt;
     if (elapsed == Duration.zero) {
       rawDt = 1.0 / 60.0;
@@ -290,25 +343,31 @@ class _BeatSparksState extends State<BeatSparks>
     final frames = dt * 60.0;
 
     _step(frames);
-    _phaseTime += dt * (1.0 + 0.38 * _shownSurge);
 
-    for (var i = _pulses.length - 1; i >= 0; i--) {
-      final p = _pulses[i];
-      p.age += dt;
-      if (p.age >= p.life) {
-        _pulses.removeAt(i);
-      }
+    if (_artFade < 1.0) {
+      _artFade = math.min(1.0, _artFade + dt * 2.4);
     }
 
-    final targetActivity = _pulses.isNotEmpty ? 1.0 : 0.0;
-    final rate = targetActivity > _activity ? 4.5 : 1.9;
+    final activeNow = _hasEnergy;
+    final targetActivity = activeNow ? 1.0 : 0.0;
+    final rate = targetActivity > _activity ? 4.5 : 2.0;
     _activity += (targetActivity - _activity) * math.min(1.0, dt * rate);
-    if (_pulses.isEmpty && _activity < 0.008) {
+    if (!activeNow && _activity < 0.006) {
       _activity = 0.0;
     }
 
-    _repaint.value++;
-    if (_pulses.isEmpty && _activity <= 0.0) {
+    final settled = !activeNow && _activity <= 0.0 && _artFade >= 1.0;
+    final nowUs = elapsed.inMicroseconds;
+    final shouldPaint =
+        elapsed == Duration.zero ||
+        nowUs - _lastPaintUs >= _minPaintGapUs ||
+        settled;
+    if (shouldPaint) {
+      _lastPaintUs = nowUs;
+      _repaint.value++;
+    }
+
+    if (settled) {
       _ticker.stop();
       _startIdleListener();
     }
@@ -318,133 +377,59 @@ class _BeatSparksState extends State<BeatSparks>
     _feed.refresh();
     final bins = _feed.targetBins;
 
-    final attack = (0.34 * frames).clamp(0.0, 1.0);
-    final release = (0.11 * frames).clamp(0.0, 1.0);
-    for (var i = 0; i < _smoothBins.length; i++) {
-      final target = bins[i];
-      final cur = _smoothBins[i];
-      _smoothBins[i] = target > cur
-          ? cur + (target - cur) * attack
-          : cur + (target - cur) * release;
+    // Smooth 8 octave bands (3 source bins each) for subtle local variation.
+    final bandAtk = (0.22 * frames).clamp(0.0, 1.0);
+    final bandRel = (0.075 * frames).clamp(0.0, 1.0);
+    for (var b = 0; b < _octaveBands; b++) {
+      final base = b * 3;
+      final target = (bins[base] + bins[base + 1] + bins[base + 2]) / 3.0;
+      final cur = _octaveEnergy[b];
+      final next = cur + (target - cur) * (target > cur ? bandAtk : bandRel);
+      _octaveEnergy[b] = next < 0.003 ? 0.0 : next;
     }
 
-    final kick = _kick.step((bins[0] + bins[1] + bins[2]) / 3, frames);
+    final rawBass = (bins[0] + bins[1] + bins[2] + bins[3]) * 0.25;
+    final rawMid =
+        (bins[6] + bins[7] + bins[8] + bins[9] + bins[10] + bins[11]) / 6.0;
+    final rawHigh =
+        (bins[14] + bins[15] + bins[16] + bins[17] + bins[18] + bins[19]) / 6.0;
+
+    final kick = _kick.step((bins[0] + bins[1] + bins[2]) / 3.0, frames);
     final snare = _snare.step(
-      (bins[7] + bins[8] + bins[9] + bins[10] + bins[11]) / 5,
+      (bins[7] + bins[8] + bins[9] + bins[10] + bins[11]) / 5.0,
       frames,
     );
-    final treble = _treble.step(
-      (bins[14] + bins[15] + bins[16] + bins[17] + bins[18] + bins[19]) / 6,
-      frames,
-    );
+    final treble = _treble.step(rawHigh, frames);
+
     var rise = 0.0;
     for (var i = 0; i < _prevBins.length; i++) {
-      rise += math.max(0.0, bins[i] - _prevBins[i]);
+      final delta = bins[i] - _prevBins[i];
+      if (delta > 0) rise += delta;
       _prevBins[i] = bins[i];
     }
     final flux = _flux.step(rise / VisualizerFeed.barCount, frames);
+    final highHit = math.max(treble, flux);
 
-    _framesSinceKick += frames;
-    _framesSinceSnare += frames;
-    _framesSinceTreble += frames;
+    final targetBass = (rawBass * 0.65 + kick * 0.55).clamp(0.0, 1.2);
+    final targetMid = (rawMid * 0.62 + snare * 0.52).clamp(0.0, 1.2);
+    final targetHigh = (rawHigh * 0.58 + highHit * 0.52).clamp(0.0, 1.2);
 
-    final strength = math.min(
-      1.0,
-      math.max(math.max(kick, snare), math.max(treble, flux)),
-    );
-    _surge = math.max(_surge * math.pow(0.92, frames), strength);
-    _shownSurge += (_surge - _shownSurge) * (1 - math.pow(0.76, frames));
+    final atk = (0.26 * frames).clamp(0.0, 1.0);
+    final rel = (0.072 * frames).clamp(0.0, 1.0);
+    _bassDrive +=
+        (targetBass - _bassDrive) * (targetBass > _bassDrive ? atk : rel);
+    _midDrive += (targetMid - _midDrive) * (targetMid > _midDrive ? atk : rel);
+    _highDrive +=
+        (targetHigh - _highDrive) * (targetHigh > _highDrive ? atk : rel);
+    if (_bassDrive < 0.003) _bassDrive = 0;
+    if (_midDrive < 0.003) _midDrive = 0;
+    if (_highDrive < 0.003) _highDrive = 0;
 
-    // Each frequency channel triggers independently so dense sections show
-    // bass, snares, and treble simultaneously without one muting the others.
-    if (_kick.hit && kick > 0.16 && _framesSinceKick >= _kickGapFrames) {
-      _framesSinceKick = 0;
-      _spawnBassRipple(kick);
-    }
-
-    if (_snare.hit && snare > 0.18 && _framesSinceSnare >= _snareGapFrames) {
-      _framesSinceSnare = 0;
-      _spawnSnarePulse(snare);
-    }
-
-    final highHit =
-        (_treble.hit && treble > 0.16) ||
-        (_flux.hit && flux > 0.20 && !_kick.hit && !_snare.hit);
-    if (highHit && _framesSinceTreble >= _trebleGapFrames) {
-      _framesSinceTreble = 0;
-      _spawnTreblePop(math.max(treble, flux));
-    }
-  }
-
-  /// Keeps each channel strictly bounded and gently dims older pulses of the
-  /// same kind so rapid beats stay crisp and layered instead of smearing.
-  void _enqueueChannelPulse(_WavePulse pulse, int channelCap) {
-    var count = 0;
-    var oldestIdx = -1;
-    for (var i = 0; i < _pulses.length; i++) {
-      final p = _pulses[i];
-      if (p.kind != pulse.kind) continue;
-      count++;
-      if (oldestIdx == -1) oldestIdx = i;
-      p.strength *= 0.72;
-    }
-    if (count >= channelCap && oldestIdx >= 0) {
-      _pulses.removeAt(oldestIdx);
-    }
-    _pulses.add(pulse);
-  }
-
-  void _spawnBassRipple(double strength) {
-    final q = _quadrantCursor++ % 4;
-    final qx = (q == 0 || q == 3) ? 0.22 : 0.54;
-    final qy = (q == 0 || q == 1) ? 0.22 : 0.50;
-    final cx = qx + _rng.nextDouble() * 0.24;
-    final cy = qy + _rng.nextDouble() * 0.24;
-    _enqueueChannelPulse(
-      _WavePulse(
-        kind: _WaveKind.bassRipple,
-        cx: cx,
-        cy: cy,
-        speed: 0.44 + strength * 0.15,
-        bandWidth: 0.125 + strength * 0.035,
-        life: 1.40 + strength * 0.40,
-        strength: 0.65 + 0.35 * strength,
-      ),
-      _maxKicks,
-    );
-  }
-
-  void _spawnSnarePulse(double strength) {
-    // Crisp, faster radial ring in a warm harmonic shift (replaces straight swipe).
-    final cx = 0.18 + _rng.nextDouble() * 0.64;
-    final cy = 0.18 + _rng.nextDouble() * 0.58;
-    _enqueueChannelPulse(
-      _WavePulse(
-        kind: _WaveKind.snarePulse,
-        cx: cx,
-        cy: cy,
-        speed: 0.78 + strength * 0.26,
-        bandWidth: 0.062 + strength * 0.016,
-        life: 0.68 + strength * 0.22,
-        strength: 0.68 + 0.32 * strength,
-      ),
-      _maxSnares,
-    );
-  }
-
-  void _spawnTreblePop(double strength) {
-    _enqueueChannelPulse(
-      _WavePulse(
-        kind: _WaveKind.treblePop,
-        cx: 0.14 + _rng.nextDouble() * 0.72,
-        cy: 0.16 + _rng.nextDouble() * 0.64,
-        speed: 0.20 + strength * 0.09,
-        bandWidth: 0.055,
-        life: 0.38 + strength * 0.18,
-        strength: 0.65 + 0.35 * strength,
-      ),
-      _maxTreble,
-    );
+    var hits = 0;
+    if (kick > 0.12) hits++;
+    if (snare > 0.14) hits++;
+    if (highHit > 0.14) hits++;
+    _activeHitChannels = hits;
   }
 
   @override
@@ -453,6 +438,7 @@ class _BeatSparksState extends State<BeatSparks>
     _ticker.dispose();
     _feed.changes.removeListener(_sync);
     if (_acquired) _feed.release();
+    _buffers.dispose();
     _repaint.dispose();
     super.dispose();
   }
@@ -460,20 +446,23 @@ class _BeatSparksState extends State<BeatSparks>
   @override
   Widget build(BuildContext context) {
     final color = Theme.of(context).colorScheme.primary;
-    final showGrid =
-        widget.enabled && widget.player != null && !_calm && _running;
     return IgnorePointer(
       child: RepaintBoundary(
         child: CustomPaint(
           size: Size.infinite,
-          painter: _TopoGridPainter(
+          willChange: true,
+          painter: _HalftoneAtlasPainter(
             color: color,
-            active: showGrid,
-            pulses: _pulses,
-            smoothBins: _smoothBins,
-            surge: () => _shownSurge,
+            buffers: _buffers,
+            octaveEnergy: _octaveEnergy,
+            // Read live so play/resume/focus changes never stay stuck on a
+            // stale constructor bool when build() does not re-run.
+            isActive: () => _running,
+            bassDrive: () => _bassDrive,
+            midDrive: () => _midDrive,
+            highDrive: () => _highDrive,
             activity: () => _activity,
-            phaseTime: () => _phaseTime,
+            artFade: () => _artFade,
             repaint: _repaint,
           ),
         ),
@@ -482,414 +471,704 @@ class _BeatSparksState extends State<BeatSparks>
   }
 }
 
-/// Reusable typed buffers for a pure 3D dotted plane with separated bass,
-/// snare, and treble intensity tiers (zero per-frame list/Paint allocations).
-class _GridBuffers {
-  static const int maxCachedPulses = 16;
+/// Precomputed static halftone lattice, mapped album-art pixel buffers,
+/// organic fallback weights, baked 32x32 sprite, and reusable `drawRawAtlas`
+/// buffers (zero per-frame allocations, single GPU draw call).
+class _HalftoneBuffers {
+  static const int spriteSize = 32;
+  static const double spriteHalf = spriteSize * 0.5;
+  static const double spriteCoreRadius = 9.5;
 
-  int cols = 0;
-  int rows = 0;
-  Float32List px = Float32List(0);
-  Float32List py = Float32List(0);
-  Float32List trebleE = Float32List(0);
-  Float32List colFft = Float32List(0);
-  Float32List baseDots = Float32List(0);
-  Float32List bassLowDots = Float32List(0);
-  Float32List bassHighDots = Float32List(0);
-  Float32List snareLowDots = Float32List(0);
-  Float32List snareHighDots = Float32List(0);
-  Float32List trebleDots = Float32List(0);
+  ui.Image? sprite;
 
-  // Hoisted per-pulse invariants computed once per frame before the dot loop.
-  final Float32List pOx = Float32List(maxCachedPulses);
-  final Float32List pOy = Float32List(maxCachedPulses);
-  final Float32List pFront = Float32List(maxCachedPulses);
-  final Float32List pInvBw = Float32List(maxCachedPulses);
-  final Float32List pMaxR2 = Float32List(maxCachedPulses);
-  final Float32List pMinR2 = Float32List(maxCachedPulses);
-  final Float32List pAmp = Float32List(maxCachedPulses);
-  final Uint8List pKind = Uint8List(maxCachedPulses);
+  double _cachedW = -1;
+  double _cachedH = -1;
+  bool _cachedCompact = false;
+  bool _restPopulated = false;
 
-  // Cached 3-tone palette keyed by theme accent color.
-  int cachedColorKey = -1;
-  Color bassColor = Colors.white;
-  Color snareColor = Colors.white;
-  Color trebleColor = Colors.white;
+  int count = 0;
+  int paintCount = 0;
 
-  final Paint basePaint = Paint()..strokeCap = StrokeCap.round;
-  final Paint plusPaint = Paint()
-    ..blendMode = BlendMode.plus
-    ..strokeCap = StrokeCap.round;
-  final Paint markerPaint = Paint()
-    ..blendMode = BlendMode.plus
-    ..strokeCap = StrokeCap.square;
+  Float32List dotX = Float32List(0);
+  Float32List dotY = Float32List(0);
+  Float32List wBass = Float32List(0);
+  Float32List wMid = Float32List(0);
+  Float32List wHigh = Float32List(0);
+  Float32List grain = Float32List(0);
+  Uint8List binIdx = Uint8List(0);
 
-  void ensure(int c, int r) {
-    if (cols == c && rows == r) return;
-    cols = c;
-    rows = r;
-    final count = c * r;
-    px = Float32List(count);
-    py = Float32List(count);
-    trebleE = Float32List(count);
-    colFft = Float32List(c);
-    baseDots = Float32List(count * 2);
-    bassLowDots = Float32List(count * 2);
-    bassHighDots = Float32List(count * 2);
-    snareLowDots = Float32List(count * 2);
-    snareHighDots = Float32List(count * 2);
-    trebleDots = Float32List(count * 2);
+  // Mapped per-dot album artwork (current and previous for smooth cross-fade).
+  Uint8List? _rawArtwork;
+  bool _artMapped = false;
+  bool _prevHadArt = false;
+  bool _currHasArt = false;
+  Float32List artR = Float32List(0);
+  Float32List artG = Float32List(0);
+  Float32List artB = Float32List(0);
+  Float32List artLum = Float32List(0);
+  Float32List prevArtR = Float32List(0);
+  Float32List prevArtG = Float32List(0);
+  Float32List prevArtB = Float32List(0);
+  Float32List prevArtLum = Float32List(0);
+
+  // Reusable drawRawAtlas buffers: rects are static; rstTransforms and colors
+  // are updated in place with zero heap allocation.
+  Float32List rects = Float32List(0);
+  Float32List rstTransforms = Float32List(0);
+  Int32List colors = Int32List(0);
+
+  int _cachedColorKey = -1;
+  double bassR = 255, bassG = 255, bassB = 255;
+  double midR = 255, midG = 255, midB = 255;
+  double highR = 255, highG = 255, highB = 255;
+
+  final Paint atlasPaint = Paint()..filterQuality = FilterQuality.low;
+
+  bool get hasRawArtwork => _rawArtwork != null;
+
+  void markRestDirty() => _restPopulated = false;
+
+  void setRawArtwork(Uint8List? grid) {
+    if (identical(_rawArtwork, grid)) return;
+    // Snapshot current artwork into prev buffers for cross-fade.
+    _prevHadArt = _currHasArt;
+    if (_currHasArt && count > 0) {
+      prevArtR.setAll(0, artR);
+      prevArtG.setAll(0, artG);
+      prevArtB.setAll(0, artB);
+      prevArtLum.setAll(0, artLum);
+    }
+    _rawArtwork = grid;
+    _artMapped = false;
+    _restPopulated = false;
+  }
+
+  /// Bakes a single 32x32 anti-aliased white dot with a subtle optical halo
+  /// once per lifecycle (4 KB VRAM, zero per-frame blur masks).
+  void ensureSprite() {
+    if (sprite != null) return;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    const center = Offset(spriteHalf, spriteHalf);
+
+    final haloPaint = Paint()
+      ..shader = ui.Gradient.radial(
+        center,
+        spriteHalf - 0.5,
+        const [
+          Color(0x52FFFFFF),
+          Color(0x22FFFFFF),
+          Color(0x00FFFFFF),
+        ],
+        const [0.0, 0.58, 1.0],
+      );
+    canvas.drawCircle(center, spriteHalf - 0.5, haloPaint);
+
+    final corePaint = Paint()
+      ..color = const Color(0xFFFFFFFF)
+      ..isAntiAlias = true;
+    canvas.drawCircle(center, spriteCoreRadius, corePaint);
+
+    final picture = recorder.endRecording();
+    sprite = picture.toImageSync(spriteSize, spriteSize);
+    picture.dispose();
+  }
+
+  void ensureLayout(double w, double h, bool compact) {
+    final layoutChanged =
+        (w - _cachedW).abs() >= 0.5 ||
+        (h - _cachedH).abs() >= 0.5 ||
+        compact != _cachedCompact ||
+        count == 0;
+
+    if (layoutChanged) {
+      _cachedW = w;
+      _cachedH = h;
+      _cachedCompact = compact;
+      _restPopulated = false;
+      _artMapped = false;
+      _prevHadArt = false;
+
+      // Crisp screenprint halftone pitch: fine enough that album cover shapes
+      // read unmistakably, bounded so drawRawAtlas stays under ~0.3 ms.
+      final targetStep = compact ? 14.0 : 17.5;
+      final cols = (w / targetStep).round().clamp(
+        compact ? 22 : 30,
+        compact ? 32 : 62,
+      );
+      final step = w / math.max(1, cols - 1);
+      final rows = ((h / step).ceil() + 1).clamp(
+        compact ? 24 : 22,
+        compact ? 60 : 48,
+      );
+      final n = cols * rows;
+
+      if (n != count) {
+        count = n;
+        dotX = Float32List(n);
+        dotY = Float32List(n);
+        wBass = Float32List(n);
+        wMid = Float32List(n);
+        wHigh = Float32List(n);
+        grain = Float32List(n);
+        binIdx = Uint8List(n);
+        artR = Float32List(n);
+        artG = Float32List(n);
+        artB = Float32List(n);
+        artLum = Float32List(n);
+        prevArtR = Float32List(n);
+        prevArtG = Float32List(n);
+        prevArtB = Float32List(n);
+        prevArtLum = Float32List(n);
+        rects = Float32List(n * 4);
+        rstTransforms = Float32List(n * 4);
+        colors = Int32List(n);
+
+        for (var i = 0; i < n; i++) {
+          final o = i * 4;
+          rects[o] = 0.0;
+          rects[o + 1] = 0.0;
+          rects[o + 2] = spriteSize.toDouble();
+          rects[o + 3] = spriteSize.toDouble();
+          rstTransforms[o + 1] = 0.0;
+        }
+      }
+
+      final startX = (w - (cols - 1) * step) * 0.5;
+      final startY = (h - (rows - 1) * step) * 0.5;
+      final invW = 1.0 / math.max(1.0, w);
+      final invH = 1.0 / math.max(1.0, h);
+
+      double gauss(
+        double x,
+        double y,
+        double cx,
+        double cy,
+        double rx,
+        double ry,
+      ) {
+        final dx = (x - cx) / rx;
+        final dy = (y - cy) / ry;
+        return math.exp(-(dx * dx + dy * dy));
+      }
+
+      var idx = 0;
+      for (var r = 0; r < rows; r++) {
+        final y = startY + r * step;
+        final ny = (y * invH).clamp(0.0, 1.0);
+        for (var c = 0; c < cols; c++) {
+          final x = startX + c * step;
+          final nx = (x * invW).clamp(0.0, 1.0);
+
+          dotX[idx] = x;
+          dotY[idx] = y;
+
+          final bField =
+              0.84 * gauss(nx, ny, 0.24, 0.78, 0.50, 0.46) +
+              0.74 * gauss(nx, ny, 0.78, 0.72, 0.48, 0.44);
+          final mField =
+              0.82 * gauss(nx, ny, 0.22, 0.30, 0.48, 0.44) +
+              0.78 * gauss(nx, ny, 0.76, 0.44, 0.50, 0.46);
+          final edgeH = ((nx - 0.5).abs() * 2.0).clamp(0.0, 1.0);
+          final hField =
+              0.82 * gauss(nx, ny, 0.56, 0.16, 0.54, 0.38) +
+              0.46 * edgeH * (1.0 - ny * 0.42);
+
+          wBass[idx] = bField.clamp(0.0, 1.0);
+          wMid[idx] = mField.clamp(0.0, 1.0);
+          wHigh[idx] = hField.clamp(0.0, 1.0);
+
+          final g =
+              0.5 +
+              0.5 *
+                  math.sin(nx * 9.4 + ny * 6.2) *
+                  math.cos(nx * 5.1 - ny * 8.7);
+          grain[idx] = 0.84 + 0.16 * g;
+
+          final bandPos =
+              (((nx * 2.0 - 1.0).abs() * 0.72) + ((1.0 - ny) * 0.28)).clamp(
+                0.0,
+                1.0,
+              );
+          binIdx[idx] = (bandPos * 7.0).round().clamp(0, 7);
+          idx++;
+        }
+      }
+    }
+
+    if (!_artMapped) {
+      _mapArtworkToGrid(w, h);
+    }
+  }
+
+  /// Bilinearly maps the 48x48 RGB album grid onto every dot using adaptive
+  /// framing so the full album design reads clearly on both narrow portrait
+  /// windows and wide desktop screens.
+  void _mapArtworkToGrid(double w, double h) {
+    _artMapped = true;
+    final src = _rawArtwork;
+    const s = ArtworkPalette.halftoneGridSize;
+    if (src == null || src.length < s * s * 3 || count == 0) {
+      _currHasArt = false;
+      return;
+    }
+    _currHasArt = true;
+
+    // Adaptive square framing:
+    // - Portrait/narrow: frame to ~1.28x width centered slightly above the
+    //   bottom nav/mini-player so the whole album cover reads clearly.
+    // - Landscape/wide: frame to ~1.35x height so ultrawide monitors don't
+    //   crop away the top/bottom of the cover.
+    final double side;
+    final double cx = w * 0.5;
+    final double cy;
+    if (h > w) {
+      side = math.min(h, w * 1.28);
+      cy = h * 0.46;
+    } else {
+      side = math.min(w, h * 1.38);
+      cy = h * 0.50;
+    }
+    final invSide = 1.0 / math.max(1.0, side);
+    const maxIdx = s - 1;
+
+    for (var i = 0; i < count; i++) {
+      final rawU = (dotX[i] - cx) * invSide + 0.5;
+      final rawV = (dotY[i] - cy) * invSide + 0.5;
+
+      // Softly fade luminance past the framed cover square while extending
+      // edge colors naturally so there is never a hard rectangular cutoff.
+      final overU = rawU < 0.0
+          ? -rawU
+          : (rawU > 1.0 ? rawU - 1.0 : 0.0);
+      final overV = rawV < 0.0
+          ? -rawV
+          : (rawV > 1.0 ? rawV - 1.0 : 0.0);
+      final over = math.max(overU, overV);
+      final frameFade = over <= 0.0
+          ? 1.0
+          : (1.0 - (over * 1.85).clamp(0.0, 0.72));
+
+      final u = rawU.clamp(0.0, 1.0) * maxIdx;
+      final v = rawV.clamp(0.0, 1.0) * maxIdx;
+      final x0 = u.floor();
+      final y0 = v.floor();
+      final x1 = x0 < maxIdx ? x0 + 1 : maxIdx;
+      final y1 = y0 < maxIdx ? y0 + 1 : maxIdx;
+      final fx = u - x0;
+      final fy = v - y0;
+      final ix = 1.0 - fx;
+      final iy = 1.0 - fy;
+
+      final i00 = (y0 * s + x0) * 3;
+      final i10 = (y0 * s + x1) * 3;
+      final i01 = (y1 * s + x0) * 3;
+      final i11 = (y1 * s + x1) * 3;
+
+      final w00 = ix * iy;
+      final w10 = fx * iy;
+      final w01 = ix * fy;
+      final w11 = fx * fy;
+
+      var r = src[i00] * w00 + src[i10] * w10 + src[i01] * w01 + src[i11] * w11;
+      var g =
+          src[i00 + 1] * w00 +
+          src[i10 + 1] * w10 +
+          src[i01 + 1] * w01 +
+          src[i11 + 1] * w11;
+      var b =
+          src[i00 + 2] * w00 +
+          src[i10 + 2] * w10 +
+          src[i01 + 2] * w01 +
+          src[i11 + 2] * w11;
+
+      final rawLum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+
+      // Gentle saturation boost around luminance so album colors read clearly
+      // on a dark backdrop without clipping.
+      final gray = rawLum * 255.0;
+      const satBoost = 1.24;
+      r = (gray + (r - gray) * satBoost).clamp(0.0, 255.0);
+      g = (gray + (g - gray) * satBoost).clamp(0.0, 255.0);
+      b = (gray + (b - gray) * satBoost).clamp(0.0, 255.0);
+
+      // Halftone contrast curve: keep deep blacks tiny so silhouettes stay
+      // sharp while lifting midtones so artwork details are clearly readable.
+      final normLum = ((rawLum - 0.035) / 0.92).clamp(0.0, 1.0);
+      final shapedLum =
+          (normLum > 0.0 ? math.pow(normLum, 0.82).toDouble() : 0.0) *
+          frameFade;
+
+      artR[i] = r;
+      artG[i] = g;
+      artB[i] = b;
+      artLum[i] = shapedLum;
+    }
   }
 
   void ensurePalette(Color color) {
     final key = color.toARGB32();
-    if (key == cachedColorKey) return;
-    cachedColorKey = key;
+    if (key == _cachedColorKey) return;
+    _cachedColorKey = key;
     final hsl = HSLColor.fromColor(color);
-    bassColor = hsl
-        .withLightness((hsl.lightness + 0.12).clamp(0.50, 0.80))
-        .withSaturation((hsl.saturation * 1.18).clamp(0.45, 1.0))
+
+    final bass = hsl
+        .withLightness((hsl.lightness + 0.14).clamp(0.56, 0.82))
+        .withSaturation((hsl.saturation * 1.15).clamp(0.52, 0.96))
         .toColor();
-    snareColor = hsl
-        .withHue((hsl.hue + 42.0) % 360.0)
-        .withLightness((hsl.lightness + 0.22).clamp(0.62, 0.88))
-        .withSaturation((hsl.saturation * 1.12).clamp(0.45, 1.0))
+    final mid = hsl
+        .withHue((hsl.hue + 28.0) % 360.0)
+        .withLightness((hsl.lightness + 0.20).clamp(0.62, 0.86))
+        .withSaturation((hsl.saturation * 1.08).clamp(0.48, 0.92))
         .toColor();
-    trebleColor = hsl
-        .withHue((hsl.hue - 44.0 + 360.0) % 360.0)
-        .withLightness((hsl.lightness + 0.26).clamp(0.66, 0.92))
-        .withSaturation((hsl.saturation * 1.10).clamp(0.42, 1.0))
-        .toColor();
+    final high = Color.lerp(
+      hsl
+          .withHue((hsl.hue - 30.0 + 360.0) % 360.0)
+          .withLightness((hsl.lightness + 0.24).clamp(0.66, 0.90))
+          .withSaturation((hsl.saturation * 1.04).clamp(0.42, 0.88))
+          .toColor(),
+      Colors.white,
+      0.24,
+    )!;
+
+    bassR = bass.r * 255.0;
+    bassG = bass.g * 255.0;
+    bassB = bass.b * 255.0;
+    midR = mid.r * 255.0;
+    midG = mid.g * 255.0;
+    midB = mid.b * 255.0;
+    highR = high.r * 255.0;
+    highG = high.g * 255.0;
+    highB = high.b * 255.0;
+  }
+
+  void dispose() {
+    sprite?.dispose();
+    sprite = null;
   }
 }
 
-/// Paints a pure architectural 3D Dotted Plane (no wireframe lines) using
-/// batched `Canvas.drawRawPoints` passes with separated frequency registers:
-/// - **Bass / kicks:** wide isotropic circular waves that physically lift dots
-///   upward and scale them up in the song's saturated primary accent.
-/// - **Snares / claps:** fast, crisp radial light rings in a warm harmonic
-///   shift pulsing cleanly across slower bass swells.
-/// - **Treble / hi-hats / vocals:** snappy cool-harmonic pinpoint dot pops and
-///   tiny `+` reticles that sparkle cleanly over the plane.
-class _TopoGridPainter extends CustomPainter {
-  _TopoGridPainter({
+class _HalftoneAtlasPainter extends CustomPainter {
+  _HalftoneAtlasPainter({
     required this.color,
-    required this.active,
-    required this.pulses,
-    required this.smoothBins,
-    required this.surge,
+    required this.buffers,
+    required this.octaveEnergy,
+    required this.isActive,
+    required this.bassDrive,
+    required this.midDrive,
+    required this.highDrive,
     required this.activity,
-    required this.phaseTime,
+    required this.artFade,
     required Listenable repaint,
   }) : super(repaint: repaint);
 
   final Color color;
-  final bool active;
-  final List<_WavePulse> pulses;
-  final Float32List smoothBins;
-  final double Function() surge;
+  final _HalftoneBuffers buffers;
+  final Float32List octaveEnergy;
+  final bool Function() isActive;
+  final double Function() bassDrive;
+  final double Function() midDrive;
+  final double Function() highDrive;
   final double Function() activity;
-  final double Function() phaseTime;
-
-  static final _GridBuffers _buf = _GridBuffers();
-
-  /// Soft knee compression so overlapping waves keep clear contrast.
-  static double _compress(double x) =>
-      x <= 0.0 ? 0.0 : (1.0 - math.exp(-x * 1.35));
+  final double Function() artFade;
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (!active || size.isEmpty) return;
+    if (!isActive() || size.isEmpty) return;
+
+    buffers.ensureSprite();
+    final sprite = buffers.sprite;
+    if (sprite == null) return;
 
     final w = size.width;
     final h = size.height;
     final compact = w < 600 || size.shortestSide < 500;
-    // Exact 1:1 square physical dot pitch on both desktop and portrait phones
-    // so ripples stay perfectly round and spacing feels crisp and architectural.
-    final targetStep = compact ? 20.0 : 28.0;
-    final cols = (w / targetStep).round().clamp(
-      compact ? 16 : 22,
-      compact ? 24 : 42,
-    );
-    final step = w / math.max(1, cols - 1);
-    final rows = ((h / step).ceil() + 2).clamp(10, 46);
-    _buf.ensure(cols, rows);
-    _buf.ensurePalette(color);
+    buffers.ensureLayout(w, h, compact);
+    buffers.ensurePalette(color);
+    buffers.paintCount++;
 
-    final isoScale = math.max(1.0, size.shortestSide);
-    final spanIsoX = w / isoScale;
-    final spanIsoY = h / isoScale;
-    final bwScale = compact ? 1.15 : 1.0;
+    final n = buffers.count;
+    final dotX = buffers.dotX;
+    final dotY = buffers.dotY;
+    final rst = buffers.rstTransforms;
+    final cols = buffers.colors;
 
-    final currentSurge = surge();
     final act = activity();
-    final time = phaseTime();
-    // Keep vertical lift safely below half a dot pitch so rows never collide.
-    final liftMax = compact ? 8.5 : 19.0;
-    final spreadMax = compact ? 3.5 : 8.5;
-    final alphaScale = compact ? 0.90 : 1.0;
+    final fade = artFade();
+    final hasCurrArt = buffers._currHasArt;
+    final hasPrevArt = buffers._prevHadArt && fade < 1.0;
 
-    final bassColor = _buf.bassColor;
-    final snareColor = _buf.snareColor;
-    final trebleColor = _buf.trebleColor;
+    if (hasCurrArt || hasPrevArt) {
+      _paintAlbumHalftone(
+        canvas,
+        sprite,
+        compact: compact,
+        n: n,
+        dotX: dotX,
+        dotY: dotY,
+        rst: rst,
+        cols: cols,
+        act: act,
+        fade: fade,
+        hasCurrArt: hasCurrArt,
+        hasPrevArt: hasPrevArt,
+      );
+      return;
+    }
 
-    // Center the exact square dot lattice seamlessly across the viewport.
-    final startX = (w - (cols - 1) * step) * 0.5;
-    final startY = (h - (rows - 1) * step) * 0.5;
-    final invW = 1.0 / math.max(1.0, w);
-    final invH = 1.0 / math.max(1.0, h);
-    final binCount = smoothBins.length;
+    _paintThemeHalftone(
+      canvas,
+      sprite,
+      compact: compact,
+      n: n,
+      dotX: dotX,
+      dotY: dotY,
+      rst: rst,
+      cols: cols,
+      act: act,
+    );
+  }
 
-    final pxBuf = _buf.px;
-    final pyBuf = _buf.py;
-    final trebleBuf = _buf.trebleE;
-    final colFft = _buf.colFft;
+  void _paintAlbumHalftone(
+    Canvas canvas,
+    ui.Image sprite, {
+    required bool compact,
+    required int n,
+    required Float32List dotX,
+    required Float32List dotY,
+    required Float32List rst,
+    required Int32List cols,
+    required double act,
+    required double fade,
+    required bool hasCurrArt,
+    required bool hasPrevArt,
+  }) {
+    buffers._restPopulated = false;
 
-    var baseDotCount = 0;
-    var bassLowCount = 0;
-    var bassHighCount = 0;
-    var snareLowCount = 0;
-    var snareHighCount = 0;
-    var trebleDotCount = 0;
-    final baseDots = _buf.baseDots;
-    final bassLowDots = _buf.bassLowDots;
-    final bassHighDots = _buf.bassHighDots;
-    final snareLowDots = _buf.snareLowDots;
-    final snareHighDots = _buf.snareHighDots;
-    final trebleDots = _buf.trebleDots;
+    final minScale =
+        (compact ? 0.72 : 0.85) / _HalftoneBuffers.spriteCoreRadius;
+    final maxScale =
+        (compact ? 4.35 : 5.45) / _HalftoneBuffers.spriteCoreRadius;
+    final scaleSpan = maxScale - minScale;
+    final shadowAlpha = compact ? 0.08 : 0.09;
+    final peakAlpha = compact ? 0.72 : 0.78;
+    final alphaSpan = peakAlpha - shadowAlpha;
 
-    // Gentle mirrored FFT contour across columns (zero allocation).
-    if (act > 0.005) {
-      for (var c = 0; c < cols; c++) {
-        final nx = ((startX + c * step) * invW).clamp(0.0, 1.0);
-        final distFromCenter = (nx * 2.0 - 1.0).abs();
-        final binIdx = (distFromCenter * (binCount - 1)).round().clamp(
-          0,
-          binCount - 1,
-        );
-        colFft[c] = smoothBins[binIdx] * act;
+    final bLvl = bassDrive() * act;
+    final mLvl = midDrive() * act;
+    final hLvl = highDrive() * act;
+    final specScale = 0.16 * act;
+
+    final artR = buffers.artR;
+    final artG = buffers.artG;
+    final artB = buffers.artB;
+    final artLum = buffers.artLum;
+    final prevR = buffers.prevArtR;
+    final prevG = buffers.prevArtG;
+    final prevB = buffers.prevArtB;
+    final prevLum = buffers.prevArtLum;
+    final binIdx = buffers.binIdx;
+
+    // Smooth ease-out curve for cover transitions (including first cover entry).
+    final t = fade * fade * (3.0 - 2.0 * fade);
+    final invT = 1.0 - t;
+    final blending = fade < 1.0;
+
+    // Even during a quiet passage while playing, keep a clear calm halftone
+    // presence (~0.56) and surge up smoothly with bass, mids, and treble.
+    final basePresence = 0.56 + bLvl * 0.42;
+    final midPresence = mLvl * 0.24;
+    final highPresence = hLvl * 0.28;
+    final floorLift = bLvl * 0.055;
+
+    for (var i = 0; i < n; i++) {
+      final double r;
+      final double g;
+      final double b;
+      final double lum;
+
+      if (!blending) {
+        r = artR[i];
+        g = artG[i];
+        b = artB[i];
+        lum = artLum[i];
+      } else if (hasCurrArt && hasPrevArt) {
+        r = prevR[i] * invT + artR[i] * t;
+        g = prevG[i] * invT + artG[i] * t;
+        b = prevB[i] * invT + artB[i] * t;
+        lum = prevLum[i] * invT + artLum[i] * t;
+      } else if (hasCurrArt) {
+        r = artR[i];
+        g = artG[i];
+        b = artB[i];
+        lum = artLum[i] * t;
+      } else {
+        r = prevR[i];
+        g = prevG[i];
+        b = prevB[i];
+        lum = prevLum[i] * invT;
       }
-    } else {
-      colFft.fillRange(0, cols, 0.0);
+
+      // Mid-tones swell with vocals/snares; bright highlights sparkle with
+      // treble; bass lifts the whole cover smoothly.
+      final midBell = lum * (1.0 - lum) * 3.6;
+      final highSpark = lum * lum;
+      final localSpec = octaveEnergy[binIdx[i]] * specScale * lum;
+      final raw =
+          lum * basePresence +
+          midBell * midPresence +
+          highSpark * highPresence +
+          localSpec +
+          floorLift;
+      final v = raw > 1.0 ? 1.0 : (raw < 0.0 ? 0.0 : raw);
+
+      final sc = minScale + scaleSpan * v;
+      final offset = _HalftoneBuffers.spriteHalf * sc;
+      final o = i * 4;
+      rst[o] = sc;
+      rst[o + 2] = dotX[i] - offset;
+      rst[o + 3] = dotY[i] - offset;
+
+      final a = ((shadowAlpha + alphaSpan * v) * 255.0).round().clamp(0, 255);
+      // Slight highlight luminance boost on strong treble hits so white/bright
+      // artwork details stay crisp.
+      final hiLift = highSpark * hLvl * 36.0;
+      final ri = (r + hiLift).round().clamp(0, 255);
+      final gi = (g + hiLift).round().clamp(0, 255);
+      final bi = (b + hiLift).round().clamp(0, 255);
+      cols[i] = (a << 24) | (ri << 16) | (gi << 8) | bi;
     }
 
-    // Hoist per-pulse wave invariants once per frame before the dot loop.
-    var activePulses = 0;
-    final pOx = _buf.pOx;
-    final pOy = _buf.pOy;
-    final pFront = _buf.pFront;
-    final pInvBw = _buf.pInvBw;
-    final pMaxR2 = _buf.pMaxR2;
-    final pMinR2 = _buf.pMinR2;
-    final pAmp = _buf.pAmp;
-    final pKind = _buf.pKind;
-    for (
-      var pi = 0;
-      pi < pulses.length && activePulses < _GridBuffers.maxCachedPulses;
-      pi++
-    ) {
-      final p = pulses[pi];
-      final prog = p.progress;
-      final fade = (1.0 - prog) * (1.0 - prog * 0.65);
-      if (fade <= 0.01) continue;
-      final bw = p.bandWidth * bwScale;
-      final front = p.age * p.speed;
-      final reach = bw * 2.5;
-      final maxR = front + reach;
-      final minR = front - reach;
-      pOx[activePulses] = p.cx * spanIsoX;
-      pOy[activePulses] = p.cy * spanIsoY;
-      pFront[activePulses] = front;
-      pInvBw[activePulses] = 1.0 / bw;
-      pMaxR2[activePulses] = maxR * maxR;
-      pMinR2[activePulses] = minR > 0.0 ? minR * minR : 0.0;
-      pAmp[activePulses] = p.strength * fade;
-      pKind[activePulses] = p.kind.index;
-      activePulses++;
-    }
+    canvas.drawRawAtlas(
+      sprite,
+      rst,
+      buffers.rects,
+      cols,
+      BlendMode.modulate,
+      null,
+      buffers.atlasPaint,
+    );
+  }
 
-    // 1. Evaluate 3D dot displacement and separated frequency channels.
-    for (var r = 0; r < rows; r++) {
-      final baseY = startY + r * step;
-      final ny = baseY * invH;
-      final uy = ny * spanIsoY;
-      final rowOffset = r * cols;
-      final rowWave = math.sin(ny * math.pi * 2.2 - time * 1.25) * 0.5 + 0.5;
+  void _paintThemeHalftone(
+    Canvas canvas,
+    ui.Image sprite, {
+    required bool compact,
+    required int n,
+    required Float32List dotX,
+    required Float32List dotY,
+    required Float32List rst,
+    required Int32List cols,
+    required double act,
+  }) {
+    final minScale =
+        (compact ? 0.85 : 1.00) / _HalftoneBuffers.spriteCoreRadius;
+    final maxScale =
+        (compact ? 3.55 : 4.45) / _HalftoneBuffers.spriteCoreRadius;
+    final scaleSpan = maxScale - minScale;
+    final restAlpha = compact ? 0.10 : 0.12;
+    final peakAlpha = compact ? 0.66 : 0.72;
+    final alphaSpan = peakAlpha - restAlpha;
 
-      for (var c = 0; c < cols; c++) {
-        final baseX = startX + c * step;
-        final nx = baseX * invW;
-        final ux = nx * spanIsoX;
-        final idx = rowOffset + c;
-
-        final fftC = colFft[c];
-        var elevation = fftC * (0.14 + 0.14 * rowWave);
-        var bEnergy = fftC * 0.18 * rowWave;
-        var sEnergy = 0.0;
-        var tEnergy = 0.0;
-
-        for (var pi = 0; pi < activePulses; pi++) {
-          final dx = ux - pOx[pi];
-          final dy = uy - pOy[pi];
-          final d2 = dx * dx + dy * dy;
-          if (d2 > pMaxR2[pi] || d2 < pMinR2[pi]) continue;
-          final dist = math.sqrt(d2);
-          final norm = (dist - pFront[pi]) * pInvBw[pi];
-          final env = math.exp(-norm * norm);
-          final amp = pAmp[pi];
-          final kind = pKind[pi];
-
-          if (kind == 0) {
-            elevation += math.cos(norm * 2.1) * env * amp * 1.15;
-            bEnergy += env * amp;
-          } else if (kind == 1) {
-            elevation += env * amp * 0.42;
-            sEnergy += env * amp * 1.30;
-          } else {
-            elevation += env * amp * 0.14;
-            tEnergy += env * amp * 1.35;
-          }
+    if (act <= 0.002) {
+      if (!buffers._restPopulated) {
+        final offset = _HalftoneBuffers.spriteHalf * minScale;
+        final aByte = (restAlpha * 255.0).round().clamp(0, 255);
+        final restArgb = (aByte << 24) | 0x00FFFFFF;
+        for (var i = 0; i < n; i++) {
+          final o = i * 4;
+          rst[o] = minScale;
+          rst[o + 2] = dotX[i] - offset;
+          rst[o + 3] = dotY[i] - offset;
+          cols[i] = restArgb;
         }
+        buffers._restPopulated = true;
+      }
+      canvas.drawRawAtlas(
+        sprite,
+        rst,
+        buffers.rects,
+        cols,
+        BlendMode.modulate,
+        null,
+        buffers.atlasPaint,
+      );
+      return;
+    }
 
-        final compB = _compress(bEnergy);
-        final compS = _compress(sEnergy);
-        final compT = _compress(tEnergy);
-        final clampedElev = elevation.clamp(-0.50, 1.25);
+    buffers._restPopulated = false;
 
-        final nodeX = baseX + (nx - 0.5) * clampedElev * spreadMax;
-        final nodeY = baseY - clampedElev * liftMax;
-        pxBuf[idx] = nodeX;
-        pyBuf[idx] = nodeY;
-        trebleBuf[idx] = compT;
+    final bScale = bassDrive() * act * 1.10;
+    final mScale = midDrive() * act * 1.04;
+    final hScale = highDrive() * act * 0.98;
+    final specScale = 0.34 * act;
 
-        if (compT > 0.24 && compT >= compS * 0.85) {
-          final ti = trebleDotCount * 2;
-          trebleDots[ti] = nodeX;
-          trebleDots[ti + 1] = nodeY;
-          trebleDotCount++;
-        } else if (compS > 0.42) {
-          final si = snareHighCount * 2;
-          snareHighDots[si] = nodeX;
-          snareHighDots[si + 1] = nodeY;
-          snareHighCount++;
-        } else if (compS > 0.15) {
-          final si = snareLowCount * 2;
-          snareLowDots[si] = nodeX;
-          snareLowDots[si + 1] = nodeY;
-          snareLowCount++;
-        } else if (compB > 0.42) {
-          final bi = bassHighCount * 2;
-          bassHighDots[bi] = nodeX;
-          bassHighDots[bi + 1] = nodeY;
-          bassHighCount++;
-        } else if (compB > 0.14) {
-          final bi = bassLowCount * 2;
-          bassLowDots[bi] = nodeX;
-          bassLowDots[bi + 1] = nodeY;
-          bassLowCount++;
-        } else {
-          final di = baseDotCount * 2;
-          baseDots[di] = nodeX;
-          baseDots[di + 1] = nodeY;
-          baseDotCount++;
-        }
+    final wBass = buffers.wBass;
+    final wMid = buffers.wMid;
+    final wHigh = buffers.wHigh;
+    final grain = buffers.grain;
+    final binIdx = buffers.binIdx;
+
+    final bassR = buffers.bassR;
+    final bassG = buffers.bassG;
+    final bassB = buffers.bassB;
+    final midR = buffers.midR;
+    final midG = buffers.midG;
+    final midB = buffers.midB;
+    final highR = buffers.highR;
+    final highG = buffers.highG;
+    final highB = buffers.highB;
+
+    for (var i = 0; i < n; i++) {
+      final b = bScale * wBass[i];
+      final m = mScale * wMid[i];
+      final hi = hScale * wHigh[i];
+      final zoneSum = b + m + hi;
+      final spec = octaveEnergy[binIdx[i]] * specScale;
+      final raw = (zoneSum + spec) * grain[i];
+      final e = raw / (1.0 + raw * 0.60);
+
+      final sc = minScale + scaleSpan * e;
+      final offset = _HalftoneBuffers.spriteHalf * sc;
+      final o = i * 4;
+      rst[o] = sc;
+      rst[o + 2] = dotX[i] - offset;
+      rst[o + 3] = dotY[i] - offset;
+
+      final a = ((restAlpha + alphaSpan * e) * 255.0).round().clamp(0, 255);
+      if (zoneSum <= 0.001 || e <= 0.002) {
+        cols[i] = (a << 24) | 0x00FFFFFF;
+      } else {
+        final invW = 1.0 / zoneSum;
+        final wb = b * invW;
+        final wm = m * invW;
+        final wh = hi * invW;
+        final zR = bassR * wb + midR * wm + highR * wh;
+        final zG = bassG * wb + midG * wm + highG * wh;
+        final zB = bassB * wb + midB * wm + highB * wh;
+
+        final tint = e * 1.85;
+        final t = tint > 1.0 ? 1.0 : tint;
+        final invT = 1.0 - t;
+        final r = (255.0 * invT + zR * t).round().clamp(0, 255);
+        final g = (255.0 * invT + zG * t).round().clamp(0, 255);
+        final bl = (255.0 * invT + zB * t).round().clamp(0, 255);
+        cols[i] = (a << 24) | (r << 16) | (g << 8) | bl;
       }
     }
 
-    // 2. Pure batched dot plane (6 drawRawPoints calls, reused Paints).
-    final basePaint = _buf.basePaint;
-    final plusPaint = _buf.plusPaint;
-    if (baseDotCount > 0) {
-      basePaint
-        ..strokeWidth = compact ? 1.50 : 1.75
-        ..color = Colors.white.withValues(
-          alpha: (compact ? 0.10 : 0.12) + 0.02 * currentSurge,
-        );
-      canvas.drawRawPoints(
-        ui.PointMode.points,
-        Float32List.sublistView(baseDots, 0, baseDotCount * 2),
-        basePaint,
-      );
-    }
-    if (bassLowCount > 0) {
-      plusPaint
-        ..strokeWidth = compact ? 2.3 : 2.8
-        ..color = bassColor.withValues(alpha: 0.48 * alphaScale);
-      canvas.drawRawPoints(
-        ui.PointMode.points,
-        Float32List.sublistView(bassLowDots, 0, bassLowCount * 2),
-        plusPaint,
-      );
-    }
-    if (bassHighCount > 0) {
-      plusPaint
-        ..strokeWidth = compact ? 3.4 : 4.2
-        ..color = Color.lerp(bassColor, Colors.white, 0.30)!
-            .withValues(alpha: 0.88 * alphaScale);
-      canvas.drawRawPoints(
-        ui.PointMode.points,
-        Float32List.sublistView(bassHighDots, 0, bassHighCount * 2),
-        plusPaint,
-      );
-    }
-    if (snareLowCount > 0) {
-      plusPaint
-        ..strokeWidth = compact ? 2.4 : 3.0
-        ..color = snareColor.withValues(alpha: 0.56 * alphaScale);
-      canvas.drawRawPoints(
-        ui.PointMode.points,
-        Float32List.sublistView(snareLowDots, 0, snareLowCount * 2),
-        plusPaint,
-      );
-    }
-    if (snareHighCount > 0) {
-      plusPaint
-        ..strokeWidth = compact ? 3.5 : 4.4
-        ..color = Color.lerp(snareColor, Colors.white, 0.52)!
-            .withValues(alpha: 0.94 * alphaScale);
-      canvas.drawRawPoints(
-        ui.PointMode.points,
-        Float32List.sublistView(snareHighDots, 0, snareHighCount * 2),
-        plusPaint,
-      );
-    }
-    if (trebleDotCount > 0) {
-      plusPaint
-        ..strokeWidth = compact ? 2.9 : 3.6
-        ..color = Color.lerp(trebleColor, Colors.white, 0.62)!
-            .withValues(alpha: 0.94 * alphaScale);
-      canvas.drawRawPoints(
-        ui.PointMode.points,
-        Float32List.sublistView(trebleDots, 0, trebleDotCount * 2),
-        plusPaint,
-      );
-    }
-
-    // 3. Delicate `+` sparkles only on the sharpest treble peaks.
-    if (trebleDotCount > 0) {
-      final totalNodes = cols * rows;
-      final maxReticles = compact ? 10 : 18;
-      var reticles = 0;
-      final markerPaint = _buf.markerPaint
-        ..strokeWidth = compact ? 0.9 : 1.05;
-      final arm = compact ? 3.0 : 4.2;
-      final sparkleColor = Color.lerp(trebleColor, Colors.white, 0.68)!;
-
-      for (var i = 0; i < totalNodes && reticles < maxReticles; i++) {
-        final t = trebleBuf[i];
-        if (t <= 0.54) continue;
-        final a = ((t - 0.54) / 0.46).clamp(0.0, 1.0) * 0.82 * alphaScale;
-        markerPaint.color = sparkleColor.withValues(alpha: a);
-        final x = pxBuf[i];
-        final y = pyBuf[i];
-        canvas.drawLine(Offset(x - arm, y), Offset(x + arm, y), markerPaint);
-        canvas.drawLine(Offset(x, y - arm), Offset(x, y + arm), markerPaint);
-        reticles++;
-      }
-    }
+    canvas.drawRawAtlas(
+      sprite,
+      rst,
+      buffers.rects,
+      cols,
+      BlendMode.modulate,
+      null,
+      buffers.atlasPaint,
+    );
   }
 
   @override
-  bool shouldRepaint(covariant _TopoGridPainter old) =>
-      old.color != color || old.active != active;
+  bool shouldRepaint(covariant _HalftoneAtlasPainter old) =>
+      old.color != color || !identical(old.buffers, buffers);
 }

@@ -54,6 +54,8 @@ class VisualizerFeed with WidgetsBindingObserver {
   StreamSubscription<int?>? _sessionIdSub;
   bool _hasNativeFft = false;
   bool _wasapiRunning = false;
+  int _wasapiGeneration = 0;
+  Future<void> _wasapiOp = Future<void>.value();
 
   /// After a Windows capture starts, how long to wait for the first frame
   /// before saying so in the debug log. The capture can start without error
@@ -336,10 +338,8 @@ class VisualizerFeed with WidgetsBindingObserver {
     if (kIsWeb || !Platform.isWindows || _wasapiRunning) return;
     _wasapiRunning = true;
     _loggedFirstFrame = false;
+    final generation = ++_wasapiGeneration;
     try {
-      SystemAudioVisualizer.start(fftSize: 2048, bins: 64).catchError((Object e) {
-        DebugLog.write('[visualizer] Windows capture could not start: $e');
-      });
       _fftSub?.cancel();
       _fftSub = SystemAudioVisualizer.fftStream.listen(
         (raw) {
@@ -364,15 +364,29 @@ class VisualizerFeed with WidgetsBindingObserver {
       );
       _frameWatchdog?.cancel();
       _frameWatchdog = Timer(_firstFrameTimeout, () {
-        if (_wasapiRunning && !_loggedFirstFrame) {
+        if (_wasapiRunning && !_loggedFirstFrame && generation == _wasapiGeneration) {
           DebugLog.write(
             '[visualizer] no spectrum frames ${_firstFrameTimeout.inSeconds} s '
             'after the Windows capture started; the stand-in pattern is showing',
           );
         }
       });
+      _wasapiOp = _wasapiOp.then((_) async {
+        if (generation != _wasapiGeneration || !_wasapiRunning) return;
+        try {
+          await SystemAudioVisualizer.start(fftSize: 2048, bins: 64);
+        } catch (e) {
+          DebugLog.write('[visualizer] Windows capture could not start: $e');
+          if (generation == _wasapiGeneration && _wasapiRunning && !_loggedFirstFrame) {
+            _wasapiRunning = false;
+            _frameWatchdog?.cancel();
+            _frameWatchdog = null;
+          }
+        }
+      });
     } catch (e) {
       DebugLog.write('[visualizer] Windows capture failed to start: $e');
+      _wasapiRunning = false;
       _setNativeFft(false);
     }
   }
@@ -380,13 +394,16 @@ class VisualizerFeed with WidgetsBindingObserver {
   void _stopWasapiCapture() {
     if (kIsWeb || !Platform.isWindows || !_wasapiRunning) return;
     _wasapiRunning = false;
+    _wasapiGeneration++;
     _frameWatchdog?.cancel();
     _frameWatchdog = null;
     _fftSub?.cancel();
     _fftSub = null;
-    try {
-      SystemAudioVisualizer.stop().catchError((_) {});
-    } catch (_) {}
+    _wasapiOp = _wasapiOp.then((_) async {
+      try {
+        await SystemAudioVisualizer.stop();
+      } catch (_) {}
+    });
   }
 
   /// Precomputes the FFT band edges and the high-frequency compensation for

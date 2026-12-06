@@ -285,9 +285,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const Divider(height: 1),
           PearSwitchTile(
             secondary: const Icon(Icons.grain_rounded),
-            title: const Text('Reactive dot plane'),
+            title: const Text('Reactive halftone dots'),
             subtitle: const Text(
-              'Architectural dotted plane that ripples with bass, snares, and highs',
+              'Album-art halftone dot matrix that breathes with bass, mids, and highs',
             ),
             value: identity.beatSparks,
             onChanged: identity.synthesizerBar

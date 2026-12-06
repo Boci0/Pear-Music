@@ -28,11 +28,17 @@ class ArtworkPalette {
   static const int _maxBytesEntries = 96;
   static const int _maxAsyncBytesEntries = 128;
   static const int _maxColorEntries = 128;
+  static const int _maxHalftoneEntries = 24;
+  static const int halftoneGridSize = 48;
   static final LinkedHashMap<String, Future<Color>> _cache =
       LinkedHashMap<String, Future<Color>>();
   static final LinkedHashMap<String, Uint8List> _bytesCache =
       LinkedHashMap<String, Uint8List>();
   static final LinkedHashMap<String, Future<Uint8List?>> _asyncBytesCache =
+      LinkedHashMap<String, Future<Uint8List?>>();
+  static final LinkedHashMap<String, Uint8List> _halftoneCache =
+      LinkedHashMap<String, Uint8List>();
+  static final LinkedHashMap<String, Future<Uint8List?>> _halftoneInFlight =
       LinkedHashMap<String, Future<Uint8List?>>();
 
   static final LinkedHashMap<String, Color> _resolvedColors =
@@ -45,6 +51,8 @@ class ArtworkPalette {
     _bytesCache.clear();
     _asyncBytesCache.clear();
     _cache.clear();
+    _halftoneCache.clear();
+    _halftoneInFlight.clear();
   }
 
   /// Notifier bumped whenever an artwork dominant color successfully resolves.
@@ -449,6 +457,140 @@ class ArtworkPalette {
       return (readableAccent(raw), avgLum);
     } catch (_) {
       return (fallback, 0.0);
+    }
+  }
+
+  /// Synchronous cached 48x48 RGB halftone grid (`48 * 48 * 3` bytes) if ready.
+  static Uint8List? halftoneGridSync(Song song) {
+    final id = song.id;
+    final cached = _halftoneCache.remove(id);
+    if (cached != null) {
+      _halftoneCache[id] = cached;
+      return cached;
+    }
+    return null;
+  }
+
+  /// Decodes and downsamples [song]'s artwork into a compact 48x48 RGB grid
+  /// (`halftoneGridSize * halftoneGridSize * 3` bytes) in a background isolate.
+  /// Automatically strips black letterbox bars on 4:3 thumbnails and caches up
+  /// to [_maxHalftoneEntries] songs in RAM (~165 KB max).
+  static Future<Uint8List?> halftoneGrid(Song song) {
+    final art = song.artwork;
+    if (art == null || art.isEmpty) return Future.value(null);
+    final id = song.id;
+    final cached = halftoneGridSync(song);
+    if (cached != null) return Future.value(cached);
+    final inFlight = _halftoneInFlight[id];
+    if (inFlight != null) return inFlight;
+
+    final future = _extractHalftoneGrid(song, art).then((grid) {
+      _halftoneInFlight.remove(id);
+      if (grid != null) {
+        _halftoneCache.remove(id);
+        _halftoneCache[id] = grid;
+        _trim(_halftoneCache, _maxHalftoneEntries);
+      }
+      return grid;
+    }).catchError((_) {
+      _halftoneInFlight.remove(id);
+      return null;
+    });
+    _halftoneInFlight[id] = future;
+    return future;
+  }
+
+  static Future<Uint8List?> _extractHalftoneGrid(Song song, String art) async {
+    try {
+      if (art.startsWith('http')) {
+        final microUrl = microThumbnailUrl(art);
+        var data = await _downloadBytes(microUrl);
+        if ((data == null || data.isEmpty) && microUrl != art) {
+          data = await _downloadBytes(art);
+        }
+        if (data == null || data.isEmpty) return null;
+        return await compute(computeHalftoneGridFromBytes, data);
+      }
+      final data = await bytesAsync(song);
+      if (data == null || data.isEmpty) return null;
+      return await compute(computeHalftoneGridFromBytes, data);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Runs in a background isolate: decodes raw image bytes, strips black
+  /// letterbox bars if present, center-crops to square, and downsamples to a
+  /// packed RGB [Uint8List] of size `halftoneGridSize * halftoneGridSize * 3`.
+  static Uint8List? computeHalftoneGridFromBytes(Uint8List bytes) {
+    try {
+      final decoded = img.decodeImage(bytes);
+      if (decoded == null || decoded.width <= 0 || decoded.height <= 0) {
+        return null;
+      }
+      var src = decoded;
+
+      // Trim symmetric black letterbox bars common on 4:3 video thumbnails.
+      if (src.width > src.height && src.height >= 24) {
+        final maxTrim = (src.height * 0.18).round();
+        double rowAvgLum(int y) {
+          var sum = 0.0;
+          var count = 0;
+          for (var x = 0; x < src.width; x += 2) {
+            final p = src.getPixel(x, y);
+            sum += 0.2126 * p.r + 0.7152 * p.g + 0.0722 * p.b;
+            count++;
+          }
+          return count > 0 ? sum / count : 255.0;
+        }
+
+        var top = 0;
+        while (top < maxTrim && rowAvgLum(top) < 16.0) {
+          top++;
+        }
+        var bottom = 0;
+        while (bottom < maxTrim && rowAvgLum(src.height - 1 - bottom) < 16.0) {
+          bottom++;
+        }
+        final trim = math.min(top, bottom);
+        if (trim >= 2 && src.height - trim * 2 >= 16) {
+          src = img.copyCrop(
+            src,
+            x: 0,
+            y: trim,
+            width: src.width,
+            height: src.height - trim * 2,
+          );
+        }
+      }
+
+      // Center-crop to square so cover art never stretches.
+      if (src.width != src.height) {
+        final side = math.min(src.width, src.height);
+        final ox = (src.width - side) ~/ 2;
+        final oy = (src.height - side) ~/ 2;
+        src = img.copyCrop(src, x: ox, y: oy, width: side, height: side);
+      }
+
+      final small = img.copyResize(
+        src,
+        width: halftoneGridSize,
+        height: halftoneGridSize,
+        interpolation: img.Interpolation.average,
+      );
+      final out = Uint8List(halftoneGridSize * halftoneGridSize * 3);
+      var o = 0;
+      for (var y = 0; y < halftoneGridSize; y++) {
+        for (var x = 0; x < halftoneGridSize; x++) {
+          final p = small.getPixel(x, y);
+          out[o++] = p.r.toInt().clamp(0, 255);
+          out[o++] = p.g.toInt().clamp(0, 255);
+          out[o++] = p.b.toInt().clamp(0, 255);
+        }
+      }
+      return out;
+    } catch (_) {
+      return null;
     }
   }
 

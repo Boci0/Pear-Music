@@ -209,8 +209,13 @@ class PearRowLook extends InheritedWidget {
 /// title's start to the row's end, over the row's own gap so the row keeps
 /// its height ([PearRow.extent]).
 class PearRowRule extends StatelessWidget {
-  const PearRowRule({super.key, required this.child});
+  const PearRowRule({
+    super.key,
+    this.numbered = false,
+    required this.child,
+  });
 
+  final bool numbered;
   final Widget child;
 
   @override
@@ -218,7 +223,8 @@ class PearRowRule extends StatelessWidget {
       ? CustomPaint(
           foregroundPainter: _RowRulePainter(
             0.07,
-            indent: _RowRulePainter.baseIndent + PearRowLook.numberWidth,
+            indent: _RowRulePainter.baseIndent +
+                (numbered ? PearRowLook.numberWidth : 0),
           ),
           child: child,
         )
