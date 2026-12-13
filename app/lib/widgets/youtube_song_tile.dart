@@ -5,13 +5,13 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../controllers/app_controller.dart';
-import '../services/artwork_service.dart';
 import '../services/stream_cache_manager.dart';
 import '../services/video_service.dart';
 import '../services/youtube_search_service.dart';
 import '../theme/glass.dart';
 import '../theme/tokens.dart';
 import 'live_badge.dart';
+import 'pear_network_artwork.dart';
 import 'pear_sheet.dart';
 import 'pear_popup.dart';
 import 'tactile_button.dart';
@@ -269,6 +269,7 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
     if (_isDownloading) return;
 
     final messenger = ScaffoldMessenger.of(context);
+    final scheme = Theme.of(context).colorScheme;
     setState(() {
       _isDownloading = true;
       _downloadProgress = null;
@@ -276,6 +277,7 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
 
     messenger.showSnackBar(
       SnackBar(
+        behavior: SnackBarBehavior.floating,
         content: Text(
           videoHeight == null
               ? 'Downloading "${widget.result.title}" to library...'
@@ -306,13 +308,21 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
 
     if (res.error != null) {
       messenger.showSnackBar(
-        SnackBar(content: Text(res.error!), backgroundColor: Colors.redAccent),
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(res.error!, style: TextStyle(color: scheme.onError)),
+          backgroundColor: scheme.error,
+        ),
       );
     } else if (res.song != null) {
       messenger.showSnackBar(
         SnackBar(
-          content: Text('Downloaded "${res.song!.title}" to library.'),
-          backgroundColor: Colors.teal,
+          behavior: SnackBarBehavior.floating,
+          content: Text(
+            'Downloaded "${res.song!.title}" to library.',
+            style: TextStyle(color: scheme.onPrimaryContainer),
+          ),
+          backgroundColor: scheme.primaryContainer,
           duration: const Duration(seconds: 2),
         ),
       );
@@ -323,21 +333,15 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
     final thumb = widget.result.thumbnailUrl;
     return ClipRRect(
       borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-      child: thumb != null && thumb.isNotEmpty
-          ? Image.network(
-              ArtworkService.optimizeArtworkUrl(thumb),
-              key: ValueKey('yt_thumb_${widget.result.videoId}'),
-              width: PearRow.cover,
-              height: PearRow.cover,
-              cacheWidth: 88,
-              fit: BoxFit.cover,
-              gaplessPlayback: true,
-              // Until the picture arrives show the note tile, not a blank square.
-              loadingBuilder: (_, child, progress) =>
-                  progress == null ? child : _placeholder(theme),
-              errorBuilder: (_, _, _) => _placeholder(theme),
-            )
-          : _placeholder(theme),
+      child: PearNetworkArtwork(
+        key: ValueKey('yt_thumb_${widget.result.videoId}'),
+        url: thumb,
+        videoId: widget.result.videoId,
+        width: PearRow.cover,
+        height: PearRow.cover,
+        cacheWidth: 88,
+        placeholder: _placeholder(theme),
+      ),
     );
   }
 
@@ -404,8 +408,16 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
                             // Wide rows (desktop) move the meta line into a
                             // right-aligned column so the row reads like a table.
                             final wideRow = constraints.maxWidth >= 900;
+                            final sourceName = widget.result.displaySource;
+                            final isExt = widget.result.isExternalSource;
+                            final durationPart = widget.result.duration != null
+                                ? ' · ${widget.result.durationFormatted}'
+                                : '';
                             final onlineMeta =
-                                'Online · ${widget.result.author}${widget.result.duration != null ? ' · ${widget.result.durationFormatted}' : ''}';
+                                '$sourceName · ${widget.result.author}$durationPart';
+                            final sourceIconColor = isExt
+                                ? theme.colorScheme.primary
+                                : theme.colorScheme.tertiary;
                             return Row(
                               crossAxisAlignment: CrossAxisAlignment.center,
                               children: [
@@ -449,9 +461,11 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
                                         Row(
                                           children: [
                                             Icon(
-                                              Icons.sensors_rounded,
+                                              isExt
+                                                  ? Icons.hub_outlined
+                                                  : Icons.sensors_rounded,
                                               size: 13,
-                                              color: theme.colorScheme.tertiary,
+                                              color: sourceIconColor,
                                             ),
                                             const SizedBox(width: 4),
                                             Expanded(
@@ -477,14 +491,16 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
                                 const SizedBox(width: 8),
                                 if (wideRow) ...[
                                   SizedBox(
-                                    width: 168,
+                                    width: 184,
                                     child: Row(
                                       mainAxisAlignment: MainAxisAlignment.end,
                                       children: [
                                         Icon(
-                                          Icons.sensors_rounded,
+                                          isExt
+                                              ? Icons.hub_outlined
+                                              : Icons.sensors_rounded,
                                           size: 13,
-                                          color: theme.colorScheme.tertiary,
+                                          color: sourceIconColor,
                                         ),
                                         const SizedBox(width: 4),
                                         Flexible(

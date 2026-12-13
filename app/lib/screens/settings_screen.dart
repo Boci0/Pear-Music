@@ -42,6 +42,115 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return '${(mb / 1024).toStringAsFixed(2)} GB used';
   }
 
+  String _externalSourcesSummary(IdentityService identity) {
+    final active = <String>[
+      if (identity.sourceSoundCloud) 'SoundCloud',
+      if (identity.sourceBilibili) 'Bilibili',
+      if (identity.sourceBandcamp) 'Bandcamp',
+      if (identity.sourceDirectAudio) 'Direct links',
+      if (identity.sourceSpotifyBridge) 'Spotify & Apple bridge',
+    ];
+    if (active.isEmpty) return 'None enabled (default discovery only)';
+    return active.join(', ');
+  }
+
+  Future<void> _showExternalSourcesDialog(
+    BuildContext context,
+    IdentityService identity,
+  ) async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => PearAlertDialog(
+        title: const Text('External audio sources'),
+        scrollable: true,
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: ListenableBuilder(
+            listenable: identity,
+            builder: (context, _) => Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                PearSwitchTile(
+                  secondary: const Icon(Icons.cloud_queue_rounded),
+                  title: const Text('SoundCloud'),
+                  subtitle: const Text(
+                    'Pull search results, recommendations, and pasted links via yt-dlp',
+                  ),
+                  value: identity.sourceSoundCloud,
+                  onChanged: (val) async {
+                    TactileFeedback.selection();
+                    await identity.setSourceSoundCloud(val);
+                  },
+                ),
+                const Divider(height: 1),
+                PearSwitchTile(
+                  secondary: const Icon(Icons.live_tv_rounded),
+                  title: const Text('Bilibili'),
+                  subtitle: const Text(
+                    'Pull search results, recommendations, and pasted links via yt-dlp',
+                  ),
+                  value: identity.sourceBilibili,
+                  onChanged: (val) async {
+                    TactileFeedback.selection();
+                    await identity.setSourceBilibili(val);
+                  },
+                ),
+                const Divider(height: 1),
+                PearSwitchTile(
+                  secondary: const Icon(Icons.album_outlined),
+                  title: const Text('Bandcamp'),
+                  subtitle: const Text(
+                    'Stream and import pasted track and album links via yt-dlp',
+                  ),
+                  value: identity.sourceBandcamp,
+                  onChanged: (val) async {
+                    TactileFeedback.selection();
+                    await identity.setSourceBandcamp(val);
+                  },
+                ),
+                const Divider(height: 1),
+                PearSwitchTile(
+                  secondary: const Icon(Icons.radio_rounded),
+                  title: const Text('Direct audio & radio links'),
+                  subtitle: const Text(
+                    'Play pasted .mp3, .flac, .m3u8, and podcast URLs directly',
+                  ),
+                  value: identity.sourceDirectAudio,
+                  onChanged: (val) async {
+                    TactileFeedback.selection();
+                    await identity.setSourceDirectAudio(val);
+                  },
+                ),
+                const Divider(height: 1),
+                PearSwitchTile(
+                  secondary: const Icon(Icons.link_rounded),
+                  title: const Text('Spotify & Apple Music link bridge'),
+                  subtitle: const Text(
+                    'Read public metadata from pasted links and match playable audio',
+                  ),
+                  value: identity.sourceSpotifyBridge,
+                  onChanged: (val) async {
+                    TactileFeedback.selection();
+                    await identity.setSourceSpotifyBridge(val);
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () {
+              TactileFeedback.click();
+              Navigator.pop(ctx);
+            },
+            child: const Text('Done'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _confirmClearCache(BuildContext context) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -51,20 +160,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
           'This removes all temporary radio and online streaming audio cache files from your device. Local songs in your library will not be deleted.',
         ),
         actions: [
-          TactileBounce(
-            onTap: () => Navigator.pop(ctx, false),
-            child: IgnorePointer(
-              child: TextButton(onPressed: () {}, child: const Text('Cancel')),
-            ),
+          TextButton(
+            onPressed: () {
+              TactileFeedback.click();
+              Navigator.pop(ctx, false);
+            },
+            child: const Text('Cancel'),
           ),
-          TactileBounce(
-            onTap: () => Navigator.pop(ctx, true),
-            child: IgnorePointer(
-              child: FilledButton(
-                onPressed: () {},
-                child: const Text('Clear cache'),
-              ),
-            ),
+          FilledButton(
+            onPressed: () {
+              TactileFeedback.click();
+              Navigator.pop(ctx, true);
+            },
+            child: const Text('Clear cache'),
           ),
         ],
       ),
@@ -219,6 +327,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
             },
           ),
           const Divider(height: 1),
+          ListenableBuilder(
+            listenable: identity,
+            builder: (context, _) => Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const ListTile(
+                  leading: Icon(Icons.queue_music_rounded),
+                  title: Text('Recommendation batch size'),
+                  subtitle: Text(
+                    'Tracks autoplay and radio add per batch (capped at 10)',
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: _ChoicePills(
+                    choices: const [
+                      (5, '5 tracks'),
+                      (8, '8 tracks'),
+                      (10, '10 tracks'),
+                    ],
+                    selected: identity.recommendationBatchSize,
+                    onPick: identity.setRecommendationBatchSize,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
           PearSwitchTile(
             secondary: const Icon(Icons.bolt_rounded),
             title: const Text('Fast audio engine'),
@@ -243,6 +379,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
               TactileFeedback.selection();
               await identity.setBackupEngine(val);
             },
+          ),
+          const Divider(height: 1),
+          ListenableBuilder(
+            listenable: identity,
+            builder: (context, _) => ListTile(
+              leading: const Icon(Icons.hub_outlined),
+              title: const Text('External audio sources'),
+              subtitle: Text(
+                _externalSourcesSummary(identity),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () {
+                TactileFeedback.selection();
+                _showExternalSourcesDialog(context, identity);
+              },
+            ),
           ),
         ],
       ),
@@ -621,21 +775,23 @@ class _NewSettingsState extends State<_NewSettings>
                           final flash = i == _flashed
                               ? Curves.easeOut.transform(_flash.value)
                               : 0.0;
-                          return DecoratedBox(
-                            key: ValueKey('settings_panel_$i'),
-                            position: DecorationPosition.foreground,
-                            decoration: BoxDecoration(
-                              border: Border(
-                                left: BorderSide(
-                                  width: 3,
-                                  color: active
-                                      ? scheme.primary
-                                      : Colors.transparent,
+                          return PearGlass(
+                            // The rows paint their ink on this tint, and placing
+                            // the active edge inside PearGlass keeps its corners
+                            // clipped cleanly to the panel radius.
+                            child: DecoratedBox(
+                              key: ValueKey('settings_panel_$i'),
+                              position: DecorationPosition.foreground,
+                              decoration: BoxDecoration(
+                                border: Border(
+                                  left: BorderSide(
+                                    width: 3,
+                                    color: active
+                                        ? scheme.primary
+                                        : Colors.transparent,
+                                  ),
                                 ),
                               ),
-                            ),
-                            child: PearGlass(
-                              // The rows paint their ink on this tint.
                               child: Material(
                                 key: ValueKey('settings_tint_$i'),
                                 animationDuration: Duration.zero,
@@ -682,6 +838,7 @@ class _NewSettingsState extends State<_NewSettings>
                             child: Material(
                               type: MaterialType.transparency,
                               child: InkWell(
+                                borderRadius: BorderRadius.circular(6),
                                 mouseCursor: WidgetStateMouseCursor.clickable,
                                 onTap: () => _jumpTo(i),
                                 child: AnimatedContainer(

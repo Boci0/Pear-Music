@@ -8,6 +8,7 @@ import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import '../models/song.dart';
 import 'backup_audio_engine.dart';
+import 'external_source_service.dart';
 import 'http_client_factory.dart';
 import 'recommendation_service.dart';
 import 'text_repair.dart';
@@ -26,6 +27,13 @@ class YouTubeSearchResult {
   /// Live right now: it has no length, so rows show a LIVE badge instead.
   final bool isLive;
 
+  /// Explicit stream/page URL when this result came from an external source
+  /// (SoundCloud, Bilibili, Bandcamp, or a direct audio/radio link).
+  final String? sourceUrl;
+
+  /// Optional short source label (e.g. "SoundCloud", "Bilibili", "Spotify match").
+  final String? sourceLabel;
+
   YouTubeSearchResult({
     required this.videoId,
     required String title,
@@ -33,10 +41,26 @@ class YouTubeSearchResult {
     this.duration,
     this.thumbnailUrl,
     this.isLive = false,
+    this.sourceUrl,
+    this.sourceLabel,
   })  : title = TextRepair.title(title),
         author = TextRepair.title(author);
 
-  String get url => 'https://www.youtube.com/watch?v=$videoId';
+  String get url =>
+      sourceUrl ??
+      ExternalSourceService.lookup(videoId)?.url ??
+      'https://www.youtube.com/watch?v=$videoId';
+
+  /// Human-readable origin label shown on Explore cards and search rows
+  /// (e.g. "YouTube", "SoundCloud", "Bilibili", "Bandcamp", "Direct Audio").
+  String get displaySource {
+    final explicit = sourceLabel?.trim();
+    if (explicit != null && explicit.isNotEmpty) return explicit;
+    return ExternalSourceService.sourceLabelForId(videoId);
+  }
+
+  /// True when this track came from a non-YouTube external source or bridge.
+  bool get isExternalSource => displaySource != 'YouTube';
 
   String get durationFormatted {
     if (duration == null) return '--:--';
@@ -373,21 +397,53 @@ class YouTubeSearchService {
     bool throwOnError = false,
     void Function(List<YouTubeSearchResult> firstPage)? onFirstPage,
   }) async {
+    final externalDirect = await ExternalSourceService.resolveExternalUrl(
+      query,
+      throwOnError: throwOnError,
+    );
+    if (externalDirect != null) {
+      return externalDirect;
+    }
     final directId = extractDirectVideoId(query);
     if (directId != null) {
       return await lookupByVideoId(directId, throwOnError: throwOnError);
     }
     // Started first so it runs alongside the songs lookup. It never throws.
     final live = includeLive ? searchLive(query, limit: 30) : null;
+    final externalFuture = ExternalSourceService.hasExternalSearchSources
+        ? ExternalSourceService.searchEnabledSources(query, perSourceLimit: 5)
+            .timeout(
+              const Duration(milliseconds: 2800),
+              onTimeout: () => const [],
+            )
+        : null;
+    var emittedFirstPage = false;
     final songs = await _searchSongs(
       query,
       limit: limit,
       allowVideoResults: allowVideoResults,
-      throwOnError: throwOnError,
-      onFirstPage: onFirstPage,
+      throwOnError: throwOnError && externalFuture == null,
+      onFirstPage: onFirstPage == null
+          ? null
+          : (page) {
+              emittedFirstPage = true;
+              onFirstPage(page);
+            },
     );
-    if (live == null) return songs;
-    return mixLive(songs, await live);
+    // Surface fast primary results immediately while slower live/external
+    // sources finish in the background.
+    if (onFirstPage != null && !emittedFirstPage && songs.isNotEmpty) {
+      onFirstPage(songs);
+    }
+    var merged = live == null ? songs : mixLive(songs, await live);
+    if (onFirstPage != null && live != null && merged.isNotEmpty) {
+      onFirstPage(merged);
+    }
+    if (externalFuture != null) {
+      final external = await externalFuture;
+      merged = ExternalSourceService.blendResults(merged, external);
+    }
+    return merged;
   }
 
   /// Marks the song rows that are really live streams (the Songs filter does

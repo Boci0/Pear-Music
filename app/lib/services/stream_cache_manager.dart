@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import '../models/song.dart';
 import 'backup_audio_engine.dart';
 import 'debug_log.dart';
+import 'external_source_service.dart';
 import 'innertube_audio_engine.dart';
 import 'library_service.dart';
 import 'ram_audio_source.dart';
@@ -380,6 +381,7 @@ class StreamCacheManager {
   static Future<void> _adoptFetchedFile(String videoId, File file) async {
     _lastFetchFailures.remove(videoId);
     _cachedVideoIds.add(videoId);
+    _cachedFilePaths[videoId] = file.path;
     _setCachedTotalBytes(_cachedTotalBytes + await file.length());
     unawaited(enforceCacheQuota());
   }
@@ -446,7 +448,7 @@ class StreamCacheManager {
     final file = result.file;
     if (result.error == InnerTubeAudioEngine.liveStreamError) {
       DebugLog.write('[cache] $videoId is a live stream, not caching it');
-      _liveVideoIds[videoId] = DateTime.now();
+      _recordLiveVideo(videoId, DateTime.now());
       return (file: null, cachedInRam: false);
     }
     if (file == null) {
@@ -660,6 +662,9 @@ class StreamCacheManager {
 
   static final Map<String, Completer<File?>> _inFlightDownloads = {};
   static final Set<String> _cachedVideoIds = {};
+  static final Map<String, String> _cachedFilePaths = {};
+  static String? _warmedUpDirPath;
+  static bool _disposed = false;
   static int _slidingWindowSequence = 0;
   static int _downloadInvocationToken = 0;
   static int _cachedTotalBytes = 0;
@@ -690,6 +695,7 @@ class StreamCacheManager {
 
   /// Pre-scans existing cache files on app launch for instantaneous lookup.
   static Future<void> warmUp() async {
+    _disposed = false;
     final startBytes = _cachedTotalBytes;
     try {
       final dir = await getCacheDirectory();
@@ -712,9 +718,11 @@ class StreamCacheManager {
           final rawName = p.basenameWithoutExtension(name);
           final id = rawName.contains('.') ? rawName.split('.').first : rawName;
           _cachedVideoIds.add(id);
+          _cachedFilePaths[id] = f.path;
           total += len;
         }
       }
+      _warmedUpDirPath = dir.path;
       final concurrentDelta = _cachedTotalBytes - startBytes;
       _setCachedTotalBytes(total + (concurrentDelta > 0 ? concurrentDelta : 0));
       DebugLog.write('[cache] Warmed up ${_cachedVideoIds.length} tracks from disk cache');
@@ -762,17 +770,39 @@ class StreamCacheManager {
     }
     final dir = await getCacheDirectory();
 
+    // Fast path: check the known path for this videoId before probing 25 names.
+    final knownPath = _cachedFilePaths[videoId];
+    if (knownPath != null && p.isWithin(dir.path, knownPath)) {
+      final knownFile = File(knownPath);
+      if (await knownFile.exists() && (await knownFile.length()) > 50000) {
+        _cachedVideoIds.add(videoId);
+        return knownFile;
+      }
+      _cachedFilePaths.remove(videoId);
+      _cachedVideoIds.remove(videoId);
+    }
+
+    // Once warmUp() has indexed this cache directory, an absent ID cannot be
+    // on disk unless a download just wrote it (which passes allowWhileDownloading).
+    if (!allowWhileDownloading &&
+        _warmedUpDirPath == dir.path &&
+        !_cachedVideoIds.contains(videoId)) {
+      return null;
+    }
+
     // 1. Direct cache files: $videoId.$ext
     for (final ext in ['m4a', 'opus', 'webm', 'mp4', 'ogg', 'mp3']) {
       final f = File(p.join(dir.path, '$videoId.$ext'));
       if (await f.exists() && (await f.length()) > 50000) {
         _cachedVideoIds.add(videoId);
+        _cachedFilePaths[videoId] = f.path;
         return f;
       }
     }
     final bare = File(p.join(dir.path, videoId));
     if (await bare.exists() && (await bare.length()) > 50000) {
       _cachedVideoIds.add(videoId);
+      _cachedFilePaths[videoId] = bare.path;
       return bare;
     }
 
@@ -782,6 +812,7 @@ class StreamCacheManager {
         final f = File(p.join(dir.path, '$videoId.$tag.$ext'));
         if (await f.exists() && (await f.length()) > 50000) {
           _cachedVideoIds.add(videoId);
+          _cachedFilePaths[videoId] = f.path;
           return f;
         }
       }
@@ -800,6 +831,7 @@ class StreamCacheManager {
       final rawName = p.basenameWithoutExtension(file.path);
       final videoId = rawName.contains('.') ? rawName.split('.').first : rawName;
       _cachedVideoIds.remove(videoId);
+      _cachedFilePaths.remove(videoId);
       if (await file.exists()) {
         final len = await file.length();
         await file.delete();
@@ -996,7 +1028,17 @@ class StreamCacheManager {
   /// YouTube's player code. Most videos offer one, and it skips downloading
   /// that code and solving its JavaScript challenges (seconds on a desktop,
   /// about 8 s on a phone). A fetch that finds no such format retries without.
-  static List<String> _desktopStreamArgs(String ytdlpCachePath, {bool skipPlayerJs = true}) {
+  /// Resolves [videoId] to its upstream URL (external source URL when
+  /// registered via [ExternalSourceService], otherwise default watch URL).
+  static String resolveTargetUrl(String videoId) =>
+      ExternalSourceService.lookup(videoId)?.url ??
+      'https://www.youtube.com/watch?v=$videoId';
+
+  static List<String> _desktopStreamArgs(
+    String ytdlpCachePath, {
+    bool skipPlayerJs = true,
+    bool externalSource = false,
+  }) {
     return [
       '--no-simulate',
       '--print',
@@ -1005,10 +1047,12 @@ class StreamCacheManager {
       getAudioFormatArg(),
       '--cache-dir',
       ytdlpCachePath,
-      '--extractor-args',
-      skipPlayerJs
-          ? 'youtube:skip=webpage,authcheck,translated_subs,hls;player_skip=js'
-          : 'youtube:skip=webpage,authcheck,translated_subs,hls',
+      if (!externalSource) ...[
+        '--extractor-args',
+        skipPlayerJs
+            ? 'youtube:skip=webpage,authcheck,translated_subs,hls;player_skip=js'
+            : 'youtube:skip=webpage,authcheck,translated_subs,hls',
+      ],
       '--no-playlist',
       '--no-part',
       '--no-mtime',
@@ -1092,11 +1136,38 @@ class StreamCacheManager {
   /// uses its own process (the pre-booted spare stays for the real fetch),
   /// and is cancelled the moment a fetch starts. Failures are only logged.
   static Future<void> prefetchLink(String videoId) async {
-    if (!_isDesktopEngine || !linkPrefetchEnabled || videoId.isEmpty) return;
+    if (!linkPrefetchEnabled || videoId.isEmpty) return;
     if (_activeDownloadingVideoId != null) return;
     if (_linkPrefetchVideoId == videoId) return;
     if (linkCache.contains(videoId) || isStreamCachedSync(videoId)) return;
 
+    // External Bilibili/SoundCloud tracks resolve via fast pure-Dart HTTP
+    // (works on Windows and Android without spawning yt-dlp).
+    if (ExternalSourceService.isExternalId(videoId)) {
+      _linkPrefetchVideoId = videoId;
+      try {
+        final stopwatch = Stopwatch()..start();
+        final fast = await ExternalSourceService.resolveFastStream(videoId);
+        if (fast != null && fast.url.isNotEmpty && _linkPrefetchVideoId == videoId) {
+          linkCache.put(
+            videoId,
+            ResolvedStream(
+              url: fast.url,
+              ext: fast.ext,
+              headers: fast.headers,
+            ),
+          );
+          DebugLog.write(
+            '[prefetch] Fast external link for $videoId ready in ${stopwatch.elapsedMilliseconds}ms',
+          );
+        }
+      } catch (_) {} finally {
+        if (_linkPrefetchVideoId == videoId) _linkPrefetchVideoId = null;
+      }
+      return;
+    }
+
+    if (!_isDesktopEngine) return;
     cancelLinkPrefetch();
     _linkPrefetchVideoId = videoId;
     Process? process;
@@ -1157,11 +1228,21 @@ class StreamCacheManager {
   /// ordinary video, which the next play then checks again and caches.
   static final Map<String, DateTime> _liveVideoIds = {};
   static const Duration _liveRecheckAfter = Duration(minutes: 30);
+  static const int _maxLiveEntries = 200;
+
+  static void _recordLiveVideo(String videoId, DateTime since) {
+    final now = DateTime.now();
+    _liveVideoIds.removeWhere((_, at) => now.difference(at) > _liveRecheckAfter);
+    _liveVideoIds[videoId] = since;
+    while (_liveVideoIds.length > _maxLiveEntries) {
+      _liveVideoIds.remove(_liveVideoIds.keys.first);
+    }
+  }
 
   /// Test seam: records [videoId] as found live at [since].
   @visibleForTesting
   static void debugMarkLive(String videoId, DateTime since) =>
-      _liveVideoIds[videoId] = since;
+      _recordLiveVideo(videoId, since);
 
   static bool isKnownLive(String videoId) {
     final since = _liveVideoIds[videoId];
@@ -1300,7 +1381,9 @@ class StreamCacheManager {
   /// ~2 s startup. Called once after launch and again after every fetch, so
   /// the cost lands while the app is idle.
   static Future<void> prewarmDesktopYtDlp() async {
-    if (!YtDlpPrewarmer.enabled || kIsWeb || Platform.isAndroid) return;
+    if (_disposed || !YtDlpPrewarmer.enabled || kIsWeb || Platform.isAndroid) {
+      return;
+    }
     try {
       final bin = await YoutubeService.ytDlpPath();
       if (bin == null) return;
@@ -1485,6 +1568,7 @@ class StreamCacheManager {
         }
       }
       _cachedVideoIds.remove(videoId);
+      _cachedFilePaths.remove(videoId);
     } catch (_) {}
   }
 
@@ -1664,9 +1748,12 @@ class StreamCacheManager {
     try {
       final dir = await getCacheDirectory();
 
+      final isExternal = ExternalSourceService.isExternalId(videoId);
+      final targetUrl = resolveTargetUrl(videoId);
+
       if (forceBackupEngine) {
         DebugLog.write('[cache] PM_FORCE_BACKUP_ENGINE is on: skipping yt-dlp for $videoId');
-      } else {
+      } else if (!isExternal) {
         final fast = await _fetchWithFastEngine(
           videoId,
           dir,
@@ -1718,7 +1805,7 @@ class StreamCacheManager {
           // on a phone. refreshYtDlpCache clears it for a retry after a 403.
           final ytdlpCache = await getYtDlpCacheDirectory();
           await channel.invokeMethod('downloadAudioFast', {
-            'url': 'https://www.youtube.com/watch?v=$videoId',
+            'url': targetUrl,
             'outputPath': tempPart.path,
             'processId': processId,
             'format': getAudioFormatArg(),
@@ -1785,7 +1872,7 @@ class StreamCacheManager {
         // On Android, the embedded engine is the only yt-dlp; never fall
         // through to the desktop one. The backup engine still gets a turn.
         if (!kIsWeb && Platform.isAndroid) {
-          if (!completer.isCompleted) {
+          if (!completer.isCompleted && !isExternal) {
             final backup = await _fetchWithBackupEngine(
               videoId,
               dir,
@@ -1821,7 +1908,9 @@ class StreamCacheManager {
       }
       if (bin != null && !forceBackupEngine) {
         final binPath = bin;
-        final outputTemplate = p.join(dir.path, '%(id)s.%(ext)s');
+        final outputTemplate = isExternal
+            ? p.join(dir.path, '$videoId.%(ext)s')
+            : p.join(dir.path, '%(id)s.%(ext)s');
         final ytdlpCache = await getYtDlpCacheDirectory();
         const timeoutDuration = Duration(seconds: 120);
         var linkPublished = false;
@@ -1837,7 +1926,7 @@ class StreamCacheManager {
               (isPreload && _preloadFetchStale(preloadSeq, videoId));
           if (isStale()) return null;
           final process = await YtDlpPrewarmer.instance.startFetch(
-            url: 'https://www.youtube.com/watch?v=$videoId',
+            url: targetUrl,
             bin: binPath,
             baseArgs: baseArgs,
             outputTemplate: outputTemplate,
@@ -1913,7 +2002,9 @@ class StreamCacheManager {
           return getCachedFile(videoId, allowWhileDownloading: true);
         }
 
-        var fetched = await fetchWithYtDlp(_desktopStreamArgs(ytdlpCache.path));
+        var fetched = await fetchWithYtDlp(
+          _desktopStreamArgs(ytdlpCache.path, externalSource: isExternal),
+        );
         // Retry only a fetch that is still wanted and failed for a reason the
         // player code can fix: not for a gone video, a dead network or a
         // missing yt-dlp, and never after a cancel or a newer request.
@@ -1922,7 +2013,8 @@ class StreamCacheManager {
             token == _downloadInvocationToken &&
             !(isPreload && _preloadFetchStale(preloadSeq, videoId)) &&
             _activeDownloadingVideoId == videoId;
-        if (fetched == null &&
+        if (!isExternal &&
+            fetched == null &&
             !linkPublished &&
             stillWanted &&
             (failureKind == null ||
@@ -1951,7 +2043,7 @@ class StreamCacheManager {
         recordFailure('yt-dlp is missing on this device');
       }
 
-      if (!completer.isCompleted) {
+      if (!completer.isCompleted && !isExternal) {
         final backup = await _fetchWithBackupEngine(
           videoId,
           dir,
@@ -2000,9 +2092,11 @@ class StreamCacheManager {
       if (!completer.isCompleted) {
         completer.complete(null);
       }
-      // Boot the next spare while the app is otherwise idle again, so the
-      // startup cost stays off the next fetch's critical path.
-      unawaited(prewarmDesktopYtDlp());
+      if (!_disposed) {
+        // Boot the next spare while the app is otherwise idle again, so the
+        // startup cost stays off the next fetch's critical path.
+        unawaited(prewarmDesktopYtDlp());
+      }
     }
     return null;
   }
@@ -2093,6 +2187,7 @@ class StreamCacheManager {
         final size = fileStats[f]?.size ?? 0;
         try {
           _cachedVideoIds.remove(vId);
+          _cachedFilePaths.remove(vId);
           await f.delete();
           totalSize -= size;
           currentTrackCount--;
@@ -2143,7 +2238,7 @@ class StreamCacheManager {
         if (existing != null) return existing;
       }
 
-      final ytUrl = 'https://www.youtube.com/watch?v=$videoId';
+      final targetUrl = resolveTargetUrl(videoId);
       final youtubeService = youtube ?? YoutubeService();
       final embedded =
           useEmbeddedYtDlp ?? YoutubeService.isEmbeddedYtDlpSupported;
@@ -2151,14 +2246,14 @@ class StreamCacheManager {
       if (embedded) {
         return await youtubeService.scrapeAndAddWithEmbeddedYtDlp(
           library,
-          ytUrl,
+          targetUrl,
           artist: streamSong.artist,
         );
       }
 
       return await youtubeService.scrapeAndAddWithYtDlp(
         library,
-        ytUrl,
+        targetUrl,
         artist: streamSong.artist,
       );
     } catch (e) {
@@ -2182,6 +2277,7 @@ class StreamCacheManager {
         }
       }
       _cachedVideoIds.clear();
+      _cachedFilePaths.clear();
       _setCachedTotalBytes(0);
       _ramCache.clear();
       _ramCacheBytes = 0;
@@ -2193,6 +2289,7 @@ class StreamCacheManager {
 
   /// Clean up resources on shutdown.
   static void dispose() {
+    _disposed = true;
     cancelLinkPrefetch();
     linkCache.clear();
     _ramCache.clear();
@@ -2200,6 +2297,14 @@ class StreamCacheManager {
     cancelActiveDownload();
     cancelPreload();
     YtDlpPrewarmer.instance.killSpare();
+  }
+
+  /// Test seam to re-enable prewarm/cache checks after calling [dispose].
+  @visibleForTesting
+  static void resetDisposedForTesting() {
+    _disposed = false;
+    _warmedUpDirPath = null;
+    _cachedFilePaths.clear();
   }
 }
 

@@ -4,11 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../controllers/app_controller.dart';
-import '../services/artwork_service.dart';
 import '../services/recommendation_service.dart';
 import '../services/youtube_search_service.dart';
 import '../theme/glass.dart';
 import '../theme/tokens.dart';
+import 'pear_network_artwork.dart';
 import 'youtube_song_tile.dart';
 
 /// Window width from which Explore lays out for a desktop: larger cards and
@@ -103,12 +103,22 @@ class ExploreDiscoveryView extends StatelessWidget {
   }
 
   Widget _chips(double side) {
+    // Static horizontal edge fade prevents mood chips from clipping abruptly
+    // mid-word at the right edge while keeping zero per-frame GPU overhead.
     return SizedBox(
       height: 34,
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        padding: EdgeInsets.symmetric(horizontal: side),
-        children: [
+      child: ShaderMask(
+        blendMode: BlendMode.dstIn,
+        shaderCallback: (bounds) => const LinearGradient(
+          begin: Alignment.centerLeft,
+          end: Alignment.centerRight,
+          colors: [Colors.white, Colors.white, Colors.transparent],
+          stops: [0.0, 0.92, 1.0],
+        ).createShader(bounds),
+        child: ListView(
+          scrollDirection: Axis.horizontal,
+          padding: EdgeInsets.fromLTRB(side, 0, side + 12, 0),
+          children: [
           ExploreChip(
             label: 'Live',
             icon: Icons.sensors_rounded,
@@ -124,6 +134,7 @@ class ExploreDiscoveryView extends StatelessWidget {
             ),
           ],
         ],
+        ),
       ),
     );
   }
@@ -188,7 +199,9 @@ class ExploreDiscoveryView extends StatelessWidget {
         seedLabel: seedLabel,
         onPlay: recommended.isEmpty ? null : onPlayMix,
         onReroll: isLoadingRecommendations ? null : onReroll,
-        loading: isLoadingRecommendations,
+        // Avoid stacked double spinners when the empty-state panel below is
+        // already showing the primary loading indicator.
+        loading: isLoadingRecommendations && recommended.isNotEmpty,
       )),
       if (isLoadingRecommendations && recommended.isEmpty)
         boxed(const ExploreStatePanel(
@@ -380,8 +393,8 @@ class ExploreChip extends StatelessWidget {
   }
 }
 
-/// A section header in spaced capitals with an accent tick, a hairline and
-/// an optional count.
+/// A section header in spaced capitals over a broken baseline hairline rule,
+/// with an optional count chip.
 class ExploreSectionHeader extends StatelessWidget {
   const ExploreSectionHeader(this.label, {super.key, this.count});
 
@@ -391,23 +404,9 @@ class ExploreSectionHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final accent = Theme.of(context).colorScheme.primary;
-    return Row(
-      children: [
-        Container(width: 3, height: 12, color: accent),
-        const SizedBox(width: 8),
-        Text(label.toUpperCase(), style: _caps(11.5, Colors.white)),
-        if (count != null) ...[
-          const SizedBox(width: 10),
-          PearCountChip('$count', color: accent),
-        ],
-        const SizedBox(width: 12),
-        Expanded(
-          child: Container(
-            height: 1,
-            color: Colors.white.withValues(alpha: PearGlassTokens.edge),
-          ),
-        ),
-      ],
+    return PearSectionHeader(
+      label: label,
+      badge: count != null ? PearCountChip('$count', color: accent) : null,
     );
   }
 }
@@ -602,17 +601,12 @@ class ExploreCard extends StatelessWidget {
               clipBehavior: Clip.antiAlias,
               decoration: ShapeDecoration(shape: shape),
               foregroundDecoration: ShapeDecoration(shape: shape),
-              child: thumb == null || thumb.isEmpty
-                  ? placeholder
-                  : Image.network(
-                      ArtworkService.optimizeArtworkUrl(thumb),
-                      fit: BoxFit.cover,
-                      cacheWidth: (size * 2).round(),
-                      gaplessPlayback: true,
-                      loadingBuilder: (_, child, progress) =>
-                          progress == null ? child : placeholder,
-                      errorBuilder: (_, _, _) => placeholder,
-                    ),
+              child: PearNetworkArtwork(
+                url: thumb,
+                videoId: result.videoId,
+                cacheWidth: (size * 2).round(),
+                placeholder: placeholder,
+              ),
             ),
             const SizedBox(height: 10),
             Text(
@@ -627,8 +621,25 @@ class ExploreCard extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 2),
-            Text(
-              result.author,
+            Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(
+                    text: result.displaySource,
+                    style: TextStyle(
+                      fontWeight: result.isExternalSource
+                          ? FontWeight.w600
+                          : FontWeight.w500,
+                      color: result.isExternalSource
+                          ? accent.withValues(alpha: 0.9)
+                          : theme.colorScheme.onSurfaceVariant
+                              .withValues(alpha: 0.85),
+                    ),
+                  ),
+                  if (result.author.isNotEmpty)
+                    TextSpan(text: ' · ${result.author}'),
+                ],
+              ),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodySmall?.copyWith(

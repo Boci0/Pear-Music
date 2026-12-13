@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import '../../models/song.dart';
 import '../debug_log.dart';
+import '../external_source_service.dart';
 import '../growing_file_audio_source.dart';
 import '../library_service.dart';
 import '../ram_audio_source.dart';
@@ -144,6 +145,38 @@ class StreamPlaybackResolver {
     final videoId =
         RecommendationService.extractVideoId(song.id) ??
         song.id.replaceFirst('stream_', '');
+
+    // Direct audio/radio URLs (.mp3, .flac, .m3u8, etc.) play natively
+    // without touching yt-dlp or the disk cache.
+    var extEntry = ExternalSourceService.lookup(videoId);
+    if (extEntry == null && ExternalSourceService.isExternalId(videoId)) {
+      onBuffering(buffering: true, videoId: videoId);
+      extEntry = await ExternalSourceService.recoverMissingEntry(
+        videoId,
+        title: song.title,
+        artist: song.artist,
+      );
+      if (isStale()) return const StreamResolutionSuperseded();
+    }
+    if (extEntry != null && extEntry.isDirectStream) {
+      DebugLog.write('[player] Opening direct audio stream: ${extEntry.url}');
+      onMetadata(
+        StreamLoadMetadata(
+          routeType: directRouteType,
+          elapsedMs: stopwatch.elapsedMilliseconds,
+          loadedFormat: 'direct',
+        ),
+      );
+      await openSource(
+        AudioSource.uri(
+          Uri.parse(extEntry.url),
+          headers: extEntry.headers.isEmpty ? null : extEntry.headers,
+        ),
+      );
+      if (isStale()) return const StreamResolutionSuperseded();
+      onOpened();
+      return const StreamResolutionOpened();
+    }
     DebugLog.write(
       '[player] Stream path: checking active preload for $videoId',
     );
@@ -156,10 +189,8 @@ class StreamPlaybackResolver {
     File? cachedFile = await cache.getCachedFile(videoId);
     if (cachedFile != null) unawaited(cache.markPlayed(cachedFile));
     if (cachedFile == null) {
-      for (final s in library.songs) {
-        if ((RecommendationService.extractVideoId(s.fileName) == videoId ||
-                RecommendationService.extractVideoId(s.id) == videoId) &&
-            library.hasSongFile(s)) {
+      for (final s in library.findByVideoId(videoId)) {
+        if (library.hasSongFile(s)) {
           final file = library.songFile(s);
           if (await file.exists()) {
             cachedFile = file;
@@ -235,6 +266,79 @@ class StreamPlaybackResolver {
       } catch (e) {
         ramSource.close();
         rethrow;
+      }
+    }
+
+    // Fast pure-Dart stream resolution for Bilibili and SoundCloud tracks
+    // (~400-900ms, zero yt-dlp cold start). Falls through to yt-dlp on failure.
+    if (extEntry != null && !extEntry.isDirectStream) {
+      onBuffering(buffering: true, videoId: videoId);
+      final prefetched = StreamCacheManager.linkCache.take(videoId);
+      final fast = prefetched != null
+          ? (
+              url: prefetched.url,
+              ext: prefetched.ext ?? 'm4a',
+              headers: prefetched.headers,
+            )
+          : await ExternalSourceService.resolveFastStream(videoId);
+      if (isStale()) return const StreamResolutionSuperseded();
+      if (fast != null && fast.url.isNotEmpty) {
+        RamAudioSource? fastRamSource;
+        try {
+          if (fast.headers.containsKey('Referer')) {
+            final ramBuffer = await ExternalSourceService.startHeaderedRamStream(
+              videoId: videoId,
+              url: fast.url,
+              ext: fast.ext,
+              headers: fast.headers,
+              isStale: isStale,
+            );
+            if (isStale()) return const StreamResolutionSuperseded();
+            if (ramBuffer == null) {
+              throw StateError('headered RAM stream returned empty');
+            }
+            fastRamSource = RamAudioSource(
+              buffer: ramBuffer,
+              contentType: fast.ext == 'webm' ? 'audio/webm' : 'audio/mp4',
+            );
+            await openSource(fastRamSource, timeout: earlyStreamOpenTimeout);
+          } else {
+            await openSource(
+              AudioSource.uri(
+                Uri.parse(fast.url),
+                headers: fast.headers.isEmpty ? null : fast.headers,
+              ),
+              timeout: earlyStreamOpenTimeout,
+            );
+          }
+          if (isStale()) {
+            fastRamSource?.close();
+            return const StreamResolutionSuperseded();
+          }
+          onMetadata(
+            StreamLoadMetadata(
+              routeType: directRouteType,
+              elapsedMs: stopwatch.elapsedMilliseconds,
+              loadedFormat: fast.ext,
+              ramSource: fastRamSource,
+            ),
+          );
+          DebugLog.write(
+            '[player] FAST EXTERNAL STREAM (${stopwatch.elapsedMilliseconds}ms): '
+            '"${song.title}" [$videoId] (${extEntry.kind.label})',
+          );
+          onOpened();
+          return StreamResolutionOpened(ramSource: fastRamSource);
+        } on PlayerInterruptedException {
+          fastRamSource?.close();
+          rethrow;
+        } catch (e) {
+          fastRamSource?.close();
+          if (isStale()) return const StreamResolutionSuperseded();
+          DebugLog.write(
+            '[player] Fast ${extEntry.kind.label} stream failed to open ($e); falling back to yt-dlp',
+          );
+        }
       }
     }
 

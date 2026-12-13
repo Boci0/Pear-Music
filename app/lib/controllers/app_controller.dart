@@ -13,6 +13,7 @@ import 'package:path/path.dart' as p;
 import '../models/playlist.dart';
 import '../models/song.dart';
 import '../services/artwork_palette.dart';
+import '../services/external_source_service.dart';
 import '../services/history_service.dart';
 import '../services/identity_service.dart';
 import '../services/library_profile.dart';
@@ -246,9 +247,8 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   /// known online entries) so every heart icon shows the same state.
   Future<void> _heartVideoCopies(String videoId,
       {required String exceptId}) async {
-    for (final s in library.songs) {
+    for (final s in library.findByVideoId(videoId)) {
       if (s.id == exceptId || identity.isFavorite(s.id)) continue;
-      if (_videoIdOf(s, s.id) != videoId) continue;
       await identity.toggleFavorite(s.id, song: s);
     }
     final streamId = 'stream_$videoId';
@@ -265,9 +265,9 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _removeVideoFavorites(String videoId,
       {required String exceptId}) async {
     final others = <String>{};
-    for (final s in library.songs) {
+    for (final s in library.findByVideoId(videoId)) {
       if (s.id == exceptId || !identity.isFavorite(s.id)) continue;
-      if (_videoIdOf(s, s.id) == videoId) others.add(s.id);
+      others.add(s.id);
     }
     for (final id in identity.favoriteSongIds) {
       if (id == exceptId) continue;
@@ -427,6 +427,7 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> disposeAll() async {
     if (_closing) return;
     _closing = true;
+    _disposed = true;
     if (_isLifecycleObserved) {
       try {
         WidgetsBinding.instance.removeObserver(this);
@@ -450,6 +451,10 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     library.dispose();
     LibraryService.killHashWorker();
     YouTubeSearchService.dispose();
+    ExternalSourceService.dispose();
+    LyricsService.dispose();
+    RecommendationService.dispose();
+    ArtworkPalette.dispose();
     StreamCacheManager.dispose();
     _messages.close();
     super.dispose();

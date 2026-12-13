@@ -116,6 +116,12 @@ class PlayerService extends ChangeNotifier with
   Song? currentSong;
   static const int maxRecommendationsPerAppend = 10;
 
+  /// User-configurable recommendation batch size, always clamped to
+  /// `1..maxRecommendationsPerAppend` (5, 8, or 10 in Settings).
+  static int recommendationBatchSize = maxRecommendationsPerAppend;
+  static int get effectiveRecommendationBatchSize =>
+      recommendationBatchSize.clamp(1, maxRecommendationsPerAppend);
+
   List<Song> _queueSongs = [];
 
   /// Unmodifiable view kept in step with [_queueSongs]: the queue is always

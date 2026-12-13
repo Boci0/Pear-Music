@@ -6,10 +6,11 @@ import 'package:provider/provider.dart';
 import '../controllers/app_controller.dart';
 import '../models/song.dart';
 import '../services/artwork_palette.dart';
-import '../services/artwork_service.dart';
+import '../services/external_source_service.dart';
 import '../theme/glass.dart';
 import '../theme/tokens.dart';
 import 'live_badge.dart';
+import 'pear_network_artwork.dart';
 import 'pear_popup.dart';
 import 'playlist_actions.dart';
 import 'tactile_button.dart';
@@ -278,7 +279,7 @@ class SongTile extends StatelessWidget {
     final fromPeer = song.sourceDeviceId != null;
     final amount = song.durationLabel ?? song.sizeLabel;
     final baseMeta = song.sourceDeviceId == 'stream'
-        ? 'Stream'
+        ? ExternalSourceService.sourceLabelForId(song.id)
         : fromPeer
         ? 'Shared · $amount'
         : 'Local · $amount';
@@ -627,15 +628,14 @@ class _Artwork extends StatelessWidget {
     if (isNetwork) {
       image = ClipRRect(
         borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-        child: Image.network(
-          ArtworkService.optimizeArtworkUrl(song.artwork!),
+        child: PearNetworkArtwork(
           key: ValueKey('tile_net_${song.id}'),
+          url: song.artwork,
+          videoId: song.id,
           width: PearRow.cover,
           height: PearRow.cover,
           cacheWidth: 96,
-          fit: BoxFit.cover,
-          gaplessPlayback: true,
-          errorBuilder: (_, _, _) => _placeholder(scheme),
+          placeholder: _placeholder(scheme),
         ),
       );
     } else if (initialBytes != null && initialBytes.isNotEmpty) {

@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -5,10 +7,10 @@ import '../controllers/app_controller.dart';
 import '../models/song.dart';
 import '../screens/player_screen.dart';
 import '../services/artwork_palette.dart';
-import '../services/artwork_service.dart';
 import '../services/player_service.dart';
 import '../theme/glass.dart';
 import 'live_badge.dart';
+import 'pear_network_artwork.dart';
 import 'pear_page_route.dart';
 import 'player/mini_visualizer.dart';
 import 'tactile_button.dart';
@@ -23,11 +25,23 @@ class PlayerBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Watch only the player so this bar rebuilds on playback state changes
-    // (rare) and not on library/connection/transfer updates.
-    final player = context.watch<PlayerService>();
-    final song = player.currentSong;
+    // Select only the playback fields rendered by the mini bar so volume,
+    // equalizer, sleep timer, preload, and queue mutations do not rebuild it.
+    final (song, _, _, _, _, _) = context.select<
+      PlayerService,
+      (Song?, bool, bool, bool, bool, Object?)
+    >(
+      (p) => (
+        p.currentSong,
+        p.playing,
+        p.isBuffering,
+        p.isLive,
+        p.isLoadingRecommendations,
+        p.playbackError,
+      ),
+    );
     if (song == null) return const SizedBox.shrink();
+    final player = context.read<PlayerService>();
     final controller = context.read<AppController>();
     final theme = Theme.of(context);
 
@@ -295,52 +309,49 @@ class PlayerBarThumb extends StatelessWidget {
     if (artwork == null || artwork.isEmpty) {
       imageWidget = placeholder;
     } else if (artwork.startsWith('http')) {
-      final optimized = ArtworkService.optimizeArtworkUrl(artwork);
       imageWidget = ClipRRect(
         borderRadius: BorderRadius.circular(PearGlassTokens.r(radius)),
-        child: Image.network(
-          optimized,
+        child: PearNetworkArtwork(
+          url: artwork,
+          videoId: song.id,
           width: 40,
           height: 40,
           cacheWidth: 100,
-          
-          fit: BoxFit.cover,
-          alignment: Alignment.center,
-          gaplessPlayback: true,
-          errorBuilder: (_, _, _) => Image.network(
-            artwork,
-            width: 40,
-            height: 40,
-            cacheWidth: 100,
-            
-            fit: BoxFit.cover,
-            alignment: Alignment.center,
-            errorBuilder: (_, _, _) => placeholder,
-          ),
+          placeholder: placeholder,
         ),
       );
     } else {
-      final bytes = ArtworkPalette.bytes(song);
-      if (bytes == null || bytes.isEmpty) {
-        imageWidget = placeholder;
+      final cached = ArtworkPalette.cachedBytes(song);
+      if (cached != null && cached.isNotEmpty) {
+        imageWidget = _memoryThumb(cached, placeholder);
       } else {
-        imageWidget = ClipRRect(
-          borderRadius: BorderRadius.circular(PearGlassTokens.r(radius)),
-          child: Image.memory(
-            bytes,
-            width: 40,
-            height: 40,
-            cacheWidth: 96,
-            
-            fit: BoxFit.cover,
-            gaplessPlayback: true,
-            errorBuilder: (_, _, _) => placeholder,
-          ),
+        imageWidget = FutureBuilder<Uint8List?>(
+          future: ArtworkPalette.bytesAsync(song),
+          builder: (context, snapshot) {
+            final bytes = snapshot.data;
+            if (bytes == null || bytes.isEmpty) return placeholder;
+            return _memoryThumb(bytes, placeholder);
+          },
         );
       }
     }
 
     return imageWidget;
+  }
+
+  Widget _memoryThumb(Uint8List bytes, Widget placeholder) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(PearGlassTokens.r(radius)),
+      child: Image.memory(
+        bytes,
+        width: 40,
+        height: 40,
+        cacheWidth: 96,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) => placeholder,
+      ),
+    );
   }
 }
 

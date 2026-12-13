@@ -7,10 +7,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/song.dart';
+import 'debug_log.dart';
 import 'equalizer.dart';
+import 'external_source_service.dart';
+import 'player_service.dart';
 import 'stream_cache_manager.dart';
 import 'youtube_search_service.dart';
-import 'debug_log.dart';
 
 enum SortOption {
   dateAdded('Date Added'),
@@ -47,6 +49,12 @@ class IdentityService extends ChangeNotifier {
   static const _equalizerAutoHeadroomKey = 'peerm_eq_auto_headroom';
   static const _equalizerCustomPresetsKey = 'peerm_eq_custom_presets';
   static const _extendedSearchKey = 'peerm_extended_search';
+  static const _sourceBilibiliKey = 'peerm_source_bilibili';
+  static const _sourceSoundCloudKey = 'peerm_source_soundcloud';
+  static const _sourceBandcampKey = 'peerm_source_bandcamp';
+  static const _sourceDirectAudioKey = 'peerm_source_direct_audio';
+  static const _sourceSpotifyBridgeKey = 'peerm_source_spotify_bridge';
+  static const _recBatchSizeKey = 'peerm_rec_batch_size';
   static const _backupEngineKey = 'peerm_backup_engine';
   static const _fastEngineKey = 'peerm_fast_engine';
   static const _visualizerAudioExplainedKey = 'peerm_visualizer_audio_explained';
@@ -91,6 +99,12 @@ class IdentityService extends ChangeNotifier {
   late bool _equalizerAutoHeadroom;
   late List<CustomEqualizerPreset> _customEqualizerPresets;
   late bool _extendedSearch;
+  late bool _sourceBilibili;
+  late bool _sourceSoundCloud;
+  late bool _sourceBandcamp;
+  late bool _sourceDirectAudio;
+  late bool _sourceSpotifyBridge;
+  late int _recommendationBatchSize;
   late bool _backupEngine;
   late bool _fastEngine;
   late bool _visualizerAudioExplained;
@@ -215,6 +229,21 @@ class IdentityService extends ChangeNotifier {
     );
     _extendedSearch = _prefs.getBool(_extendedSearchKey) ?? false;
     YouTubeSearchService.allowVideoResults = _extendedSearch;
+    _sourceBilibili = _prefs.getBool(_sourceBilibiliKey) ?? false;
+    ExternalSourceService.bilibiliEnabled = _sourceBilibili;
+    _sourceSoundCloud = _prefs.getBool(_sourceSoundCloudKey) ?? false;
+    ExternalSourceService.soundcloudEnabled = _sourceSoundCloud;
+    _sourceBandcamp = _prefs.getBool(_sourceBandcampKey) ?? false;
+    ExternalSourceService.bandcampEnabled = _sourceBandcamp;
+    _sourceDirectAudio = _prefs.getBool(_sourceDirectAudioKey) ?? true;
+    ExternalSourceService.directAudioEnabled = _sourceDirectAudio;
+    _sourceSpotifyBridge = _prefs.getBool(_sourceSpotifyBridgeKey) ?? true;
+    ExternalSourceService.spotifyBridgeEnabled = _sourceSpotifyBridge;
+    ExternalSourceService.attachPersistence(_prefs);
+    _recommendationBatchSize = (_prefs.getInt(_recBatchSizeKey) ??
+            PlayerService.maxRecommendationsPerAppend)
+        .clamp(1, PlayerService.maxRecommendationsPerAppend);
+    PlayerService.recommendationBatchSize = _recommendationBatchSize;
     _backupEngine = _prefs.getBool(_backupEngineKey) ?? true;
     StreamCacheManager.backupEngineEnabled = _backupEngine;
     _fastEngine = _prefs.getBool(_fastEngineKey) ?? true;
@@ -735,6 +764,70 @@ class IdentityService extends ChangeNotifier {
     YouTubeSearchService.allowVideoResults = value;
     YouTubeSearchService.clearCache();
     await _prefs.setBool(_extendedSearchKey, value);
+    notifyListeners();
+  }
+
+  bool get sourceBilibili => _sourceBilibili;
+
+  Future<void> setSourceBilibili(bool value) async {
+    if (_sourceBilibili == value) return;
+    _sourceBilibili = value;
+    ExternalSourceService.bilibiliEnabled = value;
+    YouTubeSearchService.clearCache();
+    await _prefs.setBool(_sourceBilibiliKey, value);
+    notifyListeners();
+  }
+
+  bool get sourceSoundCloud => _sourceSoundCloud;
+
+  Future<void> setSourceSoundCloud(bool value) async {
+    if (_sourceSoundCloud == value) return;
+    _sourceSoundCloud = value;
+    ExternalSourceService.soundcloudEnabled = value;
+    YouTubeSearchService.clearCache();
+    await _prefs.setBool(_sourceSoundCloudKey, value);
+    notifyListeners();
+  }
+
+  bool get sourceBandcamp => _sourceBandcamp;
+
+  Future<void> setSourceBandcamp(bool value) async {
+    if (_sourceBandcamp == value) return;
+    _sourceBandcamp = value;
+    ExternalSourceService.bandcampEnabled = value;
+    YouTubeSearchService.clearCache();
+    await _prefs.setBool(_sourceBandcampKey, value);
+    notifyListeners();
+  }
+
+  bool get sourceDirectAudio => _sourceDirectAudio;
+
+  Future<void> setSourceDirectAudio(bool value) async {
+    if (_sourceDirectAudio == value) return;
+    _sourceDirectAudio = value;
+    ExternalSourceService.directAudioEnabled = value;
+    await _prefs.setBool(_sourceDirectAudioKey, value);
+    notifyListeners();
+  }
+
+  bool get sourceSpotifyBridge => _sourceSpotifyBridge;
+
+  Future<void> setSourceSpotifyBridge(bool value) async {
+    if (_sourceSpotifyBridge == value) return;
+    _sourceSpotifyBridge = value;
+    ExternalSourceService.spotifyBridgeEnabled = value;
+    await _prefs.setBool(_sourceSpotifyBridgeKey, value);
+    notifyListeners();
+  }
+
+  int get recommendationBatchSize => _recommendationBatchSize;
+
+  Future<void> setRecommendationBatchSize(int value) async {
+    final clamped = value.clamp(1, PlayerService.maxRecommendationsPerAppend);
+    if (_recommendationBatchSize == clamped) return;
+    _recommendationBatchSize = clamped;
+    PlayerService.recommendationBatchSize = clamped;
+    await _prefs.setInt(_recBatchSizeKey, clamped);
     notifyListeners();
   }
 }

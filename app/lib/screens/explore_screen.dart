@@ -10,6 +10,7 @@ import 'package:provider/provider.dart';
 
 import '../controllers/app_controller.dart';
 import '../services/debug_log.dart';
+import '../services/external_source_service.dart';
 import '../services/player_service.dart';
 import '../services/recommendation_service.dart';
 import '../services/youtube_search_service.dart';
@@ -22,6 +23,9 @@ class ExploreScreen extends StatefulWidget {
   const ExploreScreen({super.key, this.isActive = true});
 
   static final ValueNotifier<String> _searchRequests = ValueNotifier('');
+  static final ValueNotifier<int> _rerollRequests = ValueNotifier(0);
+  static final ValueNotifier<int> _clearRequests = ValueNotifier(0);
+  static Map<String, Object?> Function()? _snapshotReader;
 
   /// Searches online for [query] as typing it here does. Library's "Search
   /// online" row calls this, then switches to this tab.
@@ -30,6 +34,15 @@ class ExploreScreen extends StatefulWidget {
     _searchRequests.value = '';
     _searchRequests.value = query;
   }
+
+  /// Triggers a Quick Radio Mix re-roll (used by the control port).
+  static void requestReroll() => _rerollRequests.value++;
+
+  /// Clears any active Explore search (used by the control port).
+  static void requestClearSearch() => _clearRequests.value++;
+
+  /// Live diagnostic snapshot of the mounted Explore tab (used by the control port).
+  static Map<String, Object?>? debugSnapshot() => _snapshotReader?.call();
 
   @override
   State<ExploreScreen> createState() => _ExploreScreenState();
@@ -52,6 +65,9 @@ class _ExploreScreenState extends State<ExploreScreen> {
   bool _liveOnly = false;
   Timer? _debounceTimer;
   int _searchToken = 0;
+  int _recommendationToken = 0;
+  int? _lastRecommendationLoadMs;
+  int? _lastSearchLoadMs;
   String? _selectedGenre;
   String _recommendationSeedLabel = 'Trending Mix';
   String? _lastRecommendationSeedTitle;
@@ -86,6 +102,9 @@ class _ExploreScreenState extends State<ExploreScreen> {
   void initState() {
     super.initState();
     ExploreScreen._searchRequests.addListener(_onSearchRequest);
+    ExploreScreen._rerollRequests.addListener(_onRerollRequest);
+    ExploreScreen._clearRequests.addListener(_onClearRequest);
+    ExploreScreen._snapshotReader = _buildSnapshot;
     if (widget.isActive) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _loadRecommendations();
@@ -108,14 +127,56 @@ class _ExploreScreenState extends State<ExploreScreen> {
   @override
   void dispose() {
     ExploreScreen._searchRequests.removeListener(_onSearchRequest);
+    ExploreScreen._rerollRequests.removeListener(_onRerollRequest);
+    ExploreScreen._clearRequests.removeListener(_onClearRequest);
+    if (identical(ExploreScreen._snapshotReader, _buildSnapshot)) {
+      ExploreScreen._snapshotReader = null;
+    }
     _debounceTimer?.cancel();
     _searchController.dispose();
     _searchFocusNode.dispose();
     super.dispose();
   }
 
+  void _onRerollRequest() {
+    if (!mounted) return;
+    _loadRecommendations();
+  }
+
+  void _onClearRequest() {
+    if (!mounted) return;
+    _clearSearch();
+  }
+
+  Map<String, Object?> _buildSnapshot() {
+    final activeItems = _results.isNotEmpty ? _results : _recommendedResults;
+    return {
+      'query': _searchController.text.trim(),
+      'seedLabel': _recommendationSeedLabel,
+      'isSearching': _isLoading,
+      'isLoadingRecommendations': _isLoadingRecommendations,
+      'lastRecommendationLoadMs': _lastRecommendationLoadMs,
+      'lastSearchLoadMs': _lastSearchLoadMs,
+      'resultsCount': _results.length,
+      'recommendedCount': _recommendedResults.length,
+      'items': [
+        for (var i = 0; i < activeItems.length; i++)
+          {
+            'i': i,
+            'id': activeItems[i].videoId,
+            'title': activeItems[i].title,
+            'author': activeItems[i].author,
+            'source': activeItems[i].displaySource,
+            'thumbnailUrl': activeItems[i].thumbnailUrl,
+          },
+      ],
+    };
+  }
+
   Future<void> _loadRecommendations() async {
     if (_isLoadingRecommendations) return;
+    final token = ++_recommendationToken;
+    final sw = Stopwatch()..start();
     setState(() {
       _isLoadingRecommendations = true;
     });
@@ -136,11 +197,38 @@ class _ExploreScreenState extends State<ExploreScreen> {
       // fallback feeds return far fewer items (about 15) than a radio mix
       // (about 50), and that size jump on re-roll read as the list growing.
       final useLibrary = candidateLibrary.isNotEmpty;
+      String? externalQueryHint;
+      Future<List<YouTubeSearchResult>>? externalFuture;
+
+      Future<List<YouTubeSearchResult>> startExternalFor(String rawQuery) {
+        final extQuery = rawQuery
+            .replaceAll('Based on "', '')
+            .replaceAll('"', '')
+            .trim()
+            .split(RegExp(r'\s+'))
+            .where((w) => w.isNotEmpty)
+            .take(4)
+            .join(' ');
+        if (extQuery.isEmpty) return Future.value(const []);
+        return ExternalSourceService.searchEnabledSources(
+          extQuery,
+          perSourceLimit: 4,
+        ).timeout(
+          const Duration(milliseconds: 2500),
+          onTimeout: () => const [],
+        );
+      }
 
       if (useLibrary) {
         final seed = candidateLibrary[random.nextInt(candidateLibrary.length)];
         seedLabel = 'Based on "${seed.title}"';
         _lastRecommendationSeedTitle = seed.title;
+        externalQueryHint = RecommendationService.cleanSongQuery(seed);
+        if (ExternalSourceService.hasExternalSearchSources) {
+          externalFuture = startExternalFor(
+            externalQueryHint.isNotEmpty ? externalQueryHint : seed.title,
+          );
+        }
 
         try {
           final batch = await RecommendationService.fetchRadio(seed);
@@ -194,20 +282,40 @@ class _ExploreScreenState extends State<ExploreScreen> {
         final chosen = pool[random.nextInt(pool.length)];
         seedLabel = chosen;
         _lastRecommendationSeedTitle = chosen;
+        if (ExternalSourceService.hasExternalSearchSources &&
+            externalFuture == null) {
+          externalFuture = startExternalFor(chosen);
+        }
         items = await YouTubeSearchService.search(chosen, limit: 30);
         source = 'curated';
       }
 
-      if (mounted) {
+      // Await the concurrently running external search (bounded to 2.5s) and
+      // blend once so all sources appear together in one unified render.
+      if (items.isNotEmpty && externalFuture != null) {
+        final extra = await externalFuture;
+        if (extra.isNotEmpty) {
+          items = ExternalSourceService.blendResults(
+            items,
+            extra,
+            startAt: 4,
+            maxExternal: 6,
+          );
+        }
+      }
+
+      if (mounted && token == _recommendationToken) {
         final previousCount = _recommendedResults.length;
+        final totalMs = sw.elapsedMilliseconds;
         setState(() {
           _recommendedResults = items;
           _recommendationSeedLabel = seedLabel;
           _isLoadingRecommendations = false;
+          _lastRecommendationLoadMs = totalMs;
         });
         DebugLog.write(
           '[explore] re-roll done: source=$source seed="$seedLabel" '
-          'items=${items.length} previous=$previousCount',
+          'items=${items.length} previous=$previousCount ms=$totalMs',
         );
       }
     } catch (e) {
@@ -268,7 +376,8 @@ class _ExploreScreenState extends State<ExploreScreen> {
     if (trimmed.isEmpty) return;
     final live = _liveOnly;
     final isDirectLink =
-        YouTubeSearchService.extractDirectVideoId(trimmed) != null;
+        YouTubeSearchService.extractDirectVideoId(trimmed) != null ||
+        ExternalSourceService.detectUrl(trimmed) != null;
     if (trimmed == _lastQuery &&
         live == _lastSearchLive &&
         _results.isNotEmpty) {
@@ -277,6 +386,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
     _lastQuery = trimmed;
     _lastSearchLive = live;
     final token = ++_searchToken;
+    final sw = Stopwatch()..start();
 
     setState(() {
       _isLoading = true;
@@ -284,27 +394,21 @@ class _ExploreScreenState extends State<ExploreScreen> {
     });
 
     try {
-      // The first 20 show as soon as they land; later pages fill in after.
+      // Load primary, live, and enabled external sources concurrently and paint
+      // the unified blended list in one atomic update (no mid-scroll jumps).
       final results = live && !isDirectLink
           ? await YouTubeSearchService.searchLive(trimmed, throwOnError: true)
           : await YouTubeSearchService.search(
               trimmed,
-              limit: 60,
-              // Streams that are on now are mixed in among the first results.
+              limit: 30,
               includeLive: true,
               throwOnError: true,
-              onFirstPage: (page) {
-                if (!mounted || token != _searchToken) return;
-                setState(() {
-                  _results = page;
-                  _isLoading = false;
-                });
-              },
             );
       if (mounted && token == _searchToken) {
         setState(() {
           _results = results;
           _isLoading = false;
+          _lastSearchLoadMs = sw.elapsedMilliseconds;
         });
       }
     } catch (e) {
@@ -376,15 +480,24 @@ class _ExploreScreenState extends State<ExploreScreen> {
     );
   }
 
+  bool _hadTypedQuery = false;
+
   /// The Graphite discovery page.
   Widget _buildPage(PlayerService player, String? currentSongId) {
+    final scheme = Theme.of(context).colorScheme;
+    final fieldRadius = BorderRadius.circular(PearGlassTokens.r(14));
+    _hadTypedQuery = _searchController.text.trim().isNotEmpty;
     final searchField = TextField(
       controller: _searchController,
       focusNode: _searchFocusNode,
       onChanged: (q) {
         _onQueryChanged(q);
-        // The page switches between discovery and its empty read-out.
-        setState(() {});
+        // Only rebuild when transitioning between discovery and search mode;
+        // subsequent debounced search triggers update the results list.
+        final hasQuery = q.trim().isNotEmpty;
+        if (hasQuery != _hadTypedQuery) {
+          setState(() => _hadTypedQuery = hasQuery);
+        }
       },
       onSubmitted: _performSearch,
       decoration: InputDecoration(
@@ -402,13 +515,19 @@ class _ExploreScreenState extends State<ExploreScreen> {
         ),
         filled: true,
         fillColor: PearGlassTokens.angularPanel,
-        border: const OutlineInputBorder(
-          borderRadius: BorderRadius.zero,
-          borderSide: BorderSide(color: PearGlassTokens.cardRim),
+        border: OutlineInputBorder(
+          borderRadius: fieldRadius,
+          borderSide: const BorderSide(color: PearGlassTokens.cardRim),
         ),
-        enabledBorder: const OutlineInputBorder(
-          borderRadius: BorderRadius.zero,
-          borderSide: BorderSide(color: PearGlassTokens.cardRim),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: fieldRadius,
+          borderSide: const BorderSide(color: PearGlassTokens.cardRim),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: fieldRadius,
+          borderSide: BorderSide(
+            color: scheme.primary.withValues(alpha: 0.55),
+          ),
         ),
       ),
     );
@@ -452,6 +571,12 @@ class _ExploreScreenState extends State<ExploreScreen> {
         // Ctrl+F focuses the Explore search box on desktop.
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): () =>
             _searchFocusNode.requestFocus(),
+        // Ctrl+R re-rolls the Quick Radio Mix without touching the mouse.
+        const SingleActivator(LogicalKeyboardKey.keyR, control: true): () {
+          if (_searchController.text.trim().isEmpty) {
+            _loadRecommendations();
+          }
+        },
       },
       child: _buildPage(player, currentSongId),
     );

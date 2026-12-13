@@ -24,35 +24,121 @@ class ArtworkService {
   /// Returns a bandwidth-efficient, high-resolution square artwork URL for YouTube / web sources.
   static String optimizeArtworkUrl(String url) {
     if (url.isEmpty) return url;
+    var normalized = url.trim();
+    if (normalized.startsWith('//')) {
+      normalized = 'https:$normalized';
+    } else if (normalized.startsWith('http://')) {
+      final lower = normalized.toLowerCase();
+      if (lower.contains('hdslb.com') ||
+          lower.contains('bilibili.com') ||
+          lower.contains('sndcdn.com') ||
+          lower.contains('bcbits.com') ||
+          lower.contains('ytimg.com') ||
+          lower.contains('youtube.com') ||
+          lower.contains('scdn.co')) {
+        normalized = 'https://${normalized.substring(7)}';
+      }
+    }
     // 1. Google User Content (YouTube Music album thumbnails):
     // Upgrades tiny/blurry =w60-h60 or =w120-h120 to crisp 544x544 square format with WebP compression
-    if (url.contains('googleusercontent.com') || url.contains('ggpht.com')) {
-      return url
+    if (normalized.contains('googleusercontent.com') ||
+        normalized.contains('ggpht.com')) {
+      return normalized
           .replaceAll(RegExp(r'=w\d+-h\d+.*$'), '=w544-h544-l90-rj')
           .replaceAll(RegExp(r'=s\d+.*$'), '=s544-c');
     }
-    // 2. YouTube Video Thumbnails:
+    // 2. SoundCloud thumbnails:
+    // Replace multi-megabyte `-original.png/jpg` artwork with fast 500x500 JPEG
+    // (thumbnailCandidates still keeps the original URL as a fallback).
+    if (normalized.contains('sndcdn.com')) {
+      return normalized.replaceAll(
+        RegExp(r'-original\.(png|jpe?g)$', caseSensitive: false),
+        '-t500x500.jpg',
+      );
+    }
+    // 3. YouTube Video Thumbnails:
     // Upgrades low-res thumbnails (default/mqdefault/hqdefault) to crisp 640x480 standard definition (sddefault).
-    // Avoids maxresdefault.jpg because it frequently 404s on non-HD uploads and uses ~4x more bandwidth.
-    if (url.contains('i.ytimg.com/vi/') || url.contains('img.youtube.com/vi/')) {
-      if (url.contains('default.jpg') &&
-          !url.contains('hqdefault.jpg') &&
-          !url.contains('mqdefault.jpg') &&
-          !url.contains('sddefault.jpg') &&
-          !url.contains('maxresdefault.jpg')) {
-        return url.replaceAll('default.jpg', 'sddefault.jpg');
+    // Strip signed `?sqp=...&rs=...` query params when changing the filename, because keeping
+    // the old signature against a different filename always returns HTTP 404.
+    if (normalized.contains('i.ytimg.com/vi/') ||
+        normalized.contains('img.youtube.com/vi/')) {
+      final hasSignedQuery =
+          normalized.contains('?sqp=') || normalized.contains('&rs=');
+      final base = hasSignedQuery ? normalized.split('?').first : normalized;
+      if (base.contains('default.jpg') &&
+          !base.contains('hqdefault.jpg') &&
+          !base.contains('mqdefault.jpg') &&
+          !base.contains('sddefault.jpg') &&
+          !base.contains('maxresdefault.jpg')) {
+        return base.replaceAll('default.jpg', 'sddefault.jpg');
       }
-      if (url.contains('mqdefault.jpg')) {
-        return url.replaceAll('mqdefault.jpg', 'sddefault.jpg');
+      if (base.contains('mqdefault.jpg')) {
+        return base.replaceAll('mqdefault.jpg', 'sddefault.jpg');
       }
-      if (url.contains('hqdefault.jpg')) {
-        return url.replaceAll('hqdefault.jpg', 'sddefault.jpg');
+      if (base.contains('hqdefault.jpg')) {
+        return base.replaceAll('hqdefault.jpg', 'sddefault.jpg');
       }
-      if (url.contains('maxresdefault.jpg')) {
-        return url.replaceAll('maxresdefault.jpg', 'sddefault.jpg');
+      if (base.contains('maxresdefault.jpg')) {
+        return base.replaceAll('maxresdefault.jpg', 'sddefault.jpg');
       }
     }
-    return url;
+    return normalized;
+  }
+
+  static final RegExp _ytVideoIdFromUrl = RegExp(
+    r'(?:i\.ytimg\.com|img\.youtube\.com)/vi(?:_webp)?/([a-zA-Z0-9_-]{11})/',
+  );
+  static final RegExp _plainYtId = RegExp(r'^[a-zA-Z0-9_-]{11}$');
+
+  /// Ordered, deduplicated thumbnail URLs to attempt. Tries the Retina/SD
+  /// optimized URL first, then falls back to the original URL and guaranteed
+  /// YouTube `hqdefault.jpg` / `mqdefault.jpg` when `sddefault.jpg` 404s.
+  static List<String> thumbnailCandidates(String? url, {String? videoId}) {
+    final out = <String>[];
+    void add(String? candidate) {
+      if (candidate == null) return;
+      final trimmed = candidate.trim();
+      if (trimmed.isEmpty || out.contains(trimmed)) return;
+      out.add(trimmed);
+    }
+
+    if (url != null && url.trim().isNotEmpty) {
+      final raw = url.trim();
+      add(optimizeArtworkUrl(raw));
+      final normalizedRaw = raw.startsWith('//') ? 'https:$raw' : raw;
+      add(normalizedRaw);
+    }
+
+    String? ytId;
+    if (url != null) {
+      ytId = _ytVideoIdFromUrl.firstMatch(url)?.group(1);
+    }
+    if (ytId == null && videoId != null) {
+      final cleanId = videoId.startsWith('stream_')
+          ? videoId.substring(7)
+          : videoId;
+      if (_plainYtId.hasMatch(cleanId)) {
+        ytId = cleanId;
+      }
+    }
+    if (ytId != null) {
+      add('https://i.ytimg.com/vi/$ytId/hqdefault.jpg');
+      add('https://i.ytimg.com/vi/$ytId/mqdefault.jpg');
+    }
+    return out;
+  }
+
+  /// HTTP headers required by hotlink-protected artwork CDNs (e.g. Bilibili).
+  static Map<String, String>? imageHeadersForUrl(String url) {
+    final lower = url.toLowerCase();
+    if (lower.contains('hdslb.com') || lower.contains('bilibili.com')) {
+      return const {
+        'Referer': 'https://www.bilibili.com/',
+        'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      };
+    }
+    return null;
   }
 
   /// Resolves the best artwork [Uri] for a specific [song] for notification display.

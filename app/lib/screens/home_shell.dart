@@ -262,14 +262,13 @@ class _HomeShellState extends State<HomeShell>
     HomeShell._popInnerPage = _popPlaylistsPage;
   }
 
-  /// Ctrl+K focuses the rail search from anywhere in the window. A keyboard
-  /// handler rather than Shortcuts: with nothing focused the key goes to the
-  /// route's scope, above the shell, so a binding in here never saw it.
+  /// Keyboard navigation shortcuts that work from anywhere in the window
+  /// without needing the mouse:
+  ///   Ctrl+K     focus the rail search box
+  ///   Ctrl+1..6  switch top-level tabs (Home, Library, Playlists, Explore,
+  ///              History, Settings)
   bool _onRailSearchKey(KeyEvent event) {
-    if (event is! KeyDownEvent ||
-        event.logicalKey != LogicalKeyboardKey.keyK) {
-      return false;
-    }
+    if (event is! KeyDownEvent) return false;
     final keys = HardwareKeyboard.instance;
     if (!keys.isControlPressed ||
         keys.isAltPressed ||
@@ -278,13 +277,27 @@ class _HomeShellState extends State<HomeShell>
       return false;
     }
     // A dialog or pushed page on top keeps the key.
-    if (!mounted ||
-        !_railSearchKeyLive ||
-        !(ModalRoute.of(context)?.isCurrent ?? true)) {
+    if (!mounted || !(ModalRoute.of(context)?.isCurrent ?? true)) {
       return false;
     }
-    _railSearchFocus.requestFocus();
-    return true;
+    if (event.logicalKey == LogicalKeyboardKey.keyK) {
+      if (!_railSearchKeyLive) return false;
+      _railSearchFocus.requestFocus();
+      return true;
+    }
+    final tabForDigit = <LogicalKeyboardKey, int>{
+      LogicalKeyboardKey.digit1: _homeTab, // Home
+      LogicalKeyboardKey.digit2: 0, // Library
+      LogicalKeyboardKey.digit3: 1, // Playlists
+      LogicalKeyboardKey.digit4: 2, // Explore
+      LogicalKeyboardKey.digit5: 3, // History
+      LogicalKeyboardKey.digit6: 4, // Settings
+    }[event.logicalKey];
+    if (tabForDigit != null) {
+      _onDestinationSelected(tabForDigit);
+      return true;
+    }
+    return false;
   }
 
   void _onTabRequest() {
@@ -580,20 +593,34 @@ class _HomeShellState extends State<HomeShell>
   /// to their bottom padding so lists still end above it.
   Widget _dock(BuildContext context, Song? song) {
     final hMargin = MediaQuery.sizeOf(context).width < 380 ? 12.0 : 16.0;
-    return Padding(
-      padding: EdgeInsets.fromLTRB(hMargin, 0, hMargin, 10),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (song != null) ...[
-            const _NavSurface(
-              radius: _FloatingNavBar.miniRadius,
-              child: PlayerBar(embedded: true),
-            ),
-            const SizedBox(height: 6),
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Color(0x0006070B),
+            Color(0xD806070B),
+            Color(0xFF06070B),
           ],
-          _navBar(),
-        ],
+          stops: [0.0, 0.38, 1.0],
+        ),
+      ),
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(hMargin, 10, hMargin, 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (song != null) ...[
+              const _NavSurface(
+                radius: _FloatingNavBar.miniRadius,
+                child: PlayerBar(embedded: true),
+              ),
+              const SizedBox(height: 6),
+            ],
+            _navBar(),
+          ],
+        ),
       ),
     );
   }
@@ -1015,9 +1042,11 @@ class _NavBarItemState extends State<_NavBarItem> {
               textScaler: MediaQuery.textScalerOf(context),
               maxLines: 1,
             )..layout();
+            final measuredNameWidth = name.width;
+            name.dispose();
             // A slot too narrow for the whole name shrinks it to fit.
             final nameWidth = math.min(
-              name.width,
+              measuredNameWidth,
               box.maxWidth - 20 - iconSize - gap,
             );
             final centred = (box.maxWidth - iconSize) / 2;

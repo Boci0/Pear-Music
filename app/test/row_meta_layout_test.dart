@@ -11,7 +11,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// The phone shell is about 780 px wide. A one column list there must keep the
-/// meta line ("Online · artist") under the title, not in a right hand column
+/// meta line ("YouTube · artist") under the title, not in a right hand column
 /// that truncated the artist while leaving a gap beside the title.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -61,7 +61,7 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await pumpTile(tester, 740);
     final title = tester.getTopLeft(find.text('Song 1'));
-    final meta = tester.getTopLeft(find.text('Online · Artist'));
+    final meta = tester.getTopLeft(find.text('YouTube · Artist'));
     expect(meta.dy, greaterThan(title.dy));
     // Only the small broadcast icon sits before the meta text.
     expect(meta.dx, lessThan(title.dx + 30));
@@ -74,7 +74,7 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await pumpTile(tester, 1200);
     final title = tester.getTopLeft(find.text('Song 1'));
-    final meta = tester.getTopLeft(find.text('Online · Artist'));
+    final meta = tester.getTopLeft(find.text('YouTube · Artist'));
     expect(meta.dx, greaterThan(title.dx + 100));
   });
 }

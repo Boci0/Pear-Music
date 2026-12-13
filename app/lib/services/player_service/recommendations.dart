@@ -150,9 +150,10 @@ mixin _PlayerRecommendations on ChangeNotifier {
         final existingVideoIds = RecommendationService.normalizeVideoIds(_queue.map((s) => s.id));
         final existingTitles = _queue.map((s) => RecommendationService.songKey(s.title, s.artist)).toSet();
 
+        final batchCap = PlayerService.effectiveRecommendationBatchSize;
         final newSongs = <Song>[];
         for (final item in batch.items) {
-          if (newSongs.length >= PlayerService.maxRecommendationsPerAppend) break;
+          if (newSongs.length >= batchCap) break;
           if (existingVideoIds.contains(item.videoId)) continue;
           final cleanSong = item.toSong();
           final cleanTitle = RecommendationService.songKey(cleanSong.title, cleanSong.artist);
@@ -186,7 +187,9 @@ mixin _PlayerRecommendations on ChangeNotifier {
         library.songs,
         excludeSongIds: {...excludeIds, ..._queue.map((s) => s.id)},
       );
-      final boundedOffline = offlineSongs.take(PlayerService.maxRecommendationsPerAppend).toList();
+      final boundedOffline = offlineSongs
+          .take(PlayerService.effectiveRecommendationBatchSize)
+          .toList();
       if (boundedOffline.isNotEmpty) {
         if (token != _playRequestToken || currentSong?.id != seedId) {
           completer.complete(false);
@@ -237,9 +240,10 @@ mixin _PlayerRecommendations on ChangeNotifier {
       final upcoming = _queue.length > activeIndex + 1 ? _queue.sublist(activeIndex + 1) : <Song>[];
       final lockedUpcoming = upcoming.where((s) => _lockedSongIds.contains(s.id)).toList();
       final unlockedUpcomingCount = upcoming.length - lockedUpcoming.length;
+      final batchCap = PlayerService.effectiveRecommendationBatchSize;
       final targetCount = maxCount ??
-          (unlockedUpcomingCount > 0 ? unlockedUpcomingCount : PlayerService.maxRecommendationsPerAppend)
-              .clamp(1, PlayerService.maxRecommendationsPerAppend);
+          (unlockedUpcomingCount > 0 ? unlockedUpcomingCount : batchCap)
+              .clamp(1, batchCap);
 
       // Reset continuation token so we query fresh recommendations
       _continuationToken = null;

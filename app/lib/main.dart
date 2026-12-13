@@ -213,6 +213,10 @@ class PearMusicApp extends StatelessWidget {
   static final GlobalKey<NavigatorState> navigatorKey =
       GlobalKey<NavigatorState>();
 
+  /// Root boundary used by the control port's `/shot` endpoint to capture a
+  /// live PNG screenshot in any build mode without focusing the window.
+  static final GlobalKey shotKey = GlobalKey();
+
   @override
   Widget build(BuildContext context) {
     return MultiProvider(
@@ -246,9 +250,11 @@ class PearMusicApp extends StatelessWidget {
           // CreateRemoveReparentedNodesUpdate when overlays/dialogs/snackbars
           // reparent semantics nodes while UIA is active; keep semantics
           // excluded on Windows until the pinned engine is upgraded.
-          return ExcludeSemantics(
-            excluding: !kIsWeb && Platform.isWindows,
-            child: MaterialApp(
+          return RepaintBoundary(
+            key: PearMusicApp.shotKey,
+            child: ExcludeSemantics(
+              excluding: !kIsWeb && Platform.isWindows,
+              child: MaterialApp(
               title: 'Pear Music',
               debugShowCheckedModeBanner: false,
               theme: theme,
@@ -337,6 +343,7 @@ class PearMusicApp extends StatelessWidget {
               );
             },
             home: const _MessagesListener(child: HomeShell()),
+            ),
             ),
           );
         },

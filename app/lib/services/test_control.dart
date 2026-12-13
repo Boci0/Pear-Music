@@ -1,13 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:ui' show FramePhase, FrameTiming;
+import 'dart:ui' as ui show FramePhase, FrameTiming, ImageByteFormat;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:path_provider/path_provider.dart';
 
 import '../controllers/app_controller.dart';
 import '../main.dart' show PearMusicApp;
+import '../screens/explore_screen.dart';
 import '../screens/home_shell.dart';
 import '../screens/player_screen.dart';
 import '../screens/playlist_detail_screen.dart';
@@ -190,6 +192,8 @@ Future<HttpServer?> startTestControl(
                   'id': found[i].videoId,
                   'title': found[i].title,
                   'author': found[i].author,
+                  'source': found[i].displaySource,
+                  'thumbnailUrl': found[i].thumbnailUrl,
                   'live': found[i].isLive,
                   'seconds': found[i].duration?.inSeconds,
                 },
@@ -360,8 +364,8 @@ Future<HttpServer?> startTestControl(
           case '/frames':
             // Frame times over ?ms= (default 5000): how many frames, and how
             // many went over a 60 Hz budget in build or raster.
-            final timings = <FrameTiming>[];
-            void collect(List<FrameTiming> t) => timings.addAll(t);
+            final timings = <ui.FrameTiming>[];
+            void collect(List<ui.FrameTiming> t) => timings.addAll(t);
             WidgetsBinding.instance.addTimingsCallback(collect);
             await Future<void>.delayed(
               Duration(milliseconds: int.tryParse(q['ms'] ?? '') ?? 5000),
@@ -377,8 +381,10 @@ Future<HttpServer?> startTestControl(
             var skips = 0;
             for (var i = 1; i < timings.length; i++) {
               final gap =
-                  timings[i].timestampInMicroseconds(FramePhase.vsyncStart) -
-                  timings[i - 1].timestampInMicroseconds(FramePhase.vsyncStart);
+                  timings[i].timestampInMicroseconds(ui.FramePhase.vsyncStart) -
+                  timings[i - 1].timestampInMicroseconds(
+                    ui.FramePhase.vsyncStart,
+                  );
               if (gap > 25000) skips++;
             }
             body = {
@@ -583,6 +589,62 @@ Future<HttpServer?> startTestControl(
             body = [
               for (final s in player.queue) {'title': s.title, 'artist': s.artist},
             ];
+          case '/sources':
+            final id = controller.identity;
+            if (q['sc'] != null) await id.setSourceSoundCloud(q['sc'] == '1');
+            if (q['bili'] != null) await id.setSourceBilibili(q['bili'] == '1');
+            if (q['bc'] != null) await id.setSourceBandcamp(q['bc'] == '1');
+            if (q['direct'] != null) {
+              await id.setSourceDirectAudio(q['direct'] == '1');
+            }
+            if (q['bridge'] != null) {
+              await id.setSourceSpotifyBridge(q['bridge'] == '1');
+            }
+            final batch = int.tryParse(q['batch'] ?? '');
+            if (batch != null) await id.setRecommendationBatchSize(batch);
+            body = {
+              'soundcloud': id.sourceSoundCloud,
+              'bilibili': id.sourceBilibili,
+              'bandcamp': id.sourceBandcamp,
+              'directAudio': id.sourceDirectAudio,
+              'spotifyBridge': id.sourceSpotifyBridge,
+              'batchSize': id.recommendationBatchSize,
+            };
+          case '/explore':
+            if (q['clear'] == '1') {
+              ExploreScreen.requestClearSearch();
+            } else if ((q['q'] ?? '').isNotEmpty) {
+              HomeShell.requestTab(2);
+              ExploreScreen.requestSearch(q['q']!);
+            } else if (q['reroll'] == '1') {
+              HomeShell.requestTab(2);
+              ExploreScreen.requestReroll();
+            }
+            body = ExploreScreen.debugSnapshot() ?? {'mounted': false};
+          case '/shot':
+            final boundary = PearMusicApp.shotKey.currentContext
+                ?.findRenderObject();
+            if (boundary is! RenderRepaintBoundary) {
+              res.statusCode = HttpStatus.serviceUnavailable;
+              body = {'error': 'no render boundary'};
+            } else {
+              final ratio = (double.tryParse(q['scale'] ?? '') ?? 1.0)
+                  .clamp(0.5, 2.0);
+              final image = await boundary.toImage(pixelRatio: ratio);
+              final data = await image.toByteData(
+                format: ui.ImageByteFormat.png,
+              );
+              image.dispose();
+              if (data == null) {
+                res.statusCode = HttpStatus.internalServerError;
+                body = {'error': 'encode failed'};
+              } else {
+                res.headers.contentType = ContentType('image', 'png');
+                res.add(data.buffer.asUint8List());
+                await res.close();
+                return;
+              }
+            }
           case '/net':
             final mode = q['mode'] ?? 'normal';
             _linkStalled = mode == 'stall';

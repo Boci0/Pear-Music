@@ -7,11 +7,11 @@ import 'package:provider/provider.dart';
 import '../controllers/app_controller.dart';
 import '../models/song.dart';
 import '../services/artwork_palette.dart';
-import '../services/artwork_service.dart';
 import '../services/player_service.dart';
 import '../services/video_service.dart';
 import '../theme/glass.dart';
 import '../theme/tokens.dart';
+import 'pear_network_artwork.dart';
 import 'player/equalizer_dialog.dart';
 import 'player/playback_speed_dialog.dart';
 import 'player/player_artwork.dart';
@@ -64,11 +64,14 @@ class NowPlayingPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final player = context.watch<PlayerService>();
-    final song = player.currentSong;
+    final (song, _) = context.select<PlayerService, (Song?, Duration?)>(
+      (p) => (p.currentSong, p.duration),
+    );
+    final player = context.read<PlayerService>();
     final theme = Theme.of(context);
-    final showVideo =
-        context.watch<VideoService?>()?.showingFor(song) ?? false;
+    final showVideo = context.select<VideoService?, bool>(
+      (v) => v?.showingFor(song) ?? false,
+    );
     final width = showVideo
         ? videoPaneWidthFor(MediaQuery.sizeOf(context).width)
         : expandedPaneWidth;
@@ -889,12 +892,11 @@ class _Artwork extends StatelessWidget {
     if (artwork == null || artwork.isEmpty) {
       image = placeholder;
     } else if (artwork.startsWith('http')) {
-      image = Image.network(
-        ArtworkService.optimizeArtworkUrl(artwork),
+      image = PearNetworkArtwork(
+        url: artwork,
+        videoId: song.id,
         cacheWidth: cacheWidth,
-        fit: BoxFit.cover,
-        gaplessPlayback: true,
-        errorBuilder: (_, _, _) => placeholder,
+        placeholder: placeholder,
       );
     } else {
       final cached = ArtworkPalette.cachedBytes(song);
@@ -1194,14 +1196,13 @@ class _QueueThumb extends StatelessWidget {
     if (art == null || art.isEmpty) {
       image = placeholder;
     } else if (art.startsWith('http')) {
-      image = Image.network(
-        ArtworkService.optimizeArtworkUrl(art),
+      image = PearNetworkArtwork(
+        url: art,
+        videoId: song.id,
         width: _size,
         height: _size,
         cacheWidth: 96,
-        fit: BoxFit.cover,
-        gaplessPlayback: true,
-        errorBuilder: (_, _, _) => placeholder,
+        placeholder: placeholder,
       );
     } else {
       final cached = ArtworkPalette.cachedBytes(song);
