@@ -10,6 +10,7 @@ import 'package:flutter/painting.dart' show HSLColor;
 import 'package:image/image.dart' as img;
 
 import '../models/song.dart';
+import 'artwork_service.dart';
 import 'debug_log.dart';
 import 'http_client_factory.dart';
 
@@ -457,13 +458,27 @@ class ArtworkPalette {
   /// near-instant download even on congested or slow mobile connections.
   static String microThumbnailUrl(String url) {
     if (url.isEmpty) return url;
-    if (url.contains('googleusercontent.com') || url.contains('ggpht.com')) {
-      return url
+    final normalized = ArtworkService.optimizeArtworkUrl(url);
+    final lower = normalized.toLowerCase();
+    if (lower.contains('hdslb.com/bfs/')) {
+      final base = normalized.split('@').first.split('?').first;
+      return '$base@120w_120h_1c.webp';
+    }
+    if (lower.contains('sndcdn.com')) {
+      return normalized.replaceAll(
+        RegExp(r'-(original|t500x500|large)\.(png|jpe?g)$', caseSensitive: false),
+        '-t120x120.jpg',
+      );
+    }
+    if (normalized.contains('googleusercontent.com') ||
+        normalized.contains('ggpht.com')) {
+      return normalized
           .replaceAll(RegExp(r'=w\d+-h\d+.*$'), '=w96-h96-c')
           .replaceAll(RegExp(r'=s\d+.*$'), '=s96-c');
     }
-    if (url.contains('i.ytimg.com/') || url.contains('img.youtube.com/')) {
-      return url
+    if (normalized.contains('i.ytimg.com/') ||
+        normalized.contains('img.youtube.com/')) {
+      return normalized
           .replaceAll('sddefault.jpg', 'default.jpg')
           .replaceAll('hqdefault.jpg', 'default.jpg')
           .replaceAll('mqdefault.jpg', 'default.jpg')
@@ -472,7 +487,7 @@ class ArtworkPalette {
           .replaceAll('hqdefault.webp', 'default.jpg')
           .replaceAll('mqdefault.webp', 'default.jpg');
     }
-    return url;
+    return normalized;
   }
 
   /// Downloads artwork bytes from [url] (null on failure or timeout).
@@ -483,6 +498,10 @@ class ArtworkPalette {
       final req = await _client
           .getUrl(Uri.parse(url))
           .timeout(const Duration(seconds: 10));
+      final headers = ArtworkService.imageHeadersForUrl(url);
+      headers?.forEach(
+        (k, v) => req.headers.set(k, v, preserveHeaderCase: true),
+      );
       final resp = await req.close().timeout(const Duration(seconds: 12));
       if (resp.statusCode == 200) {
         return await consolidateHttpClientResponseBytes(resp)

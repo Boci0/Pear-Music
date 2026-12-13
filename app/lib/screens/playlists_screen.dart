@@ -8,10 +8,10 @@ import '../controllers/app_controller.dart';
 import '../models/playlist.dart';
 import '../models/song.dart';
 import '../services/artwork_palette.dart';
-import '../services/artwork_service.dart';
 import '../theme/glass.dart';
 import '../widgets/import_export_sheet.dart';
 import '../widgets/pear_app_bar.dart';
+import '../widgets/pear_network_artwork.dart';
 import '../widgets/pear_popup.dart';
 import '../widgets/pear_page_route.dart';
 import '../widgets/player_bar.dart';
@@ -606,15 +606,14 @@ class PlaylistArtwork extends StatelessWidget {
       if (isNetwork) {
         content = ClipRRect(
           borderRadius: _corners,
-          child: Image.network(
-            ArtworkService.optimizeArtworkUrl(song.artwork!),
+          child: PearNetworkArtwork(
             key: ValueKey('pl_net_${song.id}'),
+            url: song.artwork,
+            videoId: song.id,
             width: size,
             height: size,
             cacheWidth: (size * 2).round(),
-            fit: BoxFit.cover,
-            gaplessPlayback: true,
-            errorBuilder: (_, _, _) => _fallback(scheme),
+            placeholder: _fallback(scheme),
           ),
         );
       } else if (bytes != null && bytes.isNotEmpty) {

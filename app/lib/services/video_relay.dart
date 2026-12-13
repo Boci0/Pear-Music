@@ -161,7 +161,8 @@ class VideoRelay {
 
   Future<HttpClientResponse> _request(int from, int to) async {
     final req = await _client.getUrl(Uri.parse(_url));
-    _headers.forEach(req.headers.set);
+    req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+    _headers.forEach((k, v) => req.headers.set(k, v, preserveHeaderCase: true));
     req.headers.set(HttpHeaders.rangeHeader, 'bytes=$from-$to');
     return req.close().timeout(const Duration(seconds: 15));
   }

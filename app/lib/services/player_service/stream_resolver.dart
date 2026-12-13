@@ -106,8 +106,13 @@ class StreamCachePort {
 
   Future<File?> ensureStreamCached(
     String videoId, {
+    bool skipFastExternal = false,
     void Function(ResolvedStream stream)? onStreamUrl,
-  }) => StreamCacheManager.ensureStreamCached(videoId, onStreamUrl: onStreamUrl);
+  }) => StreamCacheManager.ensureStreamCached(
+    videoId,
+    skipFastExternal: skipFastExternal,
+    onStreamUrl: onStreamUrl,
+  );
 
   StreamFetchFailure? takeFetchFailure(String videoId) =>
       StreamCacheManager.takeFetchFailure(videoId);
@@ -269,9 +274,11 @@ class StreamPlaybackResolver {
       }
     }
 
-    // Fast pure-Dart stream resolution for Bilibili and SoundCloud tracks
+    // Fast pure-Dart audio stream resolution for Bilibili and SoundCloud
     // (~400-900ms, zero yt-dlp cold start). Falls through to yt-dlp on failure.
+    var attemptedFastExternal = false;
     if (extEntry != null && !extEntry.isDirectStream) {
+      attemptedFastExternal = true;
       onBuffering(buffering: true, videoId: videoId);
       final prefetched = StreamCacheManager.linkCache.take(videoId);
       final fast = prefetched != null
@@ -279,40 +286,112 @@ class StreamPlaybackResolver {
               url: prefetched.url,
               ext: prefetched.ext ?? 'm4a',
               headers: prefetched.headers,
+              fallbackUrls: prefetched.fallbackUrls,
             )
           : await ExternalSourceService.resolveFastStream(videoId);
       if (isStale()) return const StreamResolutionSuperseded();
       if (fast != null && fast.url.isNotEmpty) {
         RamAudioSource? fastRamSource;
+        GrowingFileAudioSource? fastGrowingSource;
+        Future<File?>? pendingExtDownload;
         try {
-          if (fast.headers.containsKey('Referer')) {
-            final ramBuffer = await ExternalSourceService.startHeaderedRamStream(
+          if (ExternalSourceService.isHlsUrl(fast.url)) {
+            final hls = await ExternalSourceService.startHlsVodRamStream(
               videoId: videoId,
-              url: fast.url,
+              m3u8Url: fast.url,
               ext: fast.ext,
               headers: fast.headers,
               isStale: isStale,
             );
             if (isStale()) return const StreamResolutionSuperseded();
-            if (ramBuffer == null) {
-              throw StateError('headered RAM stream returned empty');
+            if (hls != null) {
+              fastRamSource = RamAudioSource(
+                buffer: hls.buffer,
+                contentType: 'audio/mp4',
+              );
+              await openSource(fastRamSource, timeout: earlyStreamOpenTimeout);
+              pendingExtDownload = hls.done.then<File?>((_) {
+                if (hls.buffer.isComplete) {
+                  StreamCacheManager.adoptExternalRamBuffer(
+                    videoId,
+                    hls.buffer,
+                  );
+                }
+                return null;
+              });
+            } else {
+              await openSource(
+                AudioSource.uri(
+                  Uri.parse(fast.url),
+                  headers: fast.headers.isEmpty ? null : fast.headers,
+                ),
+                timeout: earlyStreamOpenTimeout,
+              );
             }
-            fastRamSource = RamAudioSource(
-              buffer: ramBuffer,
-              contentType: fast.ext == 'webm' ? 'audio/webm' : 'audio/mp4',
-            );
-            await openSource(fastRamSource, timeout: earlyStreamOpenTimeout);
           } else {
-            await openSource(
-              AudioSource.uri(
-                Uri.parse(fast.url),
-                headers: fast.headers.isEmpty ? null : fast.headers,
-              ),
-              timeout: earlyStreamOpenTimeout,
+            Directory? cacheDir;
+            try {
+              cacheDir = await StreamCacheManager.getCacheDirectory();
+            } catch (_) {}
+            final started = await ExternalSourceService.startHeaderedAudioStream(
+              videoId: videoId,
+              url: fast.url,
+              ext: fast.ext,
+              headers: fast.headers,
+              fallbackUrls: fast.fallbackUrls,
+              cacheDir: cacheDir,
+              isStale: isStale,
             );
+            if (isStale()) return const StreamResolutionSuperseded();
+            if (started == null) {
+              throw StateError('headered audio stream returned empty');
+            }
+            if (started.ramBuffer != null) {
+              final buf = started.ramBuffer!;
+              fastRamSource = RamAudioSource(
+                buffer: buf,
+                contentType: fast.ext == 'webm'
+                    ? 'audio/webm'
+                    : (fast.ext == 'mp3' ? 'audio/mpeg' : 'audio/mp4'),
+              );
+              await openSource(fastRamSource, timeout: earlyStreamOpenTimeout);
+              pendingExtDownload = started.done.then<File?>((f) {
+                if (buf.isComplete) {
+                  StreamCacheManager.adoptExternalRamBuffer(videoId, buf);
+                }
+                return f;
+              });
+            } else if (started.localPath != null) {
+              fastGrowingSource = GrowingFileAudioSource(
+                path: started.localPath!,
+                done: started.done.then((_) {}, onError: (_) {}),
+                expectedLength: started.expectedLength,
+                contentType: fast.ext == 'webm'
+                    ? 'audio/webm'
+                    : (fast.ext == 'mp3' ? 'audio/mpeg' : 'audio/mp4'),
+              );
+              await openSource(
+                fastGrowingSource,
+                timeout: earlyStreamOpenTimeout,
+              );
+              pendingExtDownload = started.done.then<File?>((file) async {
+                if (file != null) {
+                  await StreamCacheManager.adoptExternalCachedFile(
+                    videoId,
+                    file,
+                  );
+                }
+                return file;
+              });
+            } else {
+              throw StateError('headered audio stream produced no source');
+            }
           }
           if (isStale()) {
             fastRamSource?.close();
+            if (fastGrowingSource != null) {
+              unawaited(fastGrowingSource.close());
+            }
             return const StreamResolutionSuperseded();
           }
           onMetadata(
@@ -321,6 +400,7 @@ class StreamPlaybackResolver {
               elapsedMs: stopwatch.elapsedMilliseconds,
               loadedFormat: fast.ext,
               ramSource: fastRamSource,
+              growingSource: fastGrowingSource,
             ),
           );
           DebugLog.write(
@@ -328,12 +408,22 @@ class StreamPlaybackResolver {
             '"${song.title}" [$videoId] (${extEntry.kind.label})',
           );
           onOpened();
-          return StreamResolutionOpened(ramSource: fastRamSource);
+          return StreamResolutionOpened(
+            pendingDownload: pendingExtDownload,
+            ramSource: fastRamSource,
+            growingSource: fastGrowingSource,
+          );
         } on PlayerInterruptedException {
           fastRamSource?.close();
+          if (fastGrowingSource != null) {
+            unawaited(fastGrowingSource.close());
+          }
           rethrow;
         } catch (e) {
           fastRamSource?.close();
+          if (fastGrowingSource != null) {
+            unawaited(fastGrowingSource.close());
+          }
           if (isStale()) return const StreamResolutionSuperseded();
           DebugLog.write(
             '[player] Fast ${extEntry.kind.label} stream failed to open ($e); falling back to yt-dlp',
@@ -350,6 +440,7 @@ class StreamPlaybackResolver {
     final linkReady = Completer<ResolvedStream?>();
     final download = cache.ensureStreamCached(
       videoId,
+      skipFastExternal: attemptedFastExternal,
       onStreamUrl: (stream) {
         if (!linkReady.isCompleted) linkReady.complete(stream);
       },
@@ -388,71 +479,77 @@ class StreamPlaybackResolver {
               expectedLength: link.filesize,
               contentType: link.ext == 'webm' ? 'audio/webm' : 'audio/mp4',
             );
-      try {
-        final opening = openSource(
-          ramSource ??
-              growing ??
-              AudioSource.uri(Uri.parse(link.url), headers: link.headers),
-          timeout: earlyStreamOpenTimeout,
-        );
-        unawaited(opening.catchError((Object _) {}));
+      final canOpenEarly =
+          ramSource != null ||
+          growing != null ||
+          !link.headers.containsKey('Referer');
+      if (canOpenEarly) {
+        try {
+          final opening = openSource(
+            ramSource ??
+                growing ??
+                AudioSource.uri(Uri.parse(link.url), headers: link.headers),
+            timeout: earlyStreamOpenTimeout,
+          );
+          unawaited(opening.catchError((Object _) {}));
 
-        final fetchEndedEmpty = Completer<void>();
-        unawaited(
-          download.then(
-            (file) {
-              final ramReady =
-                  (ramBuffer?.isComplete ?? false) ||
-                  cache.isStreamCachedSync(videoId);
-              if (file == null && !ramReady && !fetchEndedEmpty.isCompleted) {
-                fetchEndedEmpty.complete();
-              }
-            },
-            onError: (_) {
-              if (!fetchEndedEmpty.isCompleted) fetchEndedEmpty.complete();
-            },
-          ),
-        );
-        await Future.any<void>([
-          opening,
-          fetchEndedEmpty.future.then(
-            (_) => throw StateError('the fetch ended without a file'),
-          ),
-        ]);
-        if (isStale()) {
+          final fetchEndedEmpty = Completer<void>();
+          unawaited(
+            download.then(
+              (file) {
+                final ramReady =
+                    (ramBuffer?.isComplete ?? false) ||
+                    cache.isStreamCachedSync(videoId);
+                if (file == null && !ramReady && !fetchEndedEmpty.isCompleted) {
+                  fetchEndedEmpty.complete();
+                }
+              },
+              onError: (_) {
+                if (!fetchEndedEmpty.isCompleted) fetchEndedEmpty.complete();
+              },
+            ),
+          );
+          await Future.any<void>([
+            opening,
+            fetchEndedEmpty.future.then(
+              (_) => throw StateError('the fetch ended without a file'),
+            ),
+          ]);
+          if (isStale()) {
+            if (growing != null) unawaited(growing.close());
+            ramSource?.close();
+            return const StreamResolutionSuperseded();
+          }
+          openedGrowing = growing;
+          openedRam = ramSource;
+          onMetadata(
+            StreamLoadMetadata(
+              routeType: directRouteType,
+              elapsedMs: stopwatch.elapsedMilliseconds,
+              loadedFile: null,
+              loadedFileSize:
+                  ramBuffer?.isComplete == true ? ramBuffer!.length : null,
+              loadedFormat: link.ext,
+              ramSource: ramSource,
+              growingSource: growing,
+            ),
+          );
+          onOpened();
+          streaming = true;
+          DebugLog.write(
+            '[player] STREAMING while caching (${stopwatch.elapsedMilliseconds}ms): '
+            '"${song.title}" [$videoId]',
+          );
+          unawaited(download.catchError((_) => null));
+        } catch (e) {
           if (growing != null) unawaited(growing.close());
           ramSource?.close();
-          return const StreamResolutionSuperseded();
+          if (e is PlayerInterruptedException) rethrow;
+          if (isStale()) return const StreamResolutionSuperseded();
+          DebugLog.write(
+            '[player] Early stream would not play ($e); waiting for the cached file instead',
+          );
         }
-        openedGrowing = growing;
-        openedRam = ramSource;
-        onMetadata(
-          StreamLoadMetadata(
-            routeType: directRouteType,
-            elapsedMs: stopwatch.elapsedMilliseconds,
-            loadedFile: null,
-            loadedFileSize:
-                ramBuffer?.isComplete == true ? ramBuffer!.length : null,
-            loadedFormat: link.ext,
-            ramSource: ramSource,
-            growingSource: growing,
-          ),
-        );
-        onOpened();
-        streaming = true;
-        DebugLog.write(
-          '[player] STREAMING while caching (${stopwatch.elapsedMilliseconds}ms): '
-          '"${song.title}" [$videoId]',
-        );
-        unawaited(download.catchError((_) => null));
-      } catch (e) {
-        if (growing != null) unawaited(growing.close());
-        ramSource?.close();
-        if (e is PlayerInterruptedException) rethrow;
-        if (isStale()) return const StreamResolutionSuperseded();
-        DebugLog.write(
-          '[player] Early stream would not play ($e); waiting for the cached file instead',
-        );
       }
     }
 

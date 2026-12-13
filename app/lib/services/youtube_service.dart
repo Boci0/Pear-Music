@@ -1382,10 +1382,12 @@ class YoutubeService {
         ? ArtworkService.optimizeArtworkUrl(artworkUrl)
         : null;
 
+    final isYtId =
+        videoId != null && RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(videoId);
     final urls = <String>[
       if (effectiveUrl != null && effectiveUrl.isNotEmpty) effectiveUrl,
       if (artworkUrl != null && artworkUrl.isNotEmpty && artworkUrl != effectiveUrl) artworkUrl,
-      if (videoId != null && videoId.isNotEmpty) ...[
+      if (isYtId) ...[
         'https://i.ytimg.com/vi/$videoId/sddefault.jpg',
         'https://i.ytimg.com/vi/$videoId/hqdefault.jpg',
         'https://i.ytimg.com/vi/$videoId/mqdefault.jpg',
@@ -1402,6 +1404,10 @@ class YoutubeService {
         final req = await client
             .getUrl(Uri.parse(u))
             .timeout(const Duration(seconds: 5));
+        final headers = ArtworkService.imageHeadersForUrl(u);
+        headers?.forEach(
+          (k, v) => req.headers.set(k, v, preserveHeaderCase: true),
+        );
         req.followRedirects = true;
         req.maxRedirects = 5;
         final resp = await req.close().timeout(const Duration(seconds: 5));

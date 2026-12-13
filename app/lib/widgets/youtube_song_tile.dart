@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../controllers/app_controller.dart';
+import '../services/external_source_service.dart';
 import '../services/stream_cache_manager.dart';
 import '../services/video_service.dart';
 import '../services/youtube_search_service.dart';
@@ -138,7 +139,8 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
                   ? null
                   : () => run(() => _downloadToLibrary(context, controller)),
             ),
-            if (VideoService.canImportVideoFiles)
+            if (VideoService.canImportVideoFiles &&
+                ExternalSourceService.supportsVideo(widget.result.videoId))
               PearSheetRow(
                 label: 'Download video (${_videoHeight(controller)}p)',
                 detail: 'A larger file that plays its own picture',
@@ -205,7 +207,9 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
           'Download audio',
           separatorBefore: true,
         ),
-      if (!_isDownloading && VideoService.canImportVideoFiles)
+      if (!_isDownloading &&
+          VideoService.canImportVideoFiles &&
+          ExternalSourceService.supportsVideo(widget.result.videoId))
         PearMenuEntry(
           'download_video',
           'Download video (${_videoHeight(controller)}p)',

@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../../controllers/app_controller.dart';
 import '../../models/song.dart';
 import '../../services/artwork_palette.dart';
+import '../../services/external_source_service.dart';
 import '../../services/lyrics_display.dart';
 import '../../services/player_service.dart';
 import '../../services/screen_awake.dart';
@@ -509,10 +510,19 @@ class StageSongInfo extends StatelessWidget {
     final theme = Theme.of(context);
     final muted = Colors.white.withValues(alpha: 0.55);
     final isStream = song.sourceDeviceId == 'stream';
-    // The artist, or the connection while a stream starts.
+    final isExternal = isStream && ExternalSourceService.isExternalId(song.id);
+    final extSource = isExternal
+        ? ExternalSourceService.sourceLabelForId(song.id)
+        : '';
+    final rawArtist = song.artist ?? '';
+    final extSubtitle = rawArtist.isEmpty ||
+            rawArtist.toLowerCase() == extSource.toLowerCase()
+        ? extSource
+        : '$extSource · $rawArtist';
+    // The artist (plus external source tag), or the connection while a stream starts.
     final subtitle = isStream && connecting
         ? 'Connecting...'
-        : (song.artist ?? '');
+        : (isExternal ? extSubtitle : rawArtist);
 
     return Row(
       crossAxisAlignment: compact

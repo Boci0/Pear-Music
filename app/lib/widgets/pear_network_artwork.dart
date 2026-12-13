@@ -101,12 +101,13 @@ class _PearNetworkArtworkState extends State<PearNetworkArtwork> {
     final currentUrl = _candidates[currentAttempt];
     return Image.network(
       currentUrl,
-      key: ValueKey('pear_art_${widget.videoId ?? ''}_$currentAttempt'),
+      key: ValueKey('pear_art_${widget.videoId ?? widget.url ?? ''}_$currentAttempt'),
       headers: ArtworkService.imageHeadersForUrl(currentUrl),
       width: widget.width,
       height: widget.height,
       cacheWidth: widget.cacheWidth,
       fit: widget.fit,
+      filterQuality: FilterQuality.low,
       gaplessPlayback: true,
       loadingBuilder: (_, child, progress) =>
           progress == null ? child : widget.placeholder,

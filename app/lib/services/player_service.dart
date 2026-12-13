@@ -15,6 +15,7 @@ import 'artwork_palette.dart';
 import 'artwork_service.dart';
 import 'debug_log.dart';
 import 'equalizer.dart';
+import 'external_source_service.dart';
 import 'growing_file_audio_source.dart';
 import 'history_service.dart';
 import 'identity_service.dart';
@@ -451,13 +452,14 @@ class PlayerService extends ChangeNotifier with
     StreamFetchFailure? failure,
     Song song,
   ) {
+    final source = ExternalSourceService.sourceLabelForId(song.id);
     switch (failure?.kind) {
       case StreamFetchFailureKind.blocked:
         return PlaybackError(
           song: song,
           kind: StreamFetchFailureKind.blocked,
-          label: 'YouTube blocked this request. Tap play to retry.',
-          message: 'Couldn\'t play "${song.title}": YouTube refused the '
+          label: '$source blocked this request. Tap play to retry.',
+          message: 'Couldn\'t play "${song.title}": $source refused the '
               'request (blocked or bot check). This is usually temporary, '
               'tap play to retry.',
         );
@@ -483,7 +485,7 @@ class PlayerService extends ChangeNotifier with
           song: song,
           kind: StreamFetchFailureKind.runtime,
           label: 'yt-dlp needs Deno to play this. See Settings.',
-          message: 'Couldn\'t play "${song.title}": YouTube now needs a '
+          message: 'Couldn\'t play "${song.title}": $source now needs a '
               'JavaScript runtime for this video and none is installed. '
               'Install Deno with: winget install DenoLand.Deno, then tap '
               'play to retry. Settings > Audio engine shows its status.',
@@ -498,10 +500,10 @@ class PlayerService extends ChangeNotifier with
               : 'yt-dlp is out of date. Tap play to retry.',
           message: onPhone
               ? 'Couldn\'t play "${song.title}": the built-in audio engine no '
-                  'longer understands YouTube. Updating Pear Music brings a '
+                  'longer understands $source. Updating Pear Music brings a '
                   'newer one.'
               : 'Couldn\'t play "${song.title}": yt-dlp no longer understands '
-                  'YouTube. The app is checking for a newer signed copy. If '
+                  '$source. The app is checking for a newer signed copy. If '
                   'that does not fix it, open Settings > Audio engine to '
                   'update, import a bundle, or choose your own yt-dlp.',
         );
@@ -509,8 +511,8 @@ class PlayerService extends ChangeNotifier with
         return PlaybackError(
           song: song,
           kind: StreamFetchFailureKind.unavailable,
-          label: 'This video is unavailable on YouTube.',
-          message: '"${song.title}" is unavailable on YouTube and was '
+          label: 'This track is unavailable on $source.',
+          message: '"${song.title}" is unavailable on $source and was '
               'skipped.',
         );
       case StreamFetchFailureKind.unknown:

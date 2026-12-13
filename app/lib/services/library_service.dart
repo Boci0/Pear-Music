@@ -66,9 +66,27 @@ class LibraryService extends ChangeNotifier {
     return a == null || a.isEmpty ? null : a;
   }
 
+  static final RegExp _extTrackIdPattern =
+      RegExp(r'^ext_[a-z]+_[a-f0-9]{8,}$');
+  static final RegExp _bracketExtTrackId =
+      RegExp(r'\[(ext_[a-z]+_[a-f0-9]{8,})\]');
+
+  static String? _extractExternalTrackId(String text) {
+    final m = _bracketExtTrackId.firstMatch(text);
+    if (m != null) return m.group(1);
+    if (text.startsWith('stream_ext_')) {
+      final sub = text.substring(7);
+      if (_extTrackIdPattern.hasMatch(sub)) return sub;
+    }
+    if (_extTrackIdPattern.hasMatch(text)) return text;
+    return null;
+  }
+
   static Iterable<String> _videoIdsFor(Song s) {
-    final fromFile = RecommendationService.extractVideoId(s.fileName);
-    final fromId = RecommendationService.extractVideoId(s.id);
+    final fromFile = RecommendationService.extractVideoId(s.fileName) ??
+        _extractExternalTrackId(s.fileName);
+    final fromId = RecommendationService.extractVideoId(s.id) ??
+        _extractExternalTrackId(s.id);
     if (fromFile != null && fromId != null && fromFile != fromId) {
       return [fromFile, fromId];
     }
@@ -946,7 +964,10 @@ class LibraryService extends ChangeNotifier {
     final m = RegExp(r'\[([a-zA-Z0-9_-]{11})\]').firstMatch(file.path);
     final rawBase = p.basenameWithoutExtension(file.path);
     final videoId = m?.group(1) ??
-        (rawBase.length == 11 && RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(rawBase) ? rawBase : null);
+        (rawBase.length == 11 && RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(rawBase)
+            ? rawBase
+            : _extractExternalTrackId(rawBase) ??
+                _extractExternalTrackId(file.path));
     final fileName = videoId != null ? '$id [$videoId]$ext' : '$id$ext';
     await file.copy(p.join(_libraryDir!.path, fileName));
 

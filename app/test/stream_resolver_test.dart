@@ -47,6 +47,7 @@ class _FakeCachePort extends StreamCachePort {
   @override
   Future<File?> ensureStreamCached(
     String videoId, {
+    bool skipFastExternal = false,
     void Function(ResolvedStream stream)? onStreamUrl,
   }) async {
     onEnsure?.call(onStreamUrl);

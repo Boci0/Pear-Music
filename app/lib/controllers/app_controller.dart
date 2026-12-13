@@ -534,14 +534,14 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
       final String target;
       if (song.sourceDeviceId == 'stream' || song.id.startsWith('stream_')) {
         final videoId = song.id.replaceFirst('stream_', '');
-        target = 'https://www.youtube.com/watch?v=$videoId';
+        target = StreamCacheManager.resolveTargetUrl(videoId);
       } else {
-        // Link-added downloads keep their YouTube link so the playlist
+        // Link-added downloads keep their source link so the playlist
         // still resolves on another device; disk files use their portable
         // file name.
         final videoId = LibraryProfile.videoIdOf(song);
         target = videoId != null
-            ? 'https://www.youtube.com/watch?v=$videoId'
+            ? StreamCacheManager.resolveTargetUrl(videoId)
             : song.fileName;
       }
       entries.add((title: song.title, target: target));
@@ -1070,7 +1070,7 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
               'Fetching ${i + 1} of ${todo.length}: $label',
             ));
           }
-          final url = 'https://www.youtube.com/watch?v=${entry.videoId}';
+          final url = StreamCacheManager.resolveTargetUrl(entry.videoId);
           try {
             final song = await (isAndroid
                 ? youtube.scrapeAndAddWithEmbeddedYtDlp(library, url,
@@ -1331,7 +1331,7 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     if (s.contains('403') ||
         s.contains('forbidden') ||
         s.contains('sign in to confirm')) {
-      return 'YouTube blocked this request (it may ask for verification). '
+      return 'The source blocked this request (it may ask for verification). '
           'Wait a while and try again.';
     }
     return 'Download failed: $e';

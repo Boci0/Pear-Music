@@ -6,12 +6,12 @@ import 'package:flutter/material.dart';
 import '../../controllers/app_controller.dart';
 import '../../models/song.dart';
 import '../../services/artwork_palette.dart';
-import '../../services/artwork_service.dart';
 import '../../services/player_service.dart';
 import '../../theme/glass.dart';
 import '../../theme/tokens.dart';
 import '../live_badge.dart';
 import '../pear_empty_state.dart';
+import '../pear_network_artwork.dart';
 import '../tactile_button.dart';
 
 /// Height of one queue row including its vertical padding. The list's
@@ -1264,15 +1264,13 @@ class _QueueArtworkThumbnailState extends State<_QueueArtworkThumbnail> {
     if (isNetwork) {
       return ClipRRect(
         borderRadius: PearRadius.thumbAll,
-        child: Image.network(
-          ArtworkService.optimizeArtworkUrl(art),
+        child: PearNetworkArtwork(
+          url: art,
+          videoId: widget.song.id,
           width: 44,
           height: 44,
           cacheWidth: 96,
-          
-          fit: BoxFit.cover,
-          gaplessPlayback: true,
-          errorBuilder: (_, _, _) => _placeholder(),
+          placeholder: _placeholder(),
         ),
       );
     }

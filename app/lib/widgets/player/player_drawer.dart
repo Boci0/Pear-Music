@@ -8,9 +8,9 @@ import '../../controllers/app_controller.dart';
 import '../../models/playlist.dart';
 import '../../models/song.dart';
 import '../../services/artwork_palette.dart';
-import '../../services/artwork_service.dart';
 import '../../services/player_service.dart';
 import '../../services/stream_cache_manager.dart';
+import '../pear_network_artwork.dart';
 
 /// Mobile drawer: view Playing Queue or browse Playlists + Songs.
 class PlayerDrawer extends StatefulWidget {
@@ -244,16 +244,13 @@ class _PlayerDrawerState extends State<PlayerDrawer> {
             final artworkWidget = isNetwork
                 ? ClipRRect(
                     borderRadius: BorderRadius.circular(PearGlassTokens.r(6)),
-                    child: Image.network(
-                      ArtworkService.optimizeArtworkUrl(song.artwork!),
+                    child: PearNetworkArtwork(
+                      url: song.artwork,
+                      videoId: song.id,
                       width: 36,
                       height: 36,
                       cacheWidth: 108,
-                      
-                      fit: BoxFit.cover,
-                      alignment: Alignment.center,
-                      errorBuilder: (_, _, _) =>
-                          _iconPlaceholder(isCurrent, scheme),
+                      placeholder: _iconPlaceholder(isCurrent, scheme),
                     ),
                   )
                 : FutureBuilder<Uint8List?>(

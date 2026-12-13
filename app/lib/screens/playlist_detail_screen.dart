@@ -8,10 +8,10 @@ import '../controllers/app_controller.dart';
 import '../models/playlist.dart';
 import '../models/song.dart';
 import '../services/artwork_palette.dart';
-import '../services/artwork_service.dart';
 import '../theme/glass.dart';
 import '../theme/tokens.dart';
 import '../widgets/pear_app_bar.dart';
+import '../widgets/pear_network_artwork.dart';
 import '../widgets/tactile_button.dart';
 
 /// Shows the songs in one playlist: play all, play a specific song in the
@@ -417,15 +417,14 @@ class _SongRow extends StatelessWidget {
     if (isNetwork) {
       artworkWidget = ClipRRect(
         borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-        child: Image.network(
-          ArtworkService.optimizeArtworkUrl(song.artwork!),
+        child: PearNetworkArtwork(
           key: ValueKey('pl_net_${song.id}'),
+          url: song.artwork,
+          videoId: song.id,
           width: PearRow.cover,
           height: PearRow.cover,
           cacheWidth: 96,
-          fit: BoxFit.cover,
-          gaplessPlayback: true,
-          errorBuilder: (_, _, _) => _placeholder(theme.colorScheme),
+          placeholder: _placeholder(theme.colorScheme),
         ),
       );
     } else if (initialBytes != null && initialBytes.isNotEmpty) {
@@ -961,12 +960,11 @@ class _PlaylistCover extends StatelessWidget {
     if (s == null) {
       image = blank;
     } else if (s.artwork?.startsWith('http') ?? false) {
-      image = Image.network(
-        ArtworkService.optimizeArtworkUrl(s.artwork!),
+      image = PearNetworkArtwork(
+        url: s.artwork,
+        videoId: s.id,
         cacheWidth: cacheWidth,
-        fit: BoxFit.cover,
-        gaplessPlayback: true,
-        errorBuilder: (_, _, _) => blank,
+        placeholder: blank,
       );
     } else {
       image = FutureBuilder<Uint8List?>(

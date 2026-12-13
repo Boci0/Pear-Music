@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -5,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../controllers/app_controller.dart';
 import '../services/recommendation_service.dart';
+import '../services/stream_cache_manager.dart';
 import '../services/youtube_search_service.dart';
 import '../theme/glass.dart';
 import '../theme/tokens.dart';
@@ -152,7 +154,7 @@ class ExploreDiscoveryView extends StatelessWidget {
           ),
         );
 
-    if (isSearching) {
+    if (isSearching && results.isEmpty) {
       return [
         boxed(const ExploreStatePanel(
           loading: true,
@@ -175,6 +177,13 @@ class ExploreDiscoveryView extends StatelessWidget {
     if (results.isNotEmpty) {
       return [
         boxed(ExploreSectionHeader('Results', count: results.length)),
+        if (isSearching)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(side, 8, side, 0),
+              child: const LinearProgressIndicator(minHeight: 2),
+            ),
+          ),
         _rows(results, wide, numbered: false),
       ];
     }
@@ -555,7 +564,7 @@ class ExploreShelf extends StatelessWidget {
   }
 }
 
-class ExploreCard extends StatelessWidget {
+class ExploreCard extends StatefulWidget {
   const ExploreCard({
     super.key,
     required this.result,
@@ -568,7 +577,33 @@ class ExploreCard extends StatelessWidget {
   final bool isCurrent;
 
   @override
+  State<ExploreCard> createState() => _ExploreCardState();
+}
+
+class _ExploreCardState extends State<ExploreCard> {
+  static const Duration _hoverDwell = Duration(milliseconds: 250);
+  Timer? _hoverTimer;
+
+  void _onHover(bool hovering) {
+    _hoverTimer?.cancel();
+    if (!hovering) return;
+    final videoId = widget.result.videoId;
+    _hoverTimer = Timer(_hoverDwell, () {
+      unawaited(StreamCacheManager.prefetchLink(videoId));
+    });
+  }
+
+  @override
+  void dispose() {
+    _hoverTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final result = widget.result;
+    final size = widget.size;
+    final isCurrent = widget.isCurrent;
     final theme = Theme.of(context);
     final accent = theme.colorScheme.primary;
     final radius = BorderRadius.circular(8);
@@ -589,8 +624,11 @@ class ExploreCard extends StatelessWidget {
       child: InkWell(
         mouseCursor: WidgetStateMouseCursor.clickable,
         borderRadius: radius,
-        onTap: () =>
-            context.read<AppController>().player.startRadio(result.toSong()),
+        onHover: _onHover,
+        onTap: () {
+          _hoverTimer?.cancel();
+          context.read<AppController>().player.startRadio(result.toSong());
+        },
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,

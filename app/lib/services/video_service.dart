@@ -12,6 +12,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import '../models/song.dart';
 import 'debug_log.dart';
+import 'external_source_service.dart';
 import 'identity_service.dart';
 import 'innertube_audio_engine.dart';
 import 'library_service.dart';
@@ -176,7 +177,7 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
 
   /// The picture waits for this much buffer ahead of the sound before it
   /// starts, so it does not begin by stalling.
-  static const Duration prerollLead = Duration(seconds: 5);
+  static const Duration prerollLead = Duration(seconds: 3);
 
   /// ...but not longer than this; then it starts if a little is buffered, or
   /// the quality steps down if almost nothing is.
@@ -294,12 +295,16 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
       streamVideoId(song) ??
       (videoExtensions.contains(song.extension) ? null : downloadVideoId(song));
 
-  static bool mayHaveVideo(Song song) =>
-      !song.isLive &&
-      (streamVideoId(song) != null ||
-          (song.sourceDeviceId != 'stream' &&
-              videoExtensions.contains(song.extension)) ||
-          downloadVideoId(song) != null);
+  static bool mayHaveVideo(Song song) {
+    if (song.isLive) return false;
+    final streamId = streamVideoId(song);
+    if (streamId != null) return ExternalSourceService.supportsVideo(streamId);
+    if (song.sourceDeviceId != 'stream' &&
+        videoExtensions.contains(song.extension)) {
+      return true;
+    }
+    return downloadVideoId(song) != null;
+  }
 
   @visibleForTesting
   static bool needsSeek(
@@ -868,10 +873,15 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
       notifyListeners();
     }
 
+    final streamId = pictureStreamId(song);
+    final sourceName = streamId != null
+        ? ExternalSourceService.sourceLabelForId(streamId)
+        : 'The source';
+
     try {
       final Media media;
-      final streamId = pictureStreamId(song);
       if (streamId != null) {
+        final isExternal = ExternalSourceService.isExternalId(streamId);
         final maxHeight = await _maxHeight();
         Future<({String url, Map<String, String> headers})?> ytDlp() async {
           final l = await StreamCacheManager.resolveVideoLink(
@@ -895,42 +905,73 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
             maxHeight <= link.cap &&
             rung(link) != null;
         if (!cached) {
-          // The fast engine's one lookup first; yt-dlp when it is resting
-          // after a block or has nothing for this video.
-          try {
-            final base = debugPictureBase;
-            final ladder = base != null && streamId == _debugPictureId
-                ? [
-                    for (final h in _rungs)
-                      if (h <= maxHeight)
-                        InnerTubeVideoLink(url: '$base/v$h.mp4', height: h),
-                  ]
-                : await InnerTubeAudioEngine.videoLinks(
-                    streamId,
-                    maxHeight: maxHeight,
-                  );
-            link = (
-              url: ladder.first.url,
-              headers: InnerTubeAudioEngine.videoHeaders,
-              height: ladder.first.height,
-              cap: maxHeight,
-              ladder: ladder,
-              at: DateTime.now(),
+          if (isExternal) {
+            final extVideo = await ExternalSourceService.resolveFastVideoLinks(
+              streamId,
+              maxHeight: maxHeight,
             );
-          } on InnerTubeFailure catch (e) {
-            DebugLog.write(
-              '[video] fast lookup said "${e.message}", using yt-dlp',
-            );
-            final l = await ytDlp();
-            if (l == null) throw InnerTubeFailure('no picture link');
-            link = (
-              url: l.url,
-              headers: l.headers,
-              height: maxHeight,
-              cap: maxHeight,
-              ladder: [InnerTubeVideoLink(url: l.url, height: maxHeight)],
-              at: DateTime.now(),
-            );
+            if (extVideo != null && extVideo.ladder.isNotEmpty) {
+              link = (
+                url: extVideo.ladder.first.url,
+                headers: extVideo.headers,
+                height: extVideo.ladder.first.height,
+                cap: maxHeight,
+                ladder: extVideo.ladder,
+                at: DateTime.now(),
+              );
+            } else {
+              DebugLog.write(
+                '[video] fast $sourceName lookup returned no picture link, using yt-dlp',
+              );
+              final l = await ytDlp();
+              if (l == null) throw InnerTubeFailure('no picture link');
+              link = (
+                url: l.url,
+                headers: l.headers,
+                height: maxHeight,
+                cap: maxHeight,
+                ladder: [InnerTubeVideoLink(url: l.url, height: maxHeight)],
+                at: DateTime.now(),
+              );
+            }
+          } else {
+            // The fast engine's one lookup first; yt-dlp when it is resting
+            // after a block or has nothing for this video.
+            try {
+              final base = debugPictureBase;
+              final ladder = base != null && streamId == _debugPictureId
+                  ? [
+                      for (final h in _rungs)
+                        if (h <= maxHeight)
+                          InnerTubeVideoLink(url: '$base/v$h.mp4', height: h),
+                    ]
+                  : await InnerTubeAudioEngine.videoLinks(
+                      streamId,
+                      maxHeight: maxHeight,
+                    );
+              link = (
+                url: ladder.first.url,
+                headers: InnerTubeAudioEngine.videoHeaders,
+                height: ladder.first.height,
+                cap: maxHeight,
+                ladder: ladder,
+                at: DateTime.now(),
+              );
+            } on InnerTubeFailure catch (e) {
+              DebugLog.write(
+                '[video] fast lookup said "${e.message}", using yt-dlp',
+              );
+              final l = await ytDlp();
+              if (l == null) throw InnerTubeFailure('no picture link');
+              link = (
+                url: l.url,
+                headers: l.headers,
+                height: maxHeight,
+                cap: maxHeight,
+                ladder: [InnerTubeVideoLink(url: l.url, height: maxHeight)],
+                at: DateTime.now(),
+              );
+            }
           }
           final now = DateTime.now();
           _links.removeWhere((_, l) => now.difference(l.at) >= _linkLife);
@@ -955,6 +996,7 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
         final local = await VideoRelay.serve(
           link.url,
           headers: link.headers,
+          client: isExternal ? ExternalSourceService.createVideoHttpClient() : null,
           relink: ytDlp,
         );
         final startAt = _player.position ?? Duration.zero;
@@ -1013,7 +1055,7 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
         if (streamId != null) {
           // A stream always has a picture: it did not arrive.
           DebugLog.write('[video] the picture of ${song.title} did not start');
-          giveUp('The video did not start. YouTube may be refusing right now.');
+          giveUp('The video did not start. $sourceName may be refusing right now.');
         } else {
           DebugLog.write('[video] ${song.title} has no video track');
           _recordNoPicture(song.id);
@@ -1101,7 +1143,7 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
     } catch (e) {
       DebugLog.write('[video] could not open the video for ${song.title}: $e');
       if (token == _token) {
-        giveUp('Could not get the video. YouTube may be refusing right now.');
+        giveUp('Could not get the video. $sourceName may be refusing right now.');
       }
     }
   }

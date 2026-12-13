@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:peerm_app/controllers/app_controller.dart';
+import 'package:peerm_app/models/song.dart';
 import 'package:peerm_app/screens/settings_screen.dart';
+import 'package:peerm_app/services/artwork_palette.dart';
 import 'package:peerm_app/services/artwork_service.dart';
 import 'package:peerm_app/services/external_source_service.dart';
 import 'package:peerm_app/services/identity_service.dart';
@@ -566,7 +568,424 @@ void main() {
       'https://www.bilibili.com/video/BV1pc411X769',
     );
   });
+
+  test('supportsVideo enables YouTube and Bilibili and disables audio-only sources', () {
+    expect(ExternalSourceService.supportsVideo('dQw4w9WgXcQ'), isTrue);
+    expect(ExternalSourceService.supportsVideo('stream_dQw4w9WgXcQ'), isTrue);
+    expect(ExternalSourceService.supportsVideo('ext_bili_1234567890ab'), isTrue);
+    expect(ExternalSourceService.supportsVideo('stream_ext_bili_1234567890ab'), isTrue);
+    expect(ExternalSourceService.supportsVideo('ext_sc_1234567890ab'), isFalse);
+    expect(ExternalSourceService.supportsVideo('ext_bc_1234567890ab'), isFalse);
+    expect(ExternalSourceService.supportsVideo('ext_url_1234567890ab'), isFalse);
+    expect(ExternalSourceService.supportsVideo('ext_sp_1234567890ab'), isFalse);
+  });
+
+  test('parseBilibiliPlayUrlVideoJson prefers AVC/H.264, respects maxHeight, and sorts tallest first', () {
+    final payload = jsonEncode({
+      'code': 0,
+      'data': {
+        'dash': {
+          'video': [
+            {'height': 1080, 'codecid': 7, 'codecs': 'avc1.640028', 'baseUrl': 'https://cdn.bili.example/1080_avc.m4s'},
+            {'height': 720, 'codecid': 12, 'codecs': 'hev1.1.6.L120.90', 'baseUrl': 'https://cdn.bili.example/720_hevc.m4s'},
+            {'height': 720, 'codecid': 7, 'codecs': 'avc1.64001f', 'baseUrl': 'https://cdn.bili.example/720_avc.m4s'},
+            {'height': 480, 'codecid': 7, 'codecs': 'avc1.4d401e', 'baseUrl': 'https://cdn.bili.example/480_avc.m4s'},
+          ],
+        },
+      },
+    });
+    final ladder = ExternalSourceService.parseBilibiliPlayUrlVideoJson(
+      payload,
+      maxHeight: 720,
+    );
+    expect(ladder.map((v) => v.height), [720, 480]);
+    expect(ladder.first.url, 'https://cdn.bili.example/720_avc.m4s');
+
+    // Falls back to lowest available rung when all streams exceed maxHeight.
+    final fallbackOnly = ExternalSourceService.parseBilibiliPlayUrlVideoJson(
+      payload,
+      maxHeight: 360,
+    );
+    expect(fallbackOnly.map((v) => v.height), [480]);
+  });
+
+  test('resolveFastVideoLinks reuses cached Bilibili playurl from audio resolution in 0 extra requests', () async {
+    final entry = ExternalSourceService.register(
+      kind: ExternalSourceKind.bilibili,
+      url: 'https://www.bilibili.com/video/BV1pc411X769',
+    );
+    var hits = 0;
+    ExternalSourceService.debugFetchText = (uri) async {
+      hits++;
+      if (uri.path.contains('pagelist')) {
+        return jsonEncode({
+          'code': 0,
+          'data': [
+            {'cid': 99887766},
+          ],
+        });
+      }
+      return jsonEncode({
+        'code': 0,
+        'data': {
+          'dash': {
+            'audio': [
+              {'bandwidth': 192000, 'baseUrl': 'https://cdn.bili.example/audio.m4s'},
+            ],
+            'video': [
+              {'height': 1080, 'codecid': 7, 'baseUrl': 'https://cdn.bili.example/v1080.m4s'},
+              {'height': 720, 'codecid': 7, 'baseUrl': 'https://cdn.bili.example/v720.m4s'},
+              {'height': 480, 'codecid': 7, 'baseUrl': 'https://cdn.bili.example/v480.m4s'},
+            ],
+          },
+        },
+      });
+    };
+
+    final audio = await ExternalSourceService.resolveFastStream(entry.id);
+    expect(audio?.url, 'https://cdn.bili.example/audio.m4s');
+    expect(hits, 2); // pagelist + playurl
+
+    final video = await ExternalSourceService.resolveFastVideoLinks(
+      entry.id,
+      maxHeight: 720,
+    );
+    expect(video, isNotNull);
+    expect(video!.ladder.map((v) => v.height), [720, 480]);
+    expect(video.headers['Referer'], 'https://www.bilibili.com/');
+    expect(hits, 2); // zero extra requests
+  });
+
+  test('attachPersistence restores persisted Bilibili cookie and SoundCloud client_id across restarts', () async {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    SharedPreferences.setMockInitialValues({
+      'peerm_ext_bili_cookie': 'buvid3=persisted_b3',
+      'peerm_ext_bili_cookie_ts': nowMs,
+      'peerm_ext_sc_client_id': 'persisted_sc_client_id_123456',
+      'peerm_ext_sc_client_id_ts': nowMs,
+    });
+    final prefs = await SharedPreferences.getInstance();
+    ExternalSourceService.attachPersistence(prefs);
+
+    var scCalled = false;
+    ExternalSourceService.debugFetchText = (uri) async {
+      if (uri.host == 'api-v2.soundcloud.com') {
+        scCalled = true;
+        expect(uri.queryParameters['client_id'], 'persisted_sc_client_id_123456');
+        return jsonEncode({'collection': []});
+      }
+      return null;
+    };
+    ExternalSourceService.soundcloudEnabled = true;
+    await ExternalSourceService.searchEnabledSources('lofi');
+    expect(scCalled, isTrue);
+  });
+
+  test('ArtworkService and ArtworkPalette resize Bilibili and SoundCloud thumbnails without breaking lossless fallback', () {
+    final biliCandidates = ArtworkService.thumbnailCandidates(
+      'http://i0.hdslb.com/bfs/archive/sample.jpg',
+    );
+    expect(biliCandidates, [
+      'https://i0.hdslb.com/bfs/archive/sample.jpg@480w_300h_1c.webp',
+      'https://i0.hdslb.com/bfs/archive/sample.jpg',
+      'http://i0.hdslb.com/bfs/archive/sample.jpg',
+    ]);
+    expect(
+      ArtworkPalette.microThumbnailUrl('https://i0.hdslb.com/bfs/archive/sample.jpg'),
+      'https://i0.hdslb.com/bfs/archive/sample.jpg@120w_120h_1c.webp',
+    );
+    expect(
+      ArtworkPalette.microThumbnailUrl('https://i1.sndcdn.com/artworks-abc-t500x500.jpg'),
+      'https://i1.sndcdn.com/artworks-abc-t120x120.jpg',
+    );
+  });
+
+  test('PlayerService.describeStreamFailure uses external source label instead of YouTube', () {
+    final biliSong = Song(
+      id: 'stream_ext_bili_1234567890ab',
+      title: 'Bili Track',
+      fileName: 'bili.m4a',
+      size: 0,
+      checksum: 'stream_ext_bili_1234567890ab',
+      sourceDeviceId: 'stream',
+      addedAt: DateTime(2026),
+    );
+    final described = PlayerService.describeStreamFailure(
+      const StreamFetchFailure(
+        videoId: 'ext_bili_1234567890ab',
+        kind: StreamFetchFailureKind.blocked,
+        detail: 'HTTP 403',
+      ),
+      biliSong,
+    );
+    expect(described.label, contains('Bilibili'));
+    expect(described.label, isNot(contains('YouTube')));
+    expect(described.message, contains('Bilibili'));
+    expect(described.message, isNot(contains('YouTube')));
+  });
+
+  test('parseBilibiliAudioMirrors prefers Akamai CDN and compact <=220kbps streams', () {
+    final payload = jsonEncode({
+      'code': 0,
+      'data': {
+        'dash': {
+          'audio': [
+            {
+              'bandwidth': 192000,
+              'baseUrl': 'https://upos-sz-mirrorcosov.bilivideo.com/compact.m4s',
+              'backupUrl': [
+                'https://upos-hz-mirrorakam.akamaized.net/compact_akam.m4s',
+              ],
+            },
+            {
+              'bandwidth': 512000,
+              'baseUrl': 'https://upos-sz-mirrorcosov.bilivideo.com/hires.m4s',
+            },
+          ],
+        },
+      },
+    });
+    final mirrors = ExternalSourceService.parseBilibiliAudioMirrors(payload);
+    expect(mirrors, [
+      'https://upos-hz-mirrorakam.akamaized.net/compact_akam.m4s',
+      'https://upos-sz-mirrorcosov.bilivideo.com/compact.m4s',
+    ]);
+  });
+
+  test('resolveFastVideoLinks sends try_look=1 and returns 1080p/720p H.264 rungs with Akamai first', () async {
+    final entry = ExternalSourceService.register(
+      kind: ExternalSourceKind.bilibili,
+      url: 'https://www.bilibili.com/video/BV1GJ411x7h7',
+    );
+    Uri? playUrlUri;
+    ExternalSourceService.debugFetchText = (uri) async {
+      if (uri.path.contains('pagelist')) {
+        return jsonEncode({
+          'code': 0,
+          'data': [
+            {'cid': 11223344},
+          ],
+        });
+      }
+      playUrlUri = uri;
+      return jsonEncode({
+        'code': 0,
+        'data': {
+          'dash': {
+            'video': [
+              {
+                'height': 1080,
+                'codecid': 7,
+                'baseUrl': 'https://upos-sz-mirrorcosov.bilivideo.com/1080.m4s',
+                'backupUrl': ['https://upos-hz-mirrorakam.akamaized.net/1080_akam.m4s'],
+              },
+              {
+                'height': 720,
+                'codecid': 7,
+                'baseUrl': 'https://upos-hz-mirrorakam.akamaized.net/720_akam.m4s',
+              },
+            ],
+          },
+        },
+      });
+    };
+
+    final video = await ExternalSourceService.resolveFastVideoLinks(
+      entry.id,
+      maxHeight: 1080,
+    );
+    expect(playUrlUri?.queryParameters['try_look'], '1');
+    expect(video, isNotNull);
+    expect(video!.ladder.map((v) => v.height), [1080, 720]);
+    expect(
+      video.ladder.first.url,
+      'https://upos-hz-mirrorakam.akamaized.net/1080_akam.m4s',
+    );
+  });
+
+  test('parseHlsVodSegments extracts init.mp4 and ordered segment URIs', () {
+    const m3u8 = '''
+#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-MAP:URI="init.mp4?tok=1"
+#EXTINF:10.0,
+data000.m4s?tok=1
+#EXTINF:10.0,
+https://cdn.example/data001.m4s
+''';
+    final parsed = ExternalSourceService.parseHlsVodSegments(
+      m3u8,
+      Uri.parse('https://playback.soundcloud.cloud/abc/playlist.m3u8'),
+    );
+    expect(parsed.initUrl, 'https://playback.soundcloud.cloud/abc/init.mp4?tok=1');
+    expect(parsed.segmentUrls, [
+      'https://playback.soundcloud.cloud/abc/data000.m4s?tok=1',
+      'https://cdn.example/data001.m4s',
+    ]);
+  });
+
+  test('parseSoundCloudSearchJson prefers audio/mp4 HLS over 404 audio/mpegurl', () {
+    final payload = jsonEncode({
+      'collection': [
+        {
+          'permalink_url': 'https://soundcloud.com/act/hls-only',
+          'title': 'HLS Track',
+          'duration': 180000,
+          'track_authorization': 'auth-hls',
+          'user': {'username': 'ActHls'},
+          'media': {
+            'transcodings': [
+              {
+                'url': 'https://api-v2.soundcloud.com/media/1/abr_sq/hls',
+                'preset': 'abr_sq',
+                'format': {'protocol': 'hls', 'mime_type': 'audio/mpegurl'},
+              },
+              {
+                'url': 'https://api-v2.soundcloud.com/media/1/aac_96k/hls',
+                'preset': 'aac_96k',
+                'format': {'protocol': 'hls', 'mime_type': 'audio/mp4; codecs="mp4a.40.2"'},
+              },
+              {
+                'url': 'https://api-v2.soundcloud.com/media/1/aac_160k/hls',
+                'preset': 'aac_160k',
+                'format': {'protocol': 'hls', 'mime_type': 'audio/mp4; codecs="mp4a.40.2"'},
+              },
+            ],
+          },
+        },
+      ],
+    });
+    final items = ExternalSourceService.parseSoundCloudSearchJson(payload);
+    expect(items, hasLength(1));
+    final entry = ExternalSourceService.lookup(items.single.videoId);
+    expect(
+      entry?.transcodingUrl,
+      'https://api-v2.soundcloud.com/media/1/aac_160k/hls',
+    );
+  });
+
+  test('register skips SharedPreferences rewrite when entry is unchanged', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    ExternalSourceService.attachPersistence(prefs);
+
+    ExternalSourceService.register(
+      kind: ExternalSourceKind.bilibili,
+      url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+    final firstJson = prefs.getString('peerm_external_source_registry');
+    expect(firstJson, isNotNull);
+
+    // Clear the stored string in prefs to detect whether an identical register()
+    // triggers a redundant write after the 250ms debounce.
+    await prefs.remove('peerm_external_source_registry');
+    ExternalSourceService.register(
+      kind: ExternalSourceKind.bilibili,
+      url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+    expect(prefs.getString('peerm_external_source_registry'), isNull);
+
+    // Changing a field must persist again.
+    ExternalSourceService.register(
+      kind: ExternalSourceKind.bilibili,
+      url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+      transcodingUrl: 'https://cdn.example/changed.m4s',
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+    expect(prefs.getString('peerm_external_source_registry'), isNotNull);
+  });
+
+  test('startHeaderedAudioStream rejects truncated transfer and cleans temp files', () async {
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final dir = Directory.systemTemp.createTempSync('peerm_trunc_');
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) async {
+        // First range serves 60 KB of a 300 KB file; subsequent ranges fail 500
+        // so the transfer stops short and must be rejected without adoption.
+        final range = req.headers.value(HttpHeaders.rangeHeader) ?? '';
+        if (range.startsWith('bytes=0-')) {
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(HttpHeaders.contentRangeHeader, 'bytes 0-59999/300000');
+          req.response.headers.contentLength = 60000;
+          req.response.add(List<int>.filled(60000, 7));
+          await req.response.close();
+        } else {
+          req.response.statusCode = HttpStatus.internalServerError;
+          await req.response.close();
+        }
+      });
+      try {
+        ExternalSourceService.debugMaxFastRamBytesOverride = 120 * 1024;
+        final started = await ExternalSourceService.startHeaderedAudioStream(
+          videoId: 'ext_bili_trunc1234',
+          url: 'http://127.0.0.1:${server.port}/audio.m4s',
+          ext: 'm4a',
+          headers: const {},
+          cacheDir: dir,
+          isStale: () => false,
+        );
+        expect(started, isNull);
+        expect(dir.listSync(), isEmpty);
+      } finally {
+        await server.close(force: true);
+        if (dir.existsSync()) dir.deleteSync(recursive: true);
+      }
+    }, _RealHttpOverrides());
+  });
+
+  test('startHeaderedAudioStream streams large files to disk once and finalizes cleanly', () async {
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final dir = Directory.systemTemp.createTempSync('peerm_disk_stream_');
+      final payload = List<int>.generate(220 * 1024, (i) => i & 0xff);
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) async {
+        final range = req.headers.value(HttpHeaders.rangeHeader) ?? 'bytes=0-';
+        final m = RegExp(r'bytes=(\d+)-(\d*)').firstMatch(range);
+        final start = int.parse(m!.group(1)!);
+        final requestedEnd = m.group(2)!.isEmpty ? payload.length - 1 : int.parse(m.group(2)!);
+        final end = requestedEnd >= payload.length ? payload.length - 1 : requestedEnd;
+        final slice = payload.sublist(start, end + 1);
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $start-$end/${payload.length}',
+        );
+        req.response.headers.contentLength = slice.length;
+        req.response.add(slice);
+        await req.response.close();
+      });
+      try {
+        ExternalSourceService.debugMaxFastRamBytesOverride = 128 * 1024;
+        final started = await ExternalSourceService.startHeaderedAudioStream(
+          videoId: 'ext_bili_disk1234',
+          url: 'http://127.0.0.1:${server.port}/audio.m4s',
+          ext: 'm4a',
+          headers: const {},
+          cacheDir: dir,
+          isStale: () => false,
+        );
+        expect(started, isNotNull);
+        expect(started!.ramBuffer, isNull);
+        expect(started.localPath, isNotNull);
+        final finalFile = await started.done;
+        expect(finalFile, isNotNull);
+        expect(finalFile!.existsSync(), isTrue);
+        expect(finalFile.lengthSync(), payload.length);
+        expect(
+          dir.listSync().where((e) => e.path.contains('.tmp.')),
+          isEmpty,
+        );
+      } finally {
+        await server.close(force: true);
+        if (dir.existsSync()) dir.deleteSync(recursive: true);
+      }
+    }, _RealHttpOverrides());
+  });
 }
+
+class _RealHttpOverrides extends HttpOverrides {}
 
 class _ThrowingCachePort extends StreamCachePort {
   const _ThrowingCachePort();

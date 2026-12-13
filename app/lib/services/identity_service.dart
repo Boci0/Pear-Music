@@ -240,6 +240,7 @@ class IdentityService extends ChangeNotifier {
     _sourceSpotifyBridge = _prefs.getBool(_sourceSpotifyBridgeKey) ?? true;
     ExternalSourceService.spotifyBridgeEnabled = _sourceSpotifyBridge;
     ExternalSourceService.attachPersistence(_prefs);
+    ExternalSourceService.warmUpEnabledSources();
     _recommendationBatchSize = (_prefs.getInt(_recBatchSizeKey) ??
             PlayerService.maxRecommendationsPerAppend)
         .clamp(1, PlayerService.maxRecommendationsPerAppend);
@@ -773,6 +774,7 @@ class IdentityService extends ChangeNotifier {
     if (_sourceBilibili == value) return;
     _sourceBilibili = value;
     ExternalSourceService.bilibiliEnabled = value;
+    if (value) ExternalSourceService.warmUpEnabledSources();
     YouTubeSearchService.clearCache();
     await _prefs.setBool(_sourceBilibiliKey, value);
     notifyListeners();
@@ -784,6 +786,7 @@ class IdentityService extends ChangeNotifier {
     if (_sourceSoundCloud == value) return;
     _sourceSoundCloud = value;
     ExternalSourceService.soundcloudEnabled = value;
+    if (value) ExternalSourceService.warmUpEnabledSources();
     YouTubeSearchService.clearCache();
     await _prefs.setBool(_sourceSoundCloudKey, value);
     notifyListeners();

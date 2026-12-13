@@ -305,9 +305,9 @@ class BackupAudioEngine {
     // The same for a song too long for RAM: [temp] is the file being written
     // (see GrowingFileAudioSource).
     void Function(File temp, BackupAudioCandidate pick)? onReadableFile,
-    // About 30 s of audio: plenty against a pause in a weak signal, and the
-    // first sound comes after half a megabyte instead of two.
-    int readableAfter = 512 * 1024,
+    // About 8 s of 128 kbps audio: starts fast while leaving headroom against
+    // short network dips.
+    int readableAfter = 128 * 1024,
   }) async {
     File? temp;
     try {

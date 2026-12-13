@@ -290,10 +290,13 @@ class _ExploreScreenState extends State<ExploreScreen> {
         source = 'curated';
       }
 
-      // Await the concurrently running external search (bounded to 2.5s) and
-      // blend once so all sources appear together in one unified render.
+      // Await the concurrently running external search (bounded to 900ms after
+      // primary completes) and blend once so all sources appear together.
       if (items.isNotEmpty && externalFuture != null) {
-        final extra = await externalFuture;
+        final extra = await externalFuture.timeout(
+          const Duration(milliseconds: 900),
+          onTimeout: () => const [],
+        );
         if (extra.isNotEmpty) {
           items = ExternalSourceService.blendResults(
             items,

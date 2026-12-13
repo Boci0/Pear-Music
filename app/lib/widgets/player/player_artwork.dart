@@ -184,11 +184,20 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
     final dpr = MediaQuery.maybeOf(context)?.devicePixelRatio ?? 1.0;
     final targetPx = (size * dpr).round().clamp(96, 768);
 
+    final effectiveHeaders = effectiveNetworkUrl != null &&
+            effectiveNetworkUrl.isNotEmpty
+        ? ArtworkService.imageHeadersForUrl(effectiveNetworkUrl)
+        : null;
+    final rawHeaders = rawNetworkUrl != null && rawNetworkUrl.isNotEmpty
+        ? ArtworkService.imageHeadersForUrl(rawNetworkUrl)
+        : null;
+
     final Widget imageWidget;
     if (effectiveNetworkUrl != null && effectiveNetworkUrl.isNotEmpty) {
       imageWidget = Image.network(
         effectiveNetworkUrl,
         key: ValueKey('net_$effectiveNetworkUrl'),
+        headers: effectiveHeaders,
         width: size,
         height: size,
         cacheWidth: targetPx,
@@ -205,6 +214,7 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
           if (rawNetworkUrl != null && rawNetworkUrl != effectiveNetworkUrl) {
             return Image.network(
               rawNetworkUrl,
+              headers: rawHeaders,
               width: size,
               height: size,
               cacheWidth: targetPx,
@@ -256,7 +266,10 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
     final ImageProvider? coverProvider = effectiveNetworkUrl != null &&
             effectiveNetworkUrl.isNotEmpty
         ? ResizeImage.resizeIfNeeded(
-            targetPx, null, NetworkImage(effectiveNetworkUrl))
+            targetPx,
+            null,
+            NetworkImage(effectiveNetworkUrl, headers: effectiveHeaders),
+          )
         : (initialBytes != null && initialBytes.isNotEmpty
             ? ResizeImage.resizeIfNeeded(
                 targetPx, null, MemoryImage(initialBytes))
@@ -302,6 +315,7 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
       if (effectiveNetworkUrl != null && effectiveNetworkUrl.isNotEmpty) {
         lowResBackdropImage = Image.network(
           effectiveNetworkUrl,
+          headers: effectiveHeaders,
           width: size,
           height: size,
           cacheWidth: 96,

@@ -104,7 +104,14 @@ class ArtworkService {
 
     if (url != null && url.trim().isNotEmpty) {
       final raw = url.trim();
-      add(optimizeArtworkUrl(raw));
+      final optimized = optimizeArtworkUrl(raw);
+      final lowerOpt = optimized.toLowerCase();
+      if (lowerOpt.contains('hdslb.com/bfs/') &&
+          !optimized.contains('@') &&
+          !optimized.contains('?')) {
+        add('$optimized@480w_300h_1c.webp');
+      }
+      add(optimized);
       final normalizedRaw = raw.startsWith('//') ? 'https:$raw' : raw;
       add(normalizedRaw);
     }

@@ -483,4 +483,20 @@ void main() {
       expect(catchUp.rate, closeTo(1.15, 0.001));
     });
   });
+
+  test('mayHaveVideo enables Bilibili streams and disables audio-only external streams', () {
+    Song extStream(String id) => Song(
+      id: 'stream_$id',
+      title: 'Track',
+      fileName: '$id.m4a',
+      size: 0,
+      checksum: 'stream_$id',
+      sourceDeviceId: 'stream',
+      addedAt: DateTime(2026),
+    );
+    expect(VideoService.mayHaveVideo(extStream('ext_bili_1234567890ab')), isTrue);
+    expect(VideoService.mayHaveVideo(extStream('ext_sc_1234567890ab')), isFalse);
+    expect(VideoService.mayHaveVideo(extStream('ext_bc_1234567890ab')), isFalse);
+    expect(VideoService.mayHaveVideo(extStream('ext_url_1234567890ab')), isFalse);
+  });
 }

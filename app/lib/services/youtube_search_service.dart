@@ -409,11 +409,16 @@ class YouTubeSearchService {
       return await lookupByVideoId(directId, throwOnError: throwOnError);
     }
     // Started first so it runs alongside the songs lookup. It never throws.
-    final live = includeLive ? searchLive(query, limit: 30) : null;
+    final live = includeLive
+        ? searchLive(query, limit: 30).timeout(
+            const Duration(milliseconds: 2000),
+            onTimeout: () => const [],
+          )
+        : null;
     final externalFuture = ExternalSourceService.hasExternalSearchSources
         ? ExternalSourceService.searchEnabledSources(query, perSourceLimit: 5)
             .timeout(
-              const Duration(milliseconds: 2800),
+              const Duration(milliseconds: 2500),
               onTimeout: () => const [],
             )
         : null;
@@ -440,7 +445,10 @@ class YouTubeSearchService {
       onFirstPage(merged);
     }
     if (externalFuture != null) {
-      final external = await externalFuture;
+      final external = await externalFuture.timeout(
+        const Duration(milliseconds: 900),
+        onTimeout: () => const [],
+      );
       merged = ExternalSourceService.blendResults(merged, external);
     }
     return merged;

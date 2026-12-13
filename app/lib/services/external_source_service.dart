@@ -2,14 +2,17 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
+import 'dart:math' as math;
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'debug_log.dart';
 import 'http_client_factory.dart';
+import 'innertube_audio_engine.dart';
 import 'ram_audio_source.dart';
 import 'recommendation_service.dart';
 import 'youtube_search_service.dart';
@@ -85,17 +88,40 @@ class ExternalSourceService {
 
   static const int _maxRegistryEntries = 256;
   static const String _registryPrefsKey = 'peerm_external_source_registry';
+  static const String _biliCookiePrefsKey = 'peerm_ext_bili_cookie';
+  static const String _biliCookieTsPrefsKey = 'peerm_ext_bili_cookie_ts';
+  static const String _scClientIdPrefsKey = 'peerm_ext_sc_client_id';
+  static const String _scClientIdTsPrefsKey = 'peerm_ext_sc_client_id_ts';
+  static const Duration _tokenTtl = Duration(hours: 24);
   static final LinkedHashMap<String, ExternalSourceEntry> _registry =
       LinkedHashMap<String, ExternalSourceEntry>();
   static SharedPreferences? _prefs;
   static Timer? _persistTimer;
 
   /// Attaches [SharedPreferences] persistence so registered external tracks
-  /// (SoundCloud, Bilibili, Bandcamp, direct audio) survive app restarts and
-  /// play immediately from Home, History, Favorites, and Playlists without
-  /// needing to visit Explore first.
+  /// (SoundCloud, Bilibili, Bandcamp, direct audio) and cached source tokens
+  /// survive app restarts and play immediately from Home, History, Favorites,
+  /// and Playlists without needing to visit Explore first.
   static void attachPersistence(SharedPreferences prefs) {
     _prefs = prefs;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final ttlMs = _tokenTtl.inMilliseconds;
+    if (_bilibiliCookie == null) {
+      final savedCookie = prefs.getString(_biliCookiePrefsKey);
+      final savedCookieTs = prefs.getInt(_biliCookieTsPrefsKey) ?? 0;
+      if (savedCookie != null &&
+          savedCookie.isNotEmpty &&
+          nowMs - savedCookieTs < ttlMs) {
+        _bilibiliCookie = savedCookie;
+      }
+    }
+    if (_soundCloudClientId == null) {
+      final savedCid = prefs.getString(_scClientIdPrefsKey);
+      final savedCidTs = prefs.getInt(_scClientIdTsPrefsKey) ?? 0;
+      if (savedCid != null && savedCid.isNotEmpty && nowMs - savedCidTs < ttlMs) {
+        _soundCloudClientId = savedCid;
+      }
+    }
     final raw = prefs.getString(_registryPrefsKey);
     if (raw == null || raw.isEmpty) return;
     try {
@@ -182,8 +208,54 @@ class ExternalSourceService {
   static HttpClient? _httpClient;
   static HttpClient? _binaryStreamClient;
   static String? _bilibiliCookie;
+  static Future<String?>? _bilibiliCookieFuture;
   static String? _soundCloudClientId;
   static Future<String?>? _soundCloudClientIdFuture;
+
+  static final LinkedHashMap<String, int> _biliCidCache =
+      LinkedHashMap<String, int>();
+  static const int _maxBiliCidEntries = 128;
+
+  static final LinkedHashMap<
+    String,
+    ({
+      List<String> audioUrls,
+      List<InnerTubeVideoLink> videos,
+      DateTime fetchedAt,
+    })
+  >
+  _biliPlayInfoCache =
+      LinkedHashMap<
+        String,
+        ({
+          List<String> audioUrls,
+          List<InnerTubeVideoLink> videos,
+          DateTime fetchedAt,
+        })
+      >();
+  static const int _maxBiliPlayInfoEntries = 32;
+  static const Duration _biliPlayInfoTtl = Duration(minutes: 10);
+
+  static final LinkedHashMap<
+    String,
+    ({String initUrl, List<String> segmentUrls, DateTime fetchedAt})
+  >
+  _hlsManifestCache =
+      LinkedHashMap<
+        String,
+        ({String initUrl, List<String> segmentUrls, DateTime fetchedAt})
+      >();
+  static const int _maxHlsManifestEntries = 32;
+  static const Duration _hlsManifestTtl = Duration(minutes: 5);
+  static const int _maxHlsSegments = 240;
+
+  static const Map<String, String> _bilibiliMediaHeaders = {
+    'Referer': 'https://www.bilibili.com/',
+    'Origin': 'https://www.bilibili.com',
+    'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+  };
+
   static HttpClient get _client =>
       _httpClient ??= PearHttpClientFactory.create(
         connectionTimeout: const Duration(seconds: 8),
@@ -199,6 +271,14 @@ class ExternalSourceService {
     ..autoUncompress = false
     ..maxConnectionsPerHost = 4;
 
+  /// Creates a dedicated SNI-preserving [HttpClient] for external video relay
+  /// playback (Bilibili Akamai CDNs reject TLS connections made by raw IP).
+  static HttpClient createVideoHttpClient() => HttpClient()
+    ..connectionTimeout = const Duration(seconds: 8)
+    ..idleTimeout = const Duration(seconds: 20)
+    ..autoUncompress = false
+    ..maxConnectionsPerHost = 4;
+
   /// Closes the shared HTTP clients on app shutdown.
   static void dispose() {
     _persistTimer?.cancel();
@@ -209,8 +289,12 @@ class ExternalSourceService {
     _binaryStreamClient?.close(force: true);
     _binaryStreamClient = null;
     _bilibiliCookie = null;
+    _bilibiliCookieFuture = null;
     _soundCloudClientId = null;
     _soundCloudClientIdFuture = null;
+    _biliCidCache.clear();
+    _biliPlayInfoCache.clear();
+    _hlsManifestCache.clear();
   }
 
   @visibleForTesting
@@ -233,10 +317,39 @@ class ExternalSourceService {
     _persistTimer = null;
     _prefs = null;
     _bilibiliCookie = null;
+    _bilibiliCookieFuture = null;
     _soundCloudClientId = null;
     _soundCloudClientIdFuture = null;
+    _biliCidCache.clear();
+    _biliPlayInfoCache.clear();
+    _hlsManifestCache.clear();
     debugFetchText = null;
     debugRunYtDlpJson = null;
+    debugMaxFastRamBytesOverride = null;
+    _binaryStreamClient?.close(force: true);
+    _binaryStreamClient = null;
+  }
+
+  @visibleForTesting
+  static int? debugMaxFastRamBytesOverride;
+
+  static int get _effectiveMaxFastRamBytes =>
+      debugMaxFastRamBytesOverride ?? _maxFastRamBytes;
+
+  /// Pre-warms anonymous session tokens for enabled external sources in the
+  /// background so the first search or play pays zero token-fetch latency.
+  static void warmUpEnabledSources() {
+    if (kIsWeb ||
+        debugFetchText != null ||
+        Platform.environment.containsKey('FLUTTER_TEST')) {
+      return;
+    }
+    if (bilibiliEnabled && _bilibiliCookie == null) {
+      unawaited(_ensureBilibiliCookie().catchError((_) => null));
+    }
+    if (soundcloudEnabled && _soundCloudClientId == null) {
+      unawaited(_ensureSoundCloudClientId().catchError((_) => null));
+    }
   }
 
   /// True when any external search source (SoundCloud or Bilibili) is enabled.
@@ -245,6 +358,25 @@ class ExternalSourceService {
 
   /// True when [id] belongs to an external (non-YouTube) source registered here.
   static bool isExternalId(String id) => id.startsWith('ext_');
+
+  /// True when [url] points to an HLS playlist rather than a direct byte stream.
+  static bool isHlsUrl(String url) {
+    final lower = url.toLowerCase();
+    return lower.contains('.m3u8') || lower.contains('/hls');
+  }
+
+  /// True when [id] belongs to a source that can provide a video stream
+  /// (YouTube and Bilibili). SoundCloud, Bandcamp, Direct Audio, and bridged
+  /// tracks are audio-only.
+  static bool supportsVideo(String id) {
+    final clean = id.startsWith('stream_') ? id.substring(7) : id;
+    if (clean.startsWith('ext_bili_')) return true;
+    if (clean.startsWith('ext_')) {
+      final entry = lookup(clean);
+      return entry?.kind == ExternalSourceKind.bilibili;
+    }
+    return true;
+  }
 
   /// Human-readable source label for a stream or song [id] (e.g. "YouTube",
   /// "SoundCloud", "Bilibili", "Bandcamp", "Direct Audio").
@@ -294,12 +426,21 @@ class ExternalSourceService {
       transcodingUrl: transcodingUrl,
       trackAuthorization: trackAuthorization,
     );
-    _registry.remove(id);
+    final prev = _registry.remove(id);
     _registry[id] = entry;
     while (_registry.length > _maxRegistryEntries) {
       _registry.remove(_registry.keys.first);
     }
-    _schedulePersistRegistry();
+    final unchanged = prev != null &&
+        prev.url == entry.url &&
+        prev.kind == entry.kind &&
+        prev.isDirectStream == entry.isDirectStream &&
+        prev.transcodingUrl == entry.transcodingUrl &&
+        prev.trackAuthorization == entry.trackAuthorization &&
+        mapEquals(prev.headers, entry.headers);
+    if (!unchanged) {
+      _schedulePersistRegistry();
+    }
     return entry;
   }
 
@@ -649,6 +790,31 @@ class ExternalSourceService {
     );
   }
 
+  static void _persistToken(String key, String tsKey, String value) {
+    final prefs = _prefs;
+    if (prefs == null) return;
+    unawaited(prefs.setString(key, value));
+    unawaited(prefs.setInt(tsKey, DateTime.now().millisecondsSinceEpoch));
+  }
+
+  static void _invalidateSoundCloudClientId() {
+    _soundCloudClientId = null;
+    final prefs = _prefs;
+    if (prefs != null) {
+      unawaited(prefs.remove(_scClientIdPrefsKey));
+      unawaited(prefs.remove(_scClientIdTsPrefsKey));
+    }
+  }
+
+  static void _invalidateBilibiliCookie() {
+    _bilibiliCookie = null;
+    final prefs = _prefs;
+    if (prefs != null) {
+      unawaited(prefs.remove(_biliCookiePrefsKey));
+      unawaited(prefs.remove(_biliCookieTsPrefsKey));
+    }
+  }
+
   static Future<String?> _ensureSoundCloudClientId() {
     if (_soundCloudClientId != null) {
       return Future.value(_soundCloudClientId);
@@ -665,17 +831,24 @@ class ExternalSourceService {
       final matches = RegExp(
         r'https://a-v2\.sndcdn\.com/assets/[^"]+\.js',
       ).allMatches(html).toList();
-      for (var i = matches.length - 1; i >= 0 && i >= matches.length - 4; i--) {
-        final jsUrl = matches[i].group(0);
-        if (jsUrl == null) continue;
-        final js = await _fetchText(Uri.parse(jsUrl));
+      final tail = matches.length > 4
+          ? matches.sublist(matches.length - 4)
+          : matches;
+      final jsBodies = await Future.wait([
+        for (final m in tail.reversed)
+          if (m.group(0) != null)
+            _fetchText(Uri.parse(m.group(0)!))
+                .timeout(const Duration(seconds: 5), onTimeout: () => null),
+      ]);
+      final cidRe = RegExp(r'client_id\s*:\s*"([a-zA-Z0-9]{20,40})"');
+      for (final js in jsBodies) {
         if (js == null) continue;
-        final cidMatch = RegExp(
-          r'client_id\s*:\s*"([a-zA-Z0-9]{20,40})"',
-        ).firstMatch(js);
+        final cidMatch = cidRe.firstMatch(js);
         if (cidMatch != null) {
-          _soundCloudClientId = cidMatch.group(1);
-          return _soundCloudClientId;
+          final cid = cidMatch.group(1)!;
+          _soundCloudClientId = cid;
+          _persistToken(_scClientIdPrefsKey, _scClientIdTsPrefsKey, cid);
+          return cid;
         }
       }
     } catch (e) {
@@ -689,16 +862,24 @@ class ExternalSourceService {
     int limit = 5,
   }) async {
     try {
-      final clientId = await _ensureSoundCloudClientId();
-      if (clientId == null || clientId.isEmpty) return const [];
-      final uri = Uri.https('api-v2.soundcloud.com', '/search/tracks', {
-        'q': query,
-        'client_id': clientId,
-        'limit': '${limit.clamp(1, 20)}',
-      });
-      final body = await _fetchText(uri);
-      if (body == null || body.isEmpty) return const [];
-      return parseSoundCloudSearchJson(body, limit: limit);
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final clientId = await _ensureSoundCloudClientId();
+        if (clientId == null || clientId.isEmpty) return const [];
+        final uri = Uri.https('api-v2.soundcloud.com', '/search/tracks', {
+          'q': query,
+          'client_id': clientId,
+          'limit': '${limit.clamp(1, 20)}',
+        });
+        final resp = await _fetchTextWithStatus(uri);
+        if ((resp.status == 401 || resp.status == 403) && attempt == 0) {
+          _invalidateSoundCloudClientId();
+          continue;
+        }
+        final body = resp.body;
+        if (body == null || body.isEmpty) return const [];
+        return parseSoundCloudSearchJson(body, limit: limit);
+      }
+      return const [];
     } catch (e) {
       DebugLog.write('[external] SoundCloud API search failed: $e');
       return const [];
@@ -769,23 +950,50 @@ class ExternalSourceService {
     if (media is! Map) return null;
     final transcodings = media['transcodings'];
     if (transcodings is! List || transcodings.isEmpty) return null;
-    String? hlsFallback;
+    String? mp4HlsUrl;
+    var bestMp4Kbps = -1;
+    String? otherHlsUrl;
+    String? anyUrl;
     for (final t in transcodings) {
       if (t is! Map) continue;
       final url = (t['url'] as String?)?.trim();
       if (url == null || url.isEmpty) continue;
-      final proto = (t['format'] as Map?)?['protocol'] as String?;
+      anyUrl ??= url;
+      final format = t['format'];
+      final proto = format is Map ? format['protocol'] as String? : null;
       if (proto == 'progressive') return url;
-      hlsFallback ??= url;
+      if (proto == 'hls') {
+        final mime = (format is Map ? format['mime_type'] as String? : null)
+                ?.toLowerCase() ??
+            '';
+        if (mime.contains('audio/mp4')) {
+          final preset = (t['preset'] as String?)?.toLowerCase() ?? '';
+          final m = RegExp(r'(\d+)k').firstMatch(preset);
+          final kbps = m != null ? (int.tryParse(m.group(1)!) ?? 0) : 0;
+          if (mp4HlsUrl == null || kbps > bestMp4Kbps) {
+            mp4HlsUrl = url;
+            bestMp4Kbps = kbps;
+          }
+        } else if (!mime.contains('audio/mpegurl')) {
+          otherHlsUrl ??= url;
+        }
+      }
     }
-    return hlsFallback;
+    return mp4HlsUrl ?? otherHlsUrl ?? anyUrl;
   }
 
   /// Fast pure-Dart audio stream resolver for Bilibili and SoundCloud tracks.
-  /// Returns a direct playable stream URL + headers in ~400-900ms (zero yt-dlp
-  /// cold start, works on Windows and Android). Returns null on any failure so
-  /// callers fall through cleanly to `yt-dlp`.
-  static Future<({String url, String ext, Map<String, String> headers})?>
+  /// Returns a direct playable stream URL + headers + optional fallback mirrors
+  /// in ~400-900ms (zero yt-dlp cold start, works on Windows and Android).
+  /// Returns null on any failure so callers fall through cleanly to `yt-dlp`.
+  static Future<
+    ({
+      String url,
+      String ext,
+      Map<String, String> headers,
+      List<String> fallbackUrls,
+    })?
+  >
   resolveFastStream(String videoId) async {
     final entry = lookup(videoId);
     if (entry == null || entry.isDirectStream) return null;
@@ -803,47 +1011,126 @@ class ExternalSourceService {
 
   static final RegExp _bvidPattern = RegExp(r'(BV[0-9A-Za-z]{10})');
 
-  static Future<({String url, String ext, Map<String, String> headers})?>
-  _resolveBilibiliFastStream(ExternalSourceEntry entry) async {
-    final bvid = _bvidPattern.firstMatch(entry.url)?.group(1);
-    if (bvid == null) return null;
-    try {
+  static Future<
+    ({
+      List<String> audioUrls,
+      List<InnerTubeVideoLink> videos,
+      DateTime fetchedAt,
+    })?
+  >
+  _fetchBilibiliPlayInfo(String bvid) async {
+    final cached = _biliPlayInfoCache.remove(bvid);
+    if (cached != null &&
+        DateTime.now().difference(cached.fetchedAt) < _biliPlayInfoTtl) {
+      _biliPlayInfoCache[bvid] = cached;
+      return cached;
+    }
+
+    for (var attempt = 0; attempt < 2; attempt++) {
       final cookie = await _ensureBilibiliCookie();
       final reqHeaders = {
         'Referer': 'https://www.bilibili.com/',
         if (cookie != null && cookie.isNotEmpty) 'Cookie': cookie,
       };
-      final pageText = await _fetchText(
-        Uri.https('api.bilibili.com', '/x/player/pagelist', {'bvid': bvid}),
-        headers: reqHeaders,
-      );
-      if (pageText == null) return null;
-      final pageJson = jsonDecode(pageText);
-      final pages = pageJson is Map ? pageJson['data'] : null;
-      if (pages is! List || pages.isEmpty || pages.first is! Map) return null;
-      final cid = (pages.first as Map)['cid'];
-      if (cid == null) return null;
+      var cid = _biliCidCache[bvid];
+      if (cid == null) {
+        final pageResp = await _fetchTextWithStatus(
+          Uri.https('api.bilibili.com', '/x/player/pagelist', {'bvid': bvid}),
+          headers: reqHeaders,
+        );
+        if (pageResp.status == 412 && attempt == 0) {
+          _invalidateBilibiliCookie();
+          continue;
+        }
+        final pageText = pageResp.body;
+        if (pageText == null) return null;
+        final pageJson = jsonDecode(pageText);
+        if (pageJson is Map) {
+          final code = pageJson['code'];
+          if ((code == -412 || code == -352) && attempt == 0) {
+            _invalidateBilibiliCookie();
+            continue;
+          }
+        }
+        final pages = pageJson is Map ? pageJson['data'] : null;
+        if (pages is! List || pages.isEmpty || pages.first is! Map) return null;
+        final rawCid = (pages.first as Map)['cid'];
+        cid = rawCid is num ? rawCid.toInt() : int.tryParse('$rawCid');
+        if (cid == null) return null;
+        _biliCidCache.remove(bvid);
+        _biliCidCache[bvid] = cid;
+        while (_biliCidCache.length > _maxBiliCidEntries) {
+          _biliCidCache.remove(_biliCidCache.keys.first);
+        }
+      }
 
-      final playText = await _fetchText(
+      final playResp = await _fetchTextWithStatus(
         Uri.https('api.bilibili.com', '/x/player/playurl', {
           'bvid': bvid,
           'cid': '$cid',
           'fnval': '16',
+          'qn': '80',
+          'fourk': '0',
+          'try_look': '1',
         }),
         headers: reqHeaders,
       );
+      if (playResp.status == 412 && attempt == 0) {
+        _invalidateBilibiliCookie();
+        continue;
+      }
+      final playText = playResp.body;
       if (playText == null) return null;
-      final audioUrl = parseBilibiliPlayUrlJson(playText);
-      if (audioUrl == null || audioUrl.isEmpty) return null;
+      final decoded = jsonDecode(playText);
+      if (decoded is Map) {
+        final code = decoded['code'];
+        if ((code == -412 || code == -352) && attempt == 0) {
+          _invalidateBilibiliCookie();
+          continue;
+        }
+      }
+      final audioUrls = parseBilibiliAudioMirrors(playText);
+      final videos = parseBilibiliPlayUrlVideoJson(playText, maxHeight: 1080);
+      if (audioUrls.isEmpty && videos.isEmpty) {
+        return null;
+      }
+      final info = (
+        audioUrls: audioUrls,
+        videos: videos,
+        fetchedAt: DateTime.now(),
+      );
+      _biliPlayInfoCache.remove(bvid);
+      _biliPlayInfoCache[bvid] = info;
+      while (_biliPlayInfoCache.length > _maxBiliPlayInfoEntries) {
+        _biliPlayInfoCache.remove(_biliPlayInfoCache.keys.first);
+      }
+      return info;
+    }
+    return null;
+  }
+
+  static Future<
+    ({
+      String url,
+      String ext,
+      Map<String, String> headers,
+      List<String> fallbackUrls,
+    })?
+  >
+  _resolveBilibiliFastStream(ExternalSourceEntry entry) async {
+    final bvid = _bvidPattern.firstMatch(entry.url)?.group(1);
+    if (bvid == null) return null;
+    try {
+      final info = await _fetchBilibiliPlayInfo(bvid);
+      final audioUrls = info?.audioUrls ?? const [];
+      if (audioUrls.isEmpty) return null;
       return (
-        url: audioUrl,
+        url: audioUrls.first,
         ext: 'm4a',
-        headers: const {
-          'Referer': 'https://www.bilibili.com/',
-          'Origin': 'https://www.bilibili.com',
-          'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-        },
+        headers: _bilibiliMediaHeaders,
+        fallbackUrls: audioUrls.length > 1
+            ? audioUrls.sublist(1)
+            : const <String>[],
       );
     } catch (e) {
       DebugLog.write('[external] Bilibili fast stream failed for $bvid: $e');
@@ -851,81 +1138,241 @@ class ExternalSourceService {
     }
   }
 
-  /// Extracts the highest-bitrate audio `baseUrl` from Bilibili's `playurl` JSON.
-  @visibleForTesting
-  static String? parseBilibiliPlayUrlJson(String jsonText) {
+  /// Fast pure-Dart video ladder resolver for Bilibili tracks (reuses cached
+  /// `playurl` data when audio already resolved, so toggling Video is 0 ms).
+  static Future<({List<InnerTubeVideoLink> ladder, Map<String, String> headers})?>
+  resolveFastVideoLinks(String videoId, {int maxHeight = 720}) async {
+    final entry = lookup(videoId);
+    if (entry == null || entry.kind != ExternalSourceKind.bilibili) return null;
+    final bvid = _bvidPattern.firstMatch(entry.url)?.group(1);
+    if (bvid == null) return null;
     try {
-      final decoded = jsonDecode(jsonText);
-      if (decoded is! Map) return null;
-      final data = decoded['data'];
-      if (data is! Map) return null;
-      final dash = data['dash'];
-      if (dash is! Map) return null;
-      final audios = dash['audio'];
-      if (audios is! List || audios.isEmpty) return null;
-      String? bestUrl;
-      var bestBw = -1;
-      for (final a in audios) {
-        if (a is! Map) continue;
-        final url = (a['baseUrl'] as String?) ?? (a['base_url'] as String?);
-        if (url == null || url.isEmpty) continue;
-        final bw = (a['bandwidth'] as num?)?.toInt() ?? 0;
-        if (bw > bestBw) {
-          bestBw = bw;
-          bestUrl = url;
-        }
+      final info = await _fetchBilibiliPlayInfo(bvid);
+      if (info == null || info.videos.isEmpty) return null;
+      var filtered = [
+        for (final v in info.videos)
+          if (v.height <= maxHeight) v,
+      ];
+      if (filtered.isEmpty) {
+        // If all streams exceed maxHeight (e.g. 1080p-only source under 720p cap),
+        // fall back to the lowest available rung instead of failing.
+        filtered = [info.videos.last];
       }
-      return bestUrl;
-    } catch (_) {
+      return (ladder: filtered, headers: _bilibiliMediaHeaders);
+    } catch (e) {
+      DebugLog.write('[external] Bilibili video lookup failed for $bvid: $e');
       return null;
     }
   }
 
-  static Future<({String url, String ext, Map<String, String> headers})?>
+  /// Orders Bilibili CDN mirrors so global Akamai nodes (`akamaized.net`,
+  /// `mirrorakam`) are tried first, followed by backup mirrors without duplicates.
+  static List<String> _orderBilibiliMirrors(String? baseUrl, Object? backupUrl) {
+    final raw = <String>[];
+    if (baseUrl != null && baseUrl.trim().isNotEmpty) {
+      raw.add(baseUrl.trim());
+    }
+    if (backupUrl is List) {
+      for (final item in backupUrl) {
+        if (item is String && item.trim().isNotEmpty) {
+          raw.add(item.trim());
+        }
+      }
+    }
+    final seen = <String>{};
+    final akamai = <String>[];
+    final others = <String>[];
+    for (final url in raw) {
+      if (!seen.add(url)) continue;
+      final lower = url.toLowerCase();
+      if (lower.contains('akamaized.net') || lower.contains('mirrorakam')) {
+        akamai.add(url);
+      } else {
+        others.add(url);
+      }
+    }
+    return [...akamai, ...others];
+  }
+
+  /// Extracts a tallest-first DASH video ladder from Bilibili's `playurl` JSON,
+  /// preferring H.264/AVC (`codecid == 7` or `avc`) and Akamai mirrors at each
+  /// height for hardware decoding and low international latency.
+  @visibleForTesting
+  static List<InnerTubeVideoLink> parseBilibiliPlayUrlVideoJson(
+    String jsonText, {
+    int maxHeight = 720,
+  }) {
+    try {
+      final decoded = jsonDecode(jsonText);
+      if (decoded is! Map) return const [];
+      final data = decoded['data'];
+      if (data is! Map) return const [];
+      final dash = data['dash'];
+      if (dash is! Map) return const [];
+      final videos = dash['video'];
+      if (videos is! List || videos.isEmpty) return const [];
+
+      final byHeight = <int, InnerTubeVideoLink>{};
+      final isAvcByHeight = <int, bool>{};
+      final allByHeight = <int, InnerTubeVideoLink>{};
+      final allIsAvc = <int, bool>{};
+
+      for (final v in videos) {
+        if (v is! Map) continue;
+        final mirrors = _orderBilibiliMirrors(
+          (v['baseUrl'] as String?) ?? (v['base_url'] as String?),
+          v['backupUrl'] ?? v['backup_url'],
+        );
+        final height = (v['height'] as num?)?.toInt() ?? 0;
+        if (mirrors.isEmpty || height <= 0) continue;
+        final url = mirrors.first;
+        final codecid = (v['codecid'] as num?)?.toInt();
+        final codecs = (v['codecs'] as String?)?.toLowerCase() ?? '';
+        final isAvc = codecid == 7 || codecs.startsWith('avc');
+
+        if (!allByHeight.containsKey(height) ||
+            (isAvc && allIsAvc[height] != true)) {
+          allByHeight[height] = InnerTubeVideoLink(url: url, height: height);
+          allIsAvc[height] = isAvc;
+        }
+        if (height <= maxHeight) {
+          if (!byHeight.containsKey(height) ||
+              (isAvc && isAvcByHeight[height] != true)) {
+            byHeight[height] = InnerTubeVideoLink(url: url, height: height);
+            isAvcByHeight[height] = isAvc;
+          }
+        }
+      }
+      if (byHeight.isEmpty && allByHeight.isNotEmpty) {
+        final sortedAll = allByHeight.values.toList()
+          ..sort((a, b) => b.height - a.height);
+        return [sortedAll.last];
+      }
+      return byHeight.values.toList()..sort((a, b) => b.height - a.height);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Extracts ordered mirror URLs for the best compact audio stream (`<= 220`
+  /// kbps preferred, avoiding oversized Hi-Res/FLAC streams on long mixes) from
+  /// Bilibili's `playurl` JSON.
+  @visibleForTesting
+  static List<String> parseBilibiliAudioMirrors(String jsonText) {
+    try {
+      final decoded = jsonDecode(jsonText);
+      if (decoded is! Map) return const [];
+      final data = decoded['data'];
+      if (data is! Map) return const [];
+      final dash = data['dash'];
+      if (dash is! Map) return const [];
+      final audios = dash['audio'];
+      if (audios is! List || audios.isEmpty) return const [];
+
+      List<String>? bestCompact;
+      var bestCompactBw = -1;
+      List<String>? bestAny;
+      var bestAnyBw = -1;
+
+      for (final a in audios) {
+        if (a is! Map) continue;
+        final mirrors = _orderBilibiliMirrors(
+          (a['baseUrl'] as String?) ?? (a['base_url'] as String?),
+          a['backupUrl'] ?? a['backup_url'],
+        );
+        if (mirrors.isEmpty) continue;
+        final bw = (a['bandwidth'] as num?)?.toInt() ?? 0;
+        if (bw <= 220000 && bw > bestCompactBw) {
+          bestCompactBw = bw;
+          bestCompact = mirrors;
+        }
+        if (bw > bestAnyBw) {
+          bestAnyBw = bw;
+          bestAny = mirrors;
+        }
+      }
+      return bestCompact ?? bestAny ?? const [];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Extracts the highest-bitrate compact audio `baseUrl` from Bilibili's
+  /// `playurl` JSON.
+  @visibleForTesting
+  static String? parseBilibiliPlayUrlJson(String jsonText) {
+    final mirrors = parseBilibiliAudioMirrors(jsonText);
+    return mirrors.isEmpty ? null : mirrors.first;
+  }
+
+  static Future<
+    ({
+      String url,
+      String ext,
+      Map<String, String> headers,
+      List<String> fallbackUrls,
+    })?
+  >
   _resolveSoundCloudFastStream(ExternalSourceEntry entry) async {
     try {
-      final clientId = await _ensureSoundCloudClientId();
-      if (clientId == null || clientId.isEmpty) return null;
-      var transUrl = entry.transcodingUrl;
-      var trackAuth = entry.trackAuthorization;
-      if (transUrl == null || transUrl.isEmpty) {
-        final resolved = await _fetchText(
-          Uri.https('api-v2.soundcloud.com', '/resolve', {
-            'url': entry.url,
-            'client_id': clientId,
-          }),
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final clientId = await _ensureSoundCloudClientId();
+        if (clientId == null || clientId.isEmpty) return null;
+        var transUrl = entry.transcodingUrl;
+        var trackAuth = entry.trackAuthorization;
+        if (transUrl == null || transUrl.isEmpty) {
+          final resolvedResp = await _fetchTextWithStatus(
+            Uri.https('api-v2.soundcloud.com', '/resolve', {
+              'url': entry.url,
+              'client_id': clientId,
+            }),
+          );
+          if ((resolvedResp.status == 401 || resolvedResp.status == 403) &&
+              attempt == 0) {
+            _invalidateSoundCloudClientId();
+            continue;
+          }
+          final resolved = resolvedResp.body;
+          if (resolved == null) return null;
+          final map = jsonDecode(resolved);
+          if (map is! Map) return null;
+          transUrl = _pickSoundCloudTranscodingUrl(map['media']);
+          trackAuth = (map['track_authorization'] as String?)?.trim();
+        }
+        if (transUrl == null || transUrl.isEmpty) return null;
+        final transUri = Uri.parse(transUrl);
+        final queryParams = <String, String>{
+          ...transUri.queryParameters,
+          'client_id': clientId,
+          if (trackAuth != null && trackAuth.isNotEmpty)
+            'track_authorization': trackAuth,
+        };
+        final streamResp = await _fetchTextWithStatus(
+          transUri.replace(queryParameters: queryParams),
         );
-        if (resolved == null) return null;
-        final map = jsonDecode(resolved);
-        if (map is! Map) return null;
-        transUrl = _pickSoundCloudTranscodingUrl(map['media']);
-        trackAuth = (map['track_authorization'] as String?)?.trim();
+        if ((streamResp.status == 401 || streamResp.status == 403) &&
+            attempt == 0) {
+          _invalidateSoundCloudClientId();
+          continue;
+        }
+        final streamText = streamResp.body;
+        if (streamText == null) return null;
+        final streamJson = jsonDecode(streamText);
+        final streamUrl = streamJson is Map
+            ? (streamJson['url'] as String?)?.trim()
+            : null;
+        if (streamUrl == null || streamUrl.isEmpty) return null;
+        return (
+          url: streamUrl,
+          ext: streamUrl.contains('.mp3') ? 'mp3' : 'm4a',
+          headers: const {
+            'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+          },
+          fallbackUrls: const <String>[],
+        );
       }
-      if (transUrl == null || transUrl.isEmpty) return null;
-      final transUri = Uri.parse(transUrl);
-      final queryParams = <String, String>{
-        ...transUri.queryParameters,
-        'client_id': clientId,
-        if (trackAuth != null && trackAuth.isNotEmpty)
-          'track_authorization': trackAuth,
-      };
-      final streamText = await _fetchText(
-        transUri.replace(queryParameters: queryParams),
-      );
-      if (streamText == null) return null;
-      final streamJson = jsonDecode(streamText);
-      final streamUrl = streamJson is Map
-          ? (streamJson['url'] as String?)?.trim()
-          : null;
-      if (streamUrl == null || streamUrl.isEmpty) return null;
-      return (
-        url: streamUrl,
-        ext: streamUrl.contains('.mp3') ? 'mp3' : 'm4a',
-        headers: const {
-          'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-        },
-      );
+      return null;
     } catch (e) {
       DebugLog.write('[external] SoundCloud fast stream failed: $e');
       return null;
@@ -933,8 +1380,9 @@ class ExternalSourceService {
   }
 
   static const int _maxFastRamBytes = 24 * 1024 * 1024;
-  static const int _firstRangeBytes = 512 * 1024;
-  static const int _nextRangeBytes = 1024 * 1024;
+  static const int _readyBytes = 96 * 1024;
+  static const int _firstRangeBytes = 1024 * 1024;
+  static const int _nextRangeBytes = 2 * 1024 * 1024;
 
   static final RegExp _contentRangeTotal = RegExp(r'bytes\s+\d+-\d+/(\d+)');
 
@@ -946,105 +1394,182 @@ class ExternalSourceService {
     return m == null ? null : int.tryParse(m.group(1)!);
   }
 
-  /// Downloads a header-protected DASH/direct audio stream (such as Bilibili
-  /// Akamai M4A, which requires `Referer` and bounded `Range: bytes=a-b`
-  /// chunks) via Dart's [HttpClient] into a [RamAudioBuffer], returning as soon
-  /// as the first chunk (~512 KB) lands so playback starts immediately.
-  static Future<RamAudioBuffer?> startHeaderedRamStream({
+  /// Parses an HLS VOD fMP4 playlist (`#EXT-X-MAP:URI="..."` + segment URIs).
+  @visibleForTesting
+  static ({String? initUrl, List<String> segmentUrls}) parseHlsVodSegments(
+    String m3u8Text,
+    Uri baseUri,
+  ) {
+    String? initUrl;
+    final segments = <String>[];
+    final mapRe = RegExp(r'#EXT-X-MAP:[^\r\n]*URI="([^"]+)"');
+    for (final rawLine in LineSplitter.split(m3u8Text)) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
+      if (line.startsWith('#')) {
+        if (initUrl == null) {
+          final m = mapRe.firstMatch(line);
+          if (m != null) {
+            initUrl = baseUri.resolve(m.group(1)!).toString();
+          }
+        }
+        continue;
+      }
+      segments.add(baseUri.resolve(line).toString());
+    }
+    return (initUrl: initUrl, segmentUrls: segments);
+  }
+
+  static Future<
+    ({String initUrl, List<String> segmentUrls, DateTime fetchedAt})?
+  >
+  _fetchHlsManifest(
+    String videoId,
+    String m3u8Url, {
+    Map<String, String> headers = const {},
+  }) async {
+    final cached = _hlsManifestCache.remove(videoId);
+    if (cached != null &&
+        DateTime.now().difference(cached.fetchedAt) < _hlsManifestTtl) {
+      _hlsManifestCache[videoId] = cached;
+      return cached;
+    }
+    final uri = Uri.parse(m3u8Url);
+    final text = await _fetchText(uri, headers: headers);
+    if (text == null || text.isEmpty) return null;
+    final parsed = parseHlsVodSegments(text, uri);
+    if (parsed.initUrl == null ||
+        parsed.segmentUrls.isEmpty ||
+        parsed.segmentUrls.length > _maxHlsSegments) {
+      return null;
+    }
+    final entry = (
+      initUrl: parsed.initUrl!,
+      segmentUrls: parsed.segmentUrls,
+      fetchedAt: DateTime.now(),
+    );
+    _hlsManifestCache[videoId] = entry;
+    while (_hlsManifestCache.length > _maxHlsManifestEntries) {
+      _hlsManifestCache.remove(_hlsManifestCache.keys.first);
+    }
+    return entry;
+  }
+
+  /// Pre-fetches and caches an HLS fMP4 VOD manifest (e.g. on hover) so the
+  /// first segment starts downloading immediately on click.
+  static Future<void> prefetchHlsManifest(
+    String videoId,
+    String m3u8Url, {
+    Map<String, String> headers = const {},
+  }) async {
+    try {
+      await _fetchHlsManifest(videoId, m3u8Url, headers: headers);
+    } catch (_) {}
+  }
+
+  static Future<List<int>?> _fetchBinarySegment(
+    String url,
+    Map<String, String> headers,
+    bool Function() isStale,
+  ) async {
+    if (isStale()) return null;
+    final req = await _streamClient
+        .getUrl(Uri.parse(url))
+        .timeout(const Duration(seconds: 6));
+    req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+    headers.forEach((k, v) => req.headers.set(k, v, preserveHeaderCase: true));
+    final resp = await req.close().timeout(const Duration(seconds: 6));
+    if (resp.statusCode != 200) {
+      await resp.drain<void>();
+      return null;
+    }
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in resp.timeout(const Duration(seconds: 8))) {
+      if (isStale()) {
+        try {
+          req.abort();
+        } catch (_) {}
+        return null;
+      }
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
+  }
+
+  /// Streams an fMP4 HLS VOD track (such as SoundCloud `aac_96k` / `aac_160k`)
+  /// directly into a [RamAudioBuffer], fetching `init.mp4` and segment 0 in
+  /// parallel for ~300ms startup and batching remaining segments 4-wide.
+  static Future<({RamAudioBuffer buffer, Future<void> done})?>
+  startHlsVodRamStream({
     required String videoId,
-    required String url,
+    required String m3u8Url,
     required String ext,
     required Map<String, String> headers,
     required bool Function() isStale,
   }) async {
-    final uri = Uri.parse(url);
-
-    Future<({List<int> bytes, int? total, int status})?> fetchRange(
-      int start,
-      int end,
-    ) async {
-      final req = await _streamClient
-          .getUrl(uri)
-          .timeout(const Duration(seconds: 6));
-      req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-      req.headers.set(HttpHeaders.rangeHeader, 'bytes=$start-$end');
-      headers.forEach((k, v) => req.headers.set(k, v, preserveHeaderCase: true));
-      final resp = await req.close().timeout(const Duration(seconds: 6));
-      final status = resp.statusCode;
-      if (status != 200 && status != 206) {
-        await resp.drain<void>();
-        return (bytes: const <int>[], total: null, status: status);
-      }
-      final total = status == 206
-          ? parseContentRangeTotal(resp.headers.value(HttpHeaders.contentRangeHeader))
-          : (resp.contentLength > 0 ? resp.contentLength : null);
-      if (total != null && total > _maxFastRamBytes) {
-        await resp.drain<void>();
-        return null;
-      }
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in resp.timeout(const Duration(seconds: 8))) {
-        if (isStale()) return null;
-        builder.add(chunk);
-        if (builder.length > _maxFastRamBytes) return null;
-      }
-      return (bytes: builder.takeBytes(), total: total, status: status);
-    }
-
     try {
-      final first = await fetchRange(0, _firstRangeBytes - 1);
-      if (first == null || first.bytes.isEmpty) {
-        if (first != null && first.status != 200 && first.status != 206) {
-          DebugLog.write(
-            '[external] Headered RAM stream HTTP ${first.status} for $videoId',
-          );
-        }
+      final manifest = await _fetchHlsManifest(
+        videoId,
+        m3u8Url,
+        headers: headers,
+      );
+      if (manifest == null || isStale()) return null;
+
+      final firstPair = await Future.wait([
+        _fetchBinarySegment(manifest.initUrl, headers, isStale),
+        _fetchBinarySegment(manifest.segmentUrls.first, headers, isStale),
+      ]);
+      if (isStale()) return null;
+      final initBytes = firstPair[0];
+      final seg0Bytes = firstPair[1];
+      if (initBytes == null ||
+          initBytes.isEmpty ||
+          seg0Bytes == null ||
+          seg0Bytes.isEmpty) {
         return null;
       }
-      final total = first.total;
+
       final buffer = RamAudioBuffer(
         videoId: videoId,
         ext: ext,
-        expectedLength: total,
       );
-      buffer.append(first.bytes);
+      buffer.append(initBytes);
+      buffer.append(seg0Bytes);
 
-      // Server returned the entire file on the first request (HTTP 200 or
-      // smaller than the first chunk).
-      if (first.status == 200 || (total != null && buffer.length >= total)) {
-        buffer.markComplete();
-        return buffer;
+      final doneCompleter = Completer<void>();
+      void finishDone() {
+        if (!doneCompleter.isCompleted) doneCompleter.complete();
       }
 
-      // Pump remaining bounded 1 MiB chunks in the background while playback
-      // already reads from the first 512 KB.
+      if (manifest.segmentUrls.length == 1) {
+        buffer.markComplete();
+        finishDone();
+        return (buffer: buffer, done: doneCompleter.future);
+      }
+
       unawaited(() async {
         try {
-          var offset = buffer.length;
-          while (!isStale()) {
-            final end = total != null
-                ? (offset + _nextRangeBytes - 1 < total - 1
-                      ? offset + _nextRangeBytes - 1
-                      : total - 1)
-                : offset + _nextRangeBytes - 1;
-            if (total != null && offset >= total) break;
-            final next = await fetchRange(offset, end);
-            if (next == null || next.bytes.isEmpty) {
-              if (next != null && next.status == 416) {
-                break;
+          final segs = manifest.segmentUrls;
+          for (var i = 1; i < segs.length && !isStale(); i += 4) {
+            final end = math.min(i + 4, segs.length);
+            final batch = await Future.wait([
+              for (var j = i; j < end; j++)
+                _fetchBinarySegment(segs[j], headers, isStale),
+            ]);
+            if (isStale()) {
+              buffer.markFailed('cancelled');
+              return;
+            }
+            for (final bytes in batch) {
+              if (bytes == null || bytes.isEmpty) {
+                buffer.markFailed('segment_failed');
+                return;
               }
-              buffer.markFailed('chunk_failed');
-              return;
-            }
-            if (buffer.length + next.bytes.length > _maxFastRamBytes) {
-              buffer.markFailed('too_large');
-              return;
-            }
-            buffer.append(next.bytes);
-            offset += next.bytes.length;
-            if (total != null && offset >= total) break;
-            if (next.bytes.length < (end - (offset - next.bytes.length) + 1)) {
-              break;
+              if (buffer.length + bytes.length > _effectiveMaxFastRamBytes) {
+                buffer.markFailed('too_large');
+                return;
+              }
+              buffer.append(bytes);
             }
           }
           if (isStale()) {
@@ -1053,15 +1578,398 @@ class ExternalSourceService {
             buffer.markComplete();
           }
         } catch (e) {
+          DebugLog.write('[external] HLS VOD stream failed for $videoId: $e');
           buffer.markFailed('$e');
+        } finally {
+          finishDone();
         }
       }());
 
-      return buffer;
+      return (buffer: buffer, done: doneCompleter.future);
     } catch (e) {
-      DebugLog.write('[external] Headered RAM stream failed for $videoId: $e');
+      DebugLog.write('[external] HLS VOD setup failed for $videoId: $e');
       return null;
     }
+  }
+
+  /// Downloads a header-protected or progressive audio stream into RAM (or
+  /// into a temporary file on disk in [cacheDir] when larger than 24 MB),
+  /// trying [fallbackUrls] automatically on initial 403/5xx errors and returning
+  /// as soon as [_readyBytes] (96 KB) or EOF lands.
+  static Future<
+    ({
+      RamAudioBuffer? ramBuffer,
+      String? localPath,
+      int? expectedLength,
+      Future<File?> done,
+    })?
+  >
+  startHeaderedAudioStream({
+    required String videoId,
+    required String url,
+    required String ext,
+    required Map<String, String> headers,
+    required bool Function() isStale,
+    List<String> fallbackUrls = const [],
+    Directory? cacheDir,
+  }) async {
+    final mirrors = <String>[
+      url,
+      for (final f in fallbackUrls)
+        if (f.isNotEmpty && f != url) f,
+    ];
+    final ready = Completer<
+      ({RamAudioBuffer? ramBuffer, String? localPath, int? expectedLength})?
+    >();
+    final doneCompleter = Completer<File?>();
+
+    void finishDone([File? file]) {
+      if (!doneCompleter.isCompleted) doneCompleter.complete(file);
+    }
+
+    unawaited(() async {
+      RamAudioBuffer? buffer;
+      File? tempFile;
+      RandomAccessFile? raf;
+      var diskWritten = 0;
+      try {
+        int? total;
+        var offset = 0;
+        var wholeFile = false;
+        var activeUri = Uri.parse(mirrors.first);
+
+        Future<bool> streamRange(
+          Uri targetUri,
+          int start,
+          int end, {
+          required bool isFirst,
+        }) async {
+          if (isStale()) return false;
+          final req = await _streamClient
+              .getUrl(targetUri)
+              .timeout(const Duration(seconds: 6));
+          req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+          req.headers.set(HttpHeaders.rangeHeader, 'bytes=$start-$end');
+          headers.forEach(
+            (k, v) => req.headers.set(k, v, preserveHeaderCase: true),
+          );
+          final resp = await req.close().timeout(const Duration(seconds: 6));
+          final status = resp.statusCode;
+          if (status != 200 && status != 206) {
+            await resp.drain<void>();
+            if (isFirst) {
+              DebugLog.write(
+                '[external] Headered stream HTTP $status for $videoId (${targetUri.host})',
+              );
+            } else if (status == 416) {
+              return true;
+            }
+            return false;
+          }
+          final rangeTotal = status == 206
+              ? parseContentRangeTotal(
+                  resp.headers.value(HttpHeaders.contentRangeHeader),
+                )
+              : (resp.contentLength > 0 ? resp.contentLength : null);
+          total ??= rangeTotal;
+          final useDisk = total != null && total! > _effectiveMaxFastRamBytes;
+          if (useDisk && cacheDir == null) {
+            await resp.drain<void>();
+            return false;
+          }
+          if (status == 200) wholeFile = true;
+
+          if (useDisk) {
+            if (tempFile == null) {
+              tempFile = File(p.join(cacheDir!.path, '$videoId.tmp.$ext'));
+              if (await tempFile!.exists()) await tempFile!.delete();
+              raf = await tempFile!.open(mode: FileMode.write);
+            }
+          } else {
+            buffer ??= RamAudioBuffer(
+              videoId: videoId,
+              ext: ext,
+              expectedLength: total,
+            );
+          }
+
+          var receivedInRange = 0;
+          final completer = Completer<void>();
+          late final StreamSubscription<List<int>> sub;
+          Timer? idle;
+
+          void failRange(Object err) {
+            idle?.cancel();
+            if (!completer.isCompleted) completer.completeError(err);
+          }
+
+          void armIdle() {
+            idle?.cancel();
+            idle = Timer(const Duration(seconds: 8), () {
+              failRange(TimeoutException('stream chunk idle timeout'));
+            });
+          }
+
+          sub = resp.listen(
+            (chunk) {
+              if (isStale()) {
+                idle?.cancel();
+                req.abort();
+                unawaited(sub.cancel().catchError((_) {}));
+                if (!completer.isCompleted) completer.complete();
+                return;
+              }
+              armIdle();
+              if (useDisk) {
+                raf!.writeFromSync(chunk);
+                diskWritten += chunk.length;
+                receivedInRange += chunk.length;
+                if (!ready.isCompleted && diskWritten >= _readyBytes) {
+                  ready.complete((
+                    ramBuffer: null,
+                    localPath: tempFile!.path,
+                    expectedLength: total,
+                  ));
+                }
+              } else {
+                if (buffer!.length + chunk.length > _effectiveMaxFastRamBytes) {
+                  idle?.cancel();
+                  req.abort();
+                  unawaited(sub.cancel().catchError((_) {}));
+                  failRange(StateError('too_large'));
+                  return;
+                }
+                buffer!.append(chunk);
+                receivedInRange += chunk.length;
+                if (!ready.isCompleted && buffer!.length >= _readyBytes) {
+                  ready.complete((
+                    ramBuffer: buffer,
+                    localPath: null,
+                    expectedLength: total,
+                  ));
+                }
+              }
+            },
+            onError: (Object e) => failRange(e),
+            onDone: () {
+              idle?.cancel();
+              if (!completer.isCompleted) completer.complete();
+            },
+            cancelOnError: true,
+          );
+          armIdle();
+          try {
+            await completer.future;
+          } catch (e) {
+            try {
+              req.abort();
+            } catch (_) {}
+            unawaited(sub.cancel().catchError((_) {}));
+            rethrow;
+          }
+          offset += receivedInRange;
+          return true;
+        }
+
+        var firstOk = false;
+        for (final mirror in mirrors) {
+          if (isStale()) break;
+          final candidate = Uri.parse(mirror);
+          try {
+            firstOk = await streamRange(
+              candidate,
+              0,
+              _firstRangeBytes - 1,
+              isFirst: true,
+            );
+          } catch (e) {
+            DebugLog.write(
+              '[external] Mirror ${candidate.host} failed for $videoId: $e',
+            );
+            firstOk = false;
+          }
+          if (firstOk &&
+              ((buffer != null && buffer!.length > 0) || diskWritten > 0)) {
+            activeUri = candidate;
+            break;
+          }
+          // Reset partial state before trying next mirror.
+          offset = 0;
+          total = null;
+          wholeFile = false;
+          buffer?.markFailed('mirror_failed');
+          buffer = null;
+          if (raf != null) {
+            try {
+              await raf!.close();
+            } catch (_) {}
+            raf = null;
+          }
+          if (tempFile != null) {
+            try {
+              if (await tempFile!.exists()) await tempFile!.delete();
+            } catch (_) {}
+            tempFile = null;
+          }
+          diskWritten = 0;
+        }
+
+        final hasData =
+            (buffer != null && buffer!.length > 0) || diskWritten > 0;
+        if (!firstOk || !hasData || isStale()) {
+          buffer?.markFailed(isStale() ? 'cancelled' : 'first_range_failed');
+          return;
+        }
+
+        Future<File?> finalizeDisk() async {
+          if (raf != null) {
+            await raf!.close();
+            raf = null;
+          }
+          if (tempFile == null) return null;
+          final source = tempFile!;
+          final finalFile = File(p.join(cacheDir!.path, '$videoId.$ext'));
+          if (await finalFile.exists()) await finalFile.delete();
+          try {
+            await source.rename(finalFile.path);
+          } on FileSystemException {
+            // On Windows, GrowingFileAudioSource may hold an open read handle
+            // on the temp file; copy into place so the cache file is intact.
+            final copy = File(p.join(cacheDir.path, '$videoId.tmp.copy.$ext'));
+            await source.copy(copy.path);
+            await copy.rename(finalFile.path);
+            try {
+              await source.delete();
+            } catch (_) {}
+          }
+          tempFile = null;
+          if (!ready.isCompleted) {
+            ready.complete((
+              ramBuffer: null,
+              localPath: finalFile.path,
+              expectedLength: total,
+            ));
+          }
+          return finalFile;
+        }
+
+        bool isCompleteSize(int received, {required bool forDisk}) {
+          if (total != null && total! > 0) {
+            if (received < (total! * 0.98).floor()) return false;
+            if (forDisk && total! >= 50000 && received < 50000) return false;
+            return true;
+          }
+          return forDisk ? received >= 50000 : received > 0;
+        }
+
+        if (wholeFile || (total != null && offset >= total!)) {
+          if (tempFile != null) {
+            if (isCompleteSize(diskWritten, forDisk: true)) {
+              final f = await finalizeDisk();
+              finishDone(f);
+            }
+          } else {
+            if (isCompleteSize(buffer!.length, forDisk: false)) {
+              buffer!.markComplete();
+              if (!ready.isCompleted) {
+                ready.complete((
+                  ramBuffer: buffer,
+                  localPath: null,
+                  expectedLength: total,
+                ));
+              }
+            } else {
+              buffer!.markFailed('incomplete');
+            }
+          }
+          return;
+        }
+
+        if (!ready.isCompleted) {
+          if (tempFile != null && diskWritten >= _readyBytes) {
+            if (!ready.isCompleted) {
+              ready.complete((
+                ramBuffer: null,
+                localPath: tempFile!.path,
+                expectedLength: total,
+              ));
+            }
+          } else if (buffer != null && buffer!.length >= _readyBytes) {
+            ready.complete((
+              ramBuffer: buffer,
+              localPath: null,
+              expectedLength: total,
+            ));
+          }
+        }
+
+        while (!isStale()) {
+          if (total != null && offset >= total!) break;
+          final end = total != null
+              ? (offset + _nextRangeBytes - 1 < total! - 1
+                    ? offset + _nextRangeBytes - 1
+                    : total! - 1)
+              : offset + _nextRangeBytes - 1;
+          final before = offset;
+          final ok = await streamRange(activeUri, offset, end, isFirst: false);
+          if (!ok) {
+            buffer?.markFailed('chunk_failed');
+            return;
+          }
+          final got = offset - before;
+          if (got == 0) break;
+          if (total != null && offset >= total!) break;
+          if (got < (end - before + 1)) break;
+        }
+
+        if (isStale()) {
+          buffer?.markFailed('cancelled');
+        } else if (tempFile != null) {
+          if (isCompleteSize(diskWritten, forDisk: true)) {
+            final f = await finalizeDisk();
+            finishDone(f);
+          }
+        } else {
+          if (isCompleteSize(buffer!.length, forDisk: false)) {
+            buffer!.markComplete();
+            if (!ready.isCompleted) {
+              ready.complete((
+                ramBuffer: buffer,
+                localPath: null,
+                expectedLength: total,
+              ));
+            }
+          } else {
+            buffer!.markFailed('incomplete');
+          }
+        }
+      } catch (e) {
+        DebugLog.write('[external] Headered audio stream failed for $videoId: $e');
+        buffer?.markFailed('$e');
+      } finally {
+        if (raf != null) {
+          try {
+            await raf!.close();
+          } catch (_) {}
+        }
+        if (tempFile != null) {
+          try {
+            if (await tempFile!.exists()) await tempFile!.delete();
+          } catch (_) {}
+        }
+        if (!ready.isCompleted) ready.complete(null);
+        finishDone(null);
+      }
+    }());
+
+    final started = await ready.future;
+    if (started == null) return null;
+    return (
+      ramBuffer: started.ramBuffer,
+      localPath: started.localPath,
+      expectedLength: started.expectedLength,
+      done: doneCompleter.future,
+    );
   }
 
   /// Fast pure-Dart Bilibili video search using the public search API with a
@@ -1078,43 +1986,65 @@ class ExternalSourceService {
       return cached.items;
     }
     try {
-      final cookie = await _ensureBilibiliCookie();
-      final uri = Uri.https(
-        'api.bilibili.com',
-        '/x/web-interface/search/type',
-        {
-          'search_type': 'video',
-          'keyword': query,
-          'page': '1',
-          'page_size': '${limit.clamp(1, 20)}',
-        },
-      );
-      final body = await _fetchText(
-        uri,
-        headers: {
-          'Referer': 'https://search.bilibili.com/',
-          if (cookie != null && cookie.isNotEmpty) 'Cookie': cookie,
-        },
-      );
-      if (body == null || body.isEmpty) return const [];
-      final parsed = parseBilibiliSearchJson(body, limit: limit);
-      if (parsed.isNotEmpty) {
-        _searchCache.remove(cacheKey);
-        _searchCache[cacheKey] = (storedAt: DateTime.now(), items: parsed);
-        while (_searchCache.length > _maxSearchCacheEntries) {
-          _searchCache.remove(_searchCache.keys.first);
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final cookie = await _ensureBilibiliCookie();
+        final uri = Uri.https(
+          'api.bilibili.com',
+          '/x/web-interface/search/type',
+          {
+            'search_type': 'video',
+            'keyword': query,
+            'page': '1',
+            'page_size': '${limit.clamp(1, 20)}',
+          },
+        );
+        final resp = await _fetchTextWithStatus(
+          uri,
+          headers: {
+            'Referer': 'https://search.bilibili.com/',
+            if (cookie != null && cookie.isNotEmpty) 'Cookie': cookie,
+          },
+        );
+        if (resp.status == 412 && attempt == 0) {
+          _invalidateBilibiliCookie();
+          continue;
         }
+        final body = resp.body;
+        if (body == null || body.isEmpty) return const [];
+        if (attempt == 0) {
+          try {
+            final map = jsonDecode(body);
+            if (map is Map && (map['code'] == -412 || map['code'] == -352)) {
+              _invalidateBilibiliCookie();
+              continue;
+            }
+          } catch (_) {}
+        }
+        final parsed = parseBilibiliSearchJson(body, limit: limit);
+        if (parsed.isNotEmpty) {
+          _searchCache.remove(cacheKey);
+          _searchCache[cacheKey] = (storedAt: DateTime.now(), items: parsed);
+          while (_searchCache.length > _maxSearchCacheEntries) {
+            _searchCache.remove(_searchCache.keys.first);
+          }
+        }
+        return parsed;
       }
-      return parsed;
+      return const [];
     } catch (e) {
       DebugLog.write('[external] Bilibili search failed: $e');
       return const [];
     }
   }
 
-  static Future<String?> _ensureBilibiliCookie() async {
-    if (_bilibiliCookie != null) return _bilibiliCookie;
-    if (debugFetchText != null) return null;
+  static Future<String?> _ensureBilibiliCookie() {
+    if (_bilibiliCookie != null) return Future.value(_bilibiliCookie);
+    if (debugFetchText != null) return Future.value(null);
+    return _bilibiliCookieFuture ??= _fetchBilibiliCookie()
+        .whenComplete(() => _bilibiliCookieFuture = null);
+  }
+
+  static Future<String?> _fetchBilibiliCookie() async {
     try {
       // Lightweight fingerprint endpoint returns anonymous buvid3 in ~100 bytes.
       final spiText = await _fetchText(
@@ -1126,8 +2056,10 @@ class ExternalSourceService {
         if (decoded is Map && decoded['data'] is Map) {
           final b3 = (decoded['data'] as Map)['b_3'] as String?;
           if (b3 != null && b3.isNotEmpty) {
-            _bilibiliCookie = 'buvid3=$b3';
-            return _bilibiliCookie;
+            final cookie = 'buvid3=$b3';
+            _bilibiliCookie = cookie;
+            _persistToken(_biliCookiePrefsKey, _biliCookieTsPrefsKey, cookie);
+            return cookie;
           }
         }
       }
@@ -1148,7 +2080,8 @@ class ExternalSourceService {
       await resp.drain<void>();
       if (cookies.isNotEmpty) {
         _bilibiliCookie = cookies;
-        return _bilibiliCookie;
+        _persistToken(_biliCookiePrefsKey, _biliCookieTsPrefsKey, cookies);
+        return cookies;
       }
     } catch (_) {}
     return null;
@@ -1332,26 +2265,43 @@ class ExternalSourceService {
     if (kIsWeb || Platform.isAndroid) return const [];
     final bin = await YoutubeService.ytDlpPath();
     if (bin == null) return const [];
-    final result = await Process.run(bin, args).timeout(timeout);
-    if (result.exitCode != 0) return const [];
-    final out = <Map<String, dynamic>>[];
-    for (final line in LineSplitter.split('${result.stdout}')) {
-      final trimmed = line.trim();
-      if (trimmed.isEmpty || !trimmed.startsWith('{')) continue;
-      try {
-        final decoded = jsonDecode(trimmed);
-        if (decoded is Map<String, dynamic>) {
-          if (decoded['entries'] is List) {
-            for (final e in decoded['entries'] as List) {
-              if (e is Map<String, dynamic>) out.add(e);
+    Process? proc;
+    try {
+      proc = await Process.start(bin, args);
+      final outLines = <String>[];
+      final stdoutSub = proc.stdout
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter())
+          .listen(outLines.add, onError: (_) {});
+      final stderrSub = proc.stderr.drain<void>().catchError((_) {});
+      final exitCode = await proc.exitCode.timeout(timeout);
+      await stdoutSub.cancel();
+      await stderrSub;
+      if (exitCode != 0) return const [];
+      final out = <Map<String, dynamic>>[];
+      for (final line in outLines) {
+        final trimmed = line.trim();
+        if (trimmed.isEmpty || !trimmed.startsWith('{')) continue;
+        try {
+          final decoded = jsonDecode(trimmed);
+          if (decoded is Map<String, dynamic>) {
+            if (decoded['entries'] is List) {
+              for (final e in decoded['entries'] as List) {
+                if (e is Map<String, dynamic>) out.add(e);
+              }
+            } else {
+              out.add(decoded);
             }
-          } else {
-            out.add(decoded);
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
+      return out;
+    } on TimeoutException {
+      if (proc != null) {
+        YoutubeService.killProcessTree(proc.pid);
+      }
+      rethrow;
     }
-    return out;
   }
 
   /// Resolves a public Spotify or Apple Music link into metadata and matches
@@ -1616,11 +2566,14 @@ class ExternalSourceService {
     return best;
   }
 
-  static Future<String?> _fetchText(
+  static Future<({int status, String? body})> _fetchTextWithStatus(
     Uri uri, {
     Map<String, String> headers = const {},
   }) async {
-    if (debugFetchText != null) return debugFetchText!(uri);
+    if (debugFetchText != null) {
+      final text = await debugFetchText!(uri);
+      return (status: text == null ? 0 : 200, body: text);
+    }
     try {
       final req = await _client
           .getUrl(uri)
@@ -1631,18 +2584,26 @@ class ExternalSourceService {
       );
       headers.forEach(req.headers.set);
       final resp = await req.close().timeout(const Duration(seconds: 6));
-      if (resp.statusCode >= 200 && resp.statusCode < 300) {
-        return await resp
+      final status = resp.statusCode;
+      if (status >= 200 && status < 300) {
+        final body = await resp
             .transform(const Utf8Decoder(allowMalformed: true))
             .join()
             .timeout(const Duration(seconds: 10));
+        return (status: status, body: body);
       }
       await resp.drain<void>();
+      return (status: status, body: null);
     } catch (e) {
       DebugLog.write('[external] HTTP GET $uri failed: $e');
+      return (status: 0, body: null);
     }
-    return null;
   }
+
+  static Future<String?> _fetchText(
+    Uri uri, {
+    Map<String, String> headers = const {},
+  }) async => (await _fetchTextWithStatus(uri, headers: headers)).body;
 
   static String _fallbackTitleFromUrl(String url, ExternalSourceKind kind) {
     final uri = Uri.tryParse(url);

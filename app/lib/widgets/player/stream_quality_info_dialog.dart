@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 
 import '../../models/song.dart';
+import '../../services/external_source_service.dart';
 import '../../services/player_service.dart';
 import '../../theme/glass.dart';
 import '../pear_popup.dart';
@@ -355,17 +356,41 @@ class _StreamQualityInfoDialogState extends State<StreamQualityInfoDialog> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         _buildPropertyRow(
+                          'Source',
+                          isStream && currentSong != null
+                              ? ExternalSourceService.sourceLabelForId(currentSong.id)
+                              : 'Local Music Library',
+                        ),
+                        _buildPropertyRow(
                           'Source Route',
                           isStream
-                              ? (player.currentRouteType == StreamRouteType.cached
-                                  ? 'Local Disk Cache (0ms hit)'
-                                  : 'Live Stream via yt-dlp')
+                              ? switch (player.currentRouteType) {
+                                  StreamRouteType.cached =>
+                                    'Local Disk / RAM Cache (0ms hit)',
+                                  StreamRouteType.direct =>
+                                    'Direct Fast Stream',
+                                  StreamRouteType.fallback =>
+                                    'Fallback Stream via yt-dlp',
+                                  StreamRouteType.local =>
+                                    'Local Music Library',
+                                }
                               : 'Local Music Library',
                         ),
                         if (isStream) ...[
                           _buildPropertyRow(
                             'Stream Engine',
-                            'Embedded yt-dlp resolver',
+                            currentSong != null &&
+                                    ExternalSourceService.isExternalId(
+                                      currentSong.id,
+                                    )
+                                ? (player.currentRouteType ==
+                                          StreamRouteType.fallback
+                                      ? 'yt-dlp external resolver'
+                                      : 'Fast ${ExternalSourceService.sourceLabelForId(currentSong.id)} resolver')
+                                : (player.currentRouteType ==
+                                          StreamRouteType.fallback
+                                      ? 'yt-dlp resolver'
+                                      : 'Fast stream / yt-dlp resolver'),
                           ),
                           _buildPropertyRow(
                             'Load Latency',

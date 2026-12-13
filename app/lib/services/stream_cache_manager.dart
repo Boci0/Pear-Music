@@ -89,6 +89,9 @@ class ResolvedStream {
   /// zero-disk-write early playback via [RamAudioSource].
   final RamAudioBuffer? ramBuffer;
 
+  /// Optional ordered backup mirror URLs (e.g. Bilibili CDN fallbacks).
+  final List<String> fallbackUrls;
+
   const ResolvedStream({
     required this.url,
     this.headers = const {},
@@ -96,6 +99,7 @@ class ResolvedStream {
     this.filesize,
     this.localPath,
     this.ramBuffer,
+    this.fallbackUrls = const [],
   });
 
   ResolvedStream withLocalPath(String path) => ResolvedStream(
@@ -105,6 +109,7 @@ class ResolvedStream {
     filesize: filesize,
     localPath: path,
     ramBuffer: ramBuffer,
+    fallbackUrls: fallbackUrls,
   );
 }
 
@@ -380,10 +385,144 @@ class StreamCacheManager {
   /// Records a file an engine just finished writing as a cache entry.
   static Future<void> _adoptFetchedFile(String videoId, File file) async {
     _lastFetchFailures.remove(videoId);
+    final stat = await file.stat();
+    final prevSize = _cachedFileSizes[videoId] ?? 0;
     _cachedVideoIds.add(videoId);
     _cachedFilePaths[videoId] = file.path;
-    _setCachedTotalBytes(_cachedTotalBytes + await file.length());
-    unawaited(enforceCacheQuota());
+    _cachedFileSizes[videoId] = stat.size;
+    _cachedFileMtimes[videoId] = stat.modified;
+    final nextTotal = _cachedTotalBytes - prevSize + stat.size;
+    _setCachedTotalBytes(nextTotal < 0 ? 0 : nextTotal);
+    unawaited(_enforceCacheQuotaAfterAdopt());
+  }
+
+  /// Adopts a completed [RamAudioBuffer] produced by [ExternalSourceService]
+  /// into the LRU RAM cache so replays and preloads skip re-downloading.
+  static void adoptExternalRamBuffer(String videoId, RamAudioBuffer buffer) {
+    if (!buffer.isComplete) return;
+    _adoptRamBuffer(videoId, buffer);
+  }
+
+  /// Adopts a completed disk file produced by [ExternalSourceService] into the
+  /// disk cache index.
+  static Future<void> adoptExternalCachedFile(String videoId, File file) =>
+      _adoptFetchedFile(videoId, file);
+
+  /// Tries the fast pure-Dart resolver for external sources (Bilibili/SoundCloud)
+  /// before spawning `yt-dlp`. Streams packets into RAM (or disk for >24 MB
+  /// tracks) so foreground plays start at 96 KB and preloads finish with zero
+  /// subprocess cold-start.
+  static Future<({File? file, bool cachedInRam})> _fetchExternalWithFastEngine(
+    String videoId,
+    Directory dir, {
+    required int token,
+    required bool isPreload,
+    required int preloadSeq,
+  }) async {
+    if (_underFlutterTest && !debugAllowFastEngineInTests) {
+      return (file: null, cachedInRam: false);
+    }
+    if (token != _downloadInvocationToken) {
+      return (file: null, cachedInRam: false);
+    }
+    final entry = ExternalSourceService.lookup(videoId);
+    if (entry == null || entry.isDirectStream) {
+      return (file: null, cachedInRam: false);
+    }
+    bool isStale() =>
+        token != _downloadInvocationToken ||
+        _activeDownloadingVideoId != videoId ||
+        (isPreload && _preloadFetchStale(preloadSeq, videoId));
+
+    final prefetched = linkCache.take(videoId);
+    final fast = prefetched != null
+        ? (
+            url: prefetched.url,
+            ext: prefetched.ext ?? 'm4a',
+            headers: prefetched.headers,
+            fallbackUrls: prefetched.fallbackUrls,
+          )
+        : await ExternalSourceService.resolveFastStream(videoId);
+    if (fast == null || fast.url.isEmpty || isStale()) {
+      return (file: null, cachedInRam: false);
+    }
+    final stopwatch = Stopwatch()..start();
+
+    if (ExternalSourceService.isHlsUrl(fast.url)) {
+      final hls = await ExternalSourceService.startHlsVodRamStream(
+        videoId: videoId,
+        m3u8Url: fast.url,
+        ext: fast.ext,
+        headers: fast.headers,
+        isStale: isStale,
+      );
+      if (hls == null || isStale()) {
+        return (file: null, cachedInRam: false);
+      }
+      _publishResolvedStream(
+        videoId,
+        ResolvedStream(
+          url: '',
+          ext: fast.ext,
+          ramBuffer: hls.buffer,
+        ),
+      );
+      await hls.done;
+      if (!hls.buffer.isComplete || isStale()) {
+        return (file: null, cachedInRam: false);
+      }
+      _adoptRamBuffer(videoId, hls.buffer);
+      DebugLog.write(
+        '[cache] Fast external HLS buffered $videoId in RAM in '
+        '${stopwatch.elapsedMilliseconds}ms '
+        '(${(hls.buffer.length / 1024).round()} KB)',
+      );
+      return (file: null, cachedInRam: true);
+    }
+
+    final started = await ExternalSourceService.startHeaderedAudioStream(
+      videoId: videoId,
+      url: fast.url,
+      ext: fast.ext,
+      headers: fast.headers,
+      fallbackUrls: fast.fallbackUrls,
+      cacheDir: dir,
+      isStale: isStale,
+    );
+    if (started == null || isStale()) {
+      return (file: null, cachedInRam: false);
+    }
+    _publishResolvedStream(
+      videoId,
+      ResolvedStream(
+        url: '',
+        ext: fast.ext,
+        filesize: started.expectedLength,
+        ramBuffer: started.ramBuffer,
+        localPath: started.localPath,
+      ),
+    );
+    final file = await started.done;
+    if (isStale()) return (file: null, cachedInRam: false);
+    if (file != null) {
+      await _adoptFetchedFile(videoId, file);
+      DebugLog.write(
+        '[cache] Fast external engine cached $videoId to disk in '
+        '${stopwatch.elapsedMilliseconds}ms (${((await file.length()) / 1024).round()} KB)',
+      );
+      return (file: file, cachedInRam: false);
+    }
+    final buf = started.ramBuffer;
+    if (buf == null || !buf.isComplete) {
+      return (file: null, cachedInRam: false);
+    }
+    _adoptRamBuffer(videoId, buf);
+    DebugLog.write(
+      '[cache] Fast external engine buffered $videoId in RAM in '
+      '${stopwatch.elapsedMilliseconds}ms '
+      '(${(buf.length / 1024).round()} KB)',
+    );
+    return (file: null, cachedInRam: true);
   }
 
   /// Tries the fast engine for [videoId]. Returns a record describing whether
@@ -663,11 +802,20 @@ class StreamCacheManager {
   static final Map<String, Completer<File?>> _inFlightDownloads = {};
   static final Set<String> _cachedVideoIds = {};
   static final Map<String, String> _cachedFilePaths = {};
+  static final Map<String, int> _cachedFileSizes = {};
+  static final Map<String, DateTime> _cachedFileMtimes = {};
+  static DateTime? _lastFullQuotaScan;
+  static const Duration _periodicSweepInterval = Duration(minutes: 10);
   static String? _warmedUpDirPath;
   static bool _disposed = false;
   static int _slidingWindowSequence = 0;
   static int _downloadInvocationToken = 0;
   static int _cachedTotalBytes = 0;
+
+  static String _videoIdFromFileName(String name) {
+    final rawName = p.basenameWithoutExtension(name);
+    return rawName.contains('.') ? rawName.split('.').first : rawName;
+  }
 
   /// Live notifier broadcasting current cache bytes for immediate reactive UI binding.
   static final ValueNotifier<int> cacheBytesNotifier = ValueNotifier<int>(0);
@@ -704,29 +852,40 @@ class StreamCacheManager {
       final now = DateTime.now();
       for (final f in files) {
         final name = p.basename(f.path);
+        final stat = await f.stat();
         if (name.contains('.tmp.') || name.contains('.part.') || name.startsWith('tmp_')) {
-          try {
-            final stat = await f.stat();
-            if (now.difference(stat.modified) > const Duration(minutes: 2)) {
+          if (now.difference(stat.modified) > const Duration(minutes: 2)) {
+            try {
               await f.delete();
-            }
-          } catch (_) {}
+            } catch (_) {}
+          }
           continue;
         }
-        final len = await f.length();
-        if (len > 50000) {
-          final rawName = p.basenameWithoutExtension(name);
-          final id = rawName.contains('.') ? rawName.split('.').first : rawName;
-          _cachedVideoIds.add(id);
-          _cachedFilePaths[id] = f.path;
-          total += len;
+        final id = _videoIdFromFileName(name);
+        if (stat.size <= 50000) {
+          if (!_isFileWriteInProgress(id) &&
+              now.difference(stat.modified) > const Duration(minutes: 2)) {
+            try {
+              await f.delete();
+            } catch (_) {}
+          }
+          continue;
         }
+        _cachedVideoIds.add(id);
+        _cachedFilePaths[id] = f.path;
+        _cachedFileSizes[id] = stat.size;
+        _cachedFileMtimes[id] = stat.modified;
+        total += stat.size;
       }
       _warmedUpDirPath = dir.path;
+      _lastFullQuotaScan = now;
       final concurrentDelta = _cachedTotalBytes - startBytes;
       _setCachedTotalBytes(total + (concurrentDelta > 0 ? concurrentDelta : 0));
       DebugLog.write('[cache] Warmed up ${_cachedVideoIds.length} tracks from disk cache');
       unawaited(enforceCacheQuota());
+      if (!_underFlutterTest) {
+        unawaited(YoutubeService.cleanupOrphanedTempDirs());
+      }
     } catch (e) {
       debugPrint('[StreamCacheManager] warmUp error: $e');
     }
@@ -748,7 +907,12 @@ class StreamCacheManager {
   /// going first because they were downloaded early.
   static Future<void> markPlayed(File file) async {
     try {
-      await file.setLastModified(DateTime.now());
+      final now = DateTime.now();
+      await file.setLastModified(now);
+      final id = _videoIdFromFileName(p.basename(file.path));
+      if (_cachedVideoIds.contains(id)) {
+        _cachedFileMtimes[id] = now;
+      }
     } catch (e) {
       DebugLog.write('[cache] could not mark ${p.basename(file.path)} as played: $e');
     }
@@ -828,15 +992,23 @@ class StreamCacheManager {
     try {
       final dir = await getCacheDirectory();
       if (!p.isWithin(dir.path, file.path)) return;
-      final rawName = p.basenameWithoutExtension(file.path);
-      final videoId = rawName.contains('.') ? rawName.split('.').first : rawName;
+      final videoId = _videoIdFromFileName(p.basename(file.path));
       _cachedVideoIds.remove(videoId);
       _cachedFilePaths.remove(videoId);
+      final trackedSize = _cachedFileSizes.remove(videoId);
+      _cachedFileMtimes.remove(videoId);
       if (await file.exists()) {
         final len = await file.length();
         await file.delete();
+        final delta = trackedSize ?? len;
         _setCachedTotalBytes(
-          _cachedTotalBytes - len < 0 ? 0 : _cachedTotalBytes - len,
+          _cachedTotalBytes - delta < 0 ? 0 : _cachedTotalBytes - delta,
+        );
+      } else if (trackedSize != null) {
+        _setCachedTotalBytes(
+          _cachedTotalBytes - trackedSize < 0
+              ? 0
+              : _cachedTotalBytes - trackedSize,
         );
       }
     } catch (e) {
@@ -1155,8 +1327,16 @@ class StreamCacheManager {
               url: fast.url,
               ext: fast.ext,
               headers: fast.headers,
+              fallbackUrls: fast.fallbackUrls,
             ),
           );
+          if (ExternalSourceService.isHlsUrl(fast.url)) {
+            await ExternalSourceService.prefetchHlsManifest(
+              videoId,
+              fast.url,
+              headers: fast.headers,
+            );
+          }
           DebugLog.write(
             '[prefetch] Fast external link for $videoId ready in ${stopwatch.elapsedMilliseconds}ms',
           );
@@ -1258,7 +1438,8 @@ class StreamCacheManager {
   /// as HLS, which the cache fetch skips for speed, so this asks yt-dlp
   /// without that skip. Nothing is downloaded. Null when it fails.
   static Future<ResolvedStream?> resolveLiveLink(String videoId) async {
-    final url = 'https://www.youtube.com/watch?v=$videoId';
+    final url = resolveTargetUrl(videoId);
+    final isExternal = ExternalSourceService.isExternalId(videoId);
     try {
       if (YoutubeService.isEmbeddedYtDlpSupported) {
         final link = await const MethodChannel('peerm/ytdlp')
@@ -1278,8 +1459,10 @@ class StreamCacheManager {
         'bestaudio/best',
         '--cache-dir',
         ytdlpCache.path,
-        '--extractor-args',
-        'youtube:skip=webpage,authcheck,translated_subs',
+        if (!isExternal) ...[
+          '--extractor-args',
+          'youtube:skip=webpage,authcheck,translated_subs',
+        ],
         '--no-playlist',
         '--quiet',
         '--force-ipv4',
@@ -1310,7 +1493,8 @@ class StreamCacheManager {
     String videoId, {
     int maxHeight = 720,
   }) async {
-    final url = 'https://www.youtube.com/watch?v=$videoId';
+    final url = resolveTargetUrl(videoId);
+    final isExternal = ExternalSourceService.isExternalId(videoId);
     if (YoutubeService.isEmbeddedYtDlpSupported) {
       // The phone's embedded yt-dlp prints the same line the desktop one does.
       try {
@@ -1342,8 +1526,10 @@ class StreamCacheManager {
             '/b[height<=$maxHeight]',
         '--cache-dir',
         ytdlpCache.path,
-        '--extractor-args',
-        'youtube:skip=webpage,authcheck,translated_subs',
+        if (!isExternal) ...[
+          '--extractor-args',
+          'youtube:skip=webpage,authcheck,translated_subs',
+        ],
         '--no-playlist',
         '--quiet',
         '--force-ipv4',
@@ -1569,6 +1755,12 @@ class StreamCacheManager {
       }
       _cachedVideoIds.remove(videoId);
       _cachedFilePaths.remove(videoId);
+      final removedSize = _cachedFileSizes.remove(videoId);
+      _cachedFileMtimes.remove(videoId);
+      if (removedSize != null) {
+        final next = _cachedTotalBytes - removedSize;
+        _setCachedTotalBytes(next < 0 ? 0 : next);
+      }
     } catch (_) {}
   }
 
@@ -1583,10 +1775,15 @@ class StreamCacheManager {
   static Future<File?> ensureStreamCached(
     String videoId, {
     bool isPreload = false,
+    bool skipFastExternal = false,
     void Function(ResolvedStream stream)? onStreamUrl,
   }) async {
     if (onStreamUrl == null) {
-      return _ensureStreamCached(videoId, isPreload: isPreload);
+      return _ensureStreamCached(
+        videoId,
+        isPreload: isPreload,
+        skipFastExternal: skipFastExternal,
+      );
     }
     final listeners = _streamListeners.putIfAbsent(videoId, () => []);
     listeners.add(onStreamUrl);
@@ -1599,7 +1796,11 @@ class StreamCacheManager {
       onStreamUrl(alreadyResolved);
     }
     try {
-      return await _ensureStreamCached(videoId, isPreload: isPreload);
+      return await _ensureStreamCached(
+        videoId,
+        isPreload: isPreload,
+        skipFastExternal: skipFastExternal,
+      );
     } finally {
       listeners.remove(onStreamUrl);
       if (listeners.isEmpty && identical(_streamListeners[videoId], listeners)) {
@@ -1611,6 +1812,7 @@ class StreamCacheManager {
   static Future<File?> _ensureStreamCached(
     String videoId, {
     bool isPreload = false,
+    bool skipFastExternal = false,
   }) async {
     // Single-flight first, and before touching the tokens: a caller that joins
     // a running fetch must not abort the very fetch it wants to wait for, nor
@@ -1753,6 +1955,22 @@ class StreamCacheManager {
 
       if (forceBackupEngine) {
         DebugLog.write('[cache] PM_FORCE_BACKUP_ENGINE is on: skipping yt-dlp for $videoId');
+      } else if (isExternal && !skipFastExternal) {
+        final extFast = await _fetchExternalWithFastEngine(
+          videoId,
+          dir,
+          token: token,
+          isPreload: isPreload,
+          preloadSeq: preloadSeq,
+        );
+        if (extFast.file != null) {
+          completer.complete(extFast.file);
+          return extFast.file;
+        }
+        if (extFast.cachedInRam) {
+          completer.complete(null);
+          return null;
+        }
       } else if (!isExternal) {
         final fast = await _fetchWithFastEngine(
           videoId,
@@ -1817,9 +2035,7 @@ class StreamCacheManager {
           final cached = await getCachedFile(videoId, allowWhileDownloading: true);
           if (cached != null) {
             final len = await cached.length();
-            _cachedVideoIds.add(videoId);
-            _setCachedTotalBytes(_cachedTotalBytes + len);
-            unawaited(enforceCacheQuota());
+            await _adoptFetchedFile(videoId, cached);
             stopwatch.stop();
             DebugLog.write(
               '[cache] Android yt-dlp cached $videoId in ${stopwatch.elapsedMilliseconds}ms (${(len / 1024).round()} KB)',
@@ -2027,8 +2243,7 @@ class StreamCacheManager {
 
         if (fetched != null) {
           final len = await fetched.length();
-          _setCachedTotalBytes(_cachedTotalBytes + len);
-          unawaited(enforceCacheQuota());
+          await _adoptFetchedFile(videoId, fetched);
           stopwatch.stop();
           DebugLog.write(
             '[cache] yt-dlp cached $videoId in ${stopwatch.elapsedMilliseconds}ms (${(len / 1024).round()} KB) at ${fetched.path}',
@@ -2101,6 +2316,84 @@ class StreamCacheManager {
     return null;
   }
 
+  /// Fast post-adopt quota check: avoids scanning the whole directory and
+  /// stating every file when in-memory stats are comfortably under cap.
+  static Future<void> _enforceCacheQuotaAfterAdopt() {
+    if (_warmedUpDirPath == null ||
+        _cachedFileSizes.length != _cachedVideoIds.length ||
+        _cachedFileMtimes.length != _cachedVideoIds.length) {
+      return enforceCacheQuota();
+    }
+    final sweepDue =
+        _lastFullQuotaScan == null ||
+        DateTime.now().difference(_lastFullQuotaScan!) >=
+            _periodicSweepInterval;
+    if (_cachedTotalBytes <= maxCacheBytes &&
+        _cachedVideoIds.length <= maxTrackCount) {
+      if (sweepDue) return enforceCacheQuota();
+      return Future.value();
+    }
+    final run = _quotaRun = _runFastEvictionPass(_quotaRun);
+    return run;
+  }
+
+  static Future<void> _runFastEvictionPass(Future<void>? previous) async {
+    if (previous != null) {
+      try {
+        await previous;
+      } catch (_) {}
+    }
+    if (_cachedTotalBytes <= maxCacheBytes &&
+        _cachedVideoIds.length <= maxTrackCount) {
+      return;
+    }
+    if (_cachedFileSizes.length != _cachedVideoIds.length ||
+        _cachedFileMtimes.length != _cachedVideoIds.length) {
+      await _enforceCacheQuotaOnce();
+      return;
+    }
+    final entries = _cachedFileMtimes.entries.toList()
+      ..sort((a, b) => a.value.compareTo(b.value));
+    var totalSize = _cachedTotalBytes;
+    var trackCount = _cachedVideoIds.length;
+    for (final entry in entries) {
+      if (totalSize <= targetEvictionBytes && trackCount <= maxTrackCount) {
+        break;
+      }
+      final vId = entry.key;
+      if (_activeQueueVideoIds.contains(vId) || _isFileWriteInProgress(vId)) {
+        continue;
+      }
+      final path = _cachedFilePaths[vId];
+      final size = _cachedFileSizes[vId] ?? 0;
+      if (path == null) {
+        await _enforceCacheQuotaOnce();
+        return;
+      }
+      try {
+        final f = File(path);
+        if (!await f.exists()) {
+          await _enforceCacheQuotaOnce();
+          return;
+        }
+        await f.delete();
+        _cachedVideoIds.remove(vId);
+        _cachedFilePaths.remove(vId);
+        _cachedFileSizes.remove(vId);
+        _cachedFileMtimes.remove(vId);
+        totalSize = totalSize - size < 0 ? 0 : totalSize - size;
+        trackCount--;
+        DebugLog.write(
+          '[cache] Evicted old unqueued track: $vId (${(size / 1024).round()} KB)',
+        );
+      } catch (_) {
+        await _enforceCacheQuotaOnce();
+        return;
+      }
+    }
+    _setCachedTotalBytes(totalSize);
+  }
+
   /// Trims stream cache directory to remain strictly under the [maxCacheBytes] and
   /// [maxTrackCount] quota, and purges stale temporary download artifacts.
   static Future<void> enforceCacheQuota() {
@@ -2136,6 +2429,7 @@ class StreamCacheManager {
       final files = entities.whereType<File>().toList();
       int totalSize = 0;
       final fileStats = <File, FileStat>{};
+      final fileIds = <File, String>{};
       final now = DateTime.now();
 
       for (final f in files) {
@@ -2153,18 +2447,43 @@ class StreamCacheManager {
           continue;
         }
 
-        final rawName = p.basenameWithoutExtension(name);
-        final fileId = rawName.contains('.') ? rawName.split('.').first : rawName;
+        final fileId = _videoIdFromFileName(name);
         // A file a fetch is still writing is not a completed track: counting it
         // here would double count it (the fetch adds its final length when it
         // finishes) and the eviction below could delete a running download.
         if (_isFileWriteInProgress(fileId)) continue;
 
+        if (stat.size == 0 &&
+            now.difference(stat.modified) > const Duration(minutes: 2)) {
+          try {
+            await f.delete();
+          } catch (_) {}
+          continue;
+        }
+
         fileStats[f] = stat;
+        fileIds[f] = fileId;
         totalSize += stat.size;
       }
 
+      void syncScannedMaps(Iterable<File> kept) {
+        _cachedVideoIds.clear();
+        _cachedFilePaths.clear();
+        _cachedFileSizes.clear();
+        _cachedFileMtimes.clear();
+        for (final f in kept) {
+          final id = fileIds[f]!;
+          final stat = fileStats[f]!;
+          _cachedVideoIds.add(id);
+          _cachedFilePaths[id] = f.path;
+          _cachedFileSizes[id] = stat.size;
+          _cachedFileMtimes[id] = stat.modified;
+        }
+        _lastFullQuotaScan = now;
+      }
+
       if (totalSize <= maxCacheBytes && fileStats.length <= maxTrackCount) {
+        syncScannedMaps(fileStats.keys);
         _setCachedTotalBytes(_bestEffortTotal(totalSize, scanStartBytes));
         return;
       }
@@ -2177,23 +2496,23 @@ class StreamCacheManager {
           return statA.modified.compareTo(statB.modified);
         });
 
+      final evicted = <File>{};
       int currentTrackCount = validFiles.length;
       for (final f in validFiles) {
         if (totalSize <= targetEvictionBytes && currentTrackCount <= maxTrackCount) break;
-        final rawName = p.basenameWithoutExtension(f.path);
-        final vId = rawName.contains('.') ? rawName.split('.').first : rawName;
+        final vId = fileIds[f]!;
         if (_activeQueueVideoIds.contains(vId)) continue;
 
         final size = fileStats[f]?.size ?? 0;
         try {
-          _cachedVideoIds.remove(vId);
-          _cachedFilePaths.remove(vId);
           await f.delete();
+          evicted.add(f);
           totalSize -= size;
           currentTrackCount--;
           DebugLog.write('[cache] Evicted old unqueued track: $vId (${(size / 1024).round()} KB)');
         } catch (_) {}
       }
+      syncScannedMaps(validFiles.where((f) => !evicted.contains(f)));
       _setCachedTotalBytes(_bestEffortTotal(totalSize, scanStartBytes));
     } catch (e) {
       debugPrint('[StreamCacheManager] Quota enforcement error: $e');
@@ -2264,24 +2583,63 @@ class StreamCacheManager {
   }
 
   /// Purges all cached radio and streaming audio files and clears in-memory caches.
-  static Future<void> clearCache() async {
+  static Future<void> clearCache() {
+    final run = _quotaRun = _clearCachePass(_quotaRun);
+    return run;
+  }
+
+  static Future<void> _clearCachePass(Future<void>? previous) async {
+    if (previous != null) {
+      try {
+        await previous;
+      } catch (_) {}
+    }
     cancelActiveDownload();
     try {
       final dir = await getCacheDirectory();
+      _cachedVideoIds.clear();
+      _cachedFilePaths.clear();
+      _cachedFileSizes.clear();
+      _cachedFileMtimes.clear();
+      _lastFullQuotaScan = null;
+      _ytdlpCacheDir = null;
+      linkCache.clear();
+      _ramCache.clear();
+      _ramCacheBytes = 0;
+
+      var remainingBytes = 0;
       if (await dir.exists()) {
         final entities = await dir.list().toList();
         for (final entity in entities) {
           try {
             await entity.delete(recursive: true);
-          } catch (_) {}
+          } catch (_) {
+            if (entity is File && await entity.exists()) {
+              try {
+                final stat = await entity.stat();
+                final name = p.basename(entity.path);
+                if (!name.contains('.tmp.') &&
+                    !name.contains('.part.') &&
+                    !name.startsWith('tmp_') &&
+                    stat.size > 50000) {
+                  final id = _videoIdFromFileName(name);
+                  _cachedVideoIds.add(id);
+                  _cachedFilePaths[id] = entity.path;
+                  _cachedFileSizes[id] = stat.size;
+                  _cachedFileMtimes[id] = stat.modified;
+                  remainingBytes += stat.size;
+                }
+              } catch (_) {}
+            }
+          }
         }
       }
-      _cachedVideoIds.clear();
-      _cachedFilePaths.clear();
-      _setCachedTotalBytes(0);
-      _ramCache.clear();
-      _ramCacheBytes = 0;
-      DebugLog.write('[stream] Cleared all radio and streaming cache files');
+      _setCachedTotalBytes(remainingBytes);
+      DebugLog.write(
+        remainingBytes == 0
+            ? '[stream] Cleared all radio and streaming cache files'
+            : '[stream] Cleared radio cache (${(remainingBytes / 1024).round()} KB still in use)',
+      );
     } catch (e) {
       DebugLog.write('[stream] clearCache error: $e');
     }
@@ -2305,6 +2663,9 @@ class StreamCacheManager {
     _disposed = false;
     _warmedUpDirPath = null;
     _cachedFilePaths.clear();
+    _cachedFileSizes.clear();
+    _cachedFileMtimes.clear();
+    _lastFullQuotaScan = null;
   }
 }
 
