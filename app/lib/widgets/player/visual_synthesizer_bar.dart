@@ -28,12 +28,18 @@ class ArtworkVisualizer extends StatefulWidget {
   /// one (no cover yet) the wave sits on a plain shade of the accent.
   final ImageProvider? cover;
 
+  /// Vertical fade factor (`0.0..1.0`, default `1.0`) applied to the wave
+  /// crest and fill when lyrics sit on top, baked directly into the painter's
+  /// cached shaders to avoid an offscreen `ShaderMask` `saveLayer` per frame.
+  final double topFade;
+
   const ArtworkVisualizer({
     super.key,
     required this.player,
     required this.accentColor,
     this.onBrightArt = false,
     this.cover,
+    this.topFade = 1.0,
   });
 
   /// The tallest crest, as a share of the card's height.
@@ -173,7 +179,6 @@ class _ArtworkVisualizerState extends State<ArtworkVisualizer>
 
   void _onFeedChanged() {
     _syncTicker();
-    if (mounted) setState(() {});
   }
 
   void _syncTicker() {
@@ -239,10 +244,11 @@ class _ArtworkVisualizerState extends State<ArtworkVisualizer>
           RepaintBoundary(
             child: CustomPaint(
               painter: _band != null
-                  ? _BandPainter(_band!)
+                  ? _BandPainter(_band!, topFade: widget.topFade)
                   : _VignettePainter(
                       widget.accentColor,
                       onBrightArt: widget.onBrightArt,
+                      topFade: widget.topFade,
                     ),
             ),
           ),
@@ -255,6 +261,7 @@ class _ArtworkVisualizerState extends State<ArtworkVisualizer>
             painter: _ArtworkVisualizerPainter(
               accentColor: widget.accentColor,
               onBrightArt: widget.onBrightArt,
+              topFade: widget.topFade,
               activity: () => _physics.activity,
               liveBins: _physics.display,
               trailBins: _physics.trail,
@@ -274,10 +281,15 @@ class _ArtworkVisualizerState extends State<ArtworkVisualizer>
 /// the artwork's own colour instead of laying a flat dark filter over it. On
 /// a bright cover it is a pale wash instead, behind the dark bars.
 class _VignettePainter extends CustomPainter {
-  const _VignettePainter(this.accentColor, {this.onBrightArt = false});
+  const _VignettePainter(
+    this.accentColor, {
+    this.onBrightArt = false,
+    this.topFade = 1.0,
+  });
 
   final Color accentColor;
   final bool onBrightArt;
+  final double topFade;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -293,7 +305,7 @@ class _VignettePainter extends CustomPainter {
         end: Alignment.topCenter,
         colors: [
           shade.withValues(alpha: 0.46),
-          shade.withValues(alpha: 0.14),
+          shade.withValues(alpha: 0.14 * topFade),
           shade.withValues(alpha: 0),
         ],
         stops: const [0.0, 0.55, 1.0],
@@ -304,35 +316,41 @@ class _VignettePainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _VignettePainter oldDelegate) =>
       oldDelegate.accentColor != accentColor ||
-      oldDelegate.onBrightArt != onBrightArt;
+      oldDelegate.onBrightArt != onBrightArt ||
+      oldDelegate.topFade != topFade;
 }
 
 /// Draws the baked [CoverBand] over the bottom of the card.
 class _BandPainter extends CustomPainter {
-  const _BandPainter(this.band);
+  const _BandPainter(this.band, {this.topFade = 1.0});
 
   final ui.Image band;
+  final double topFade;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.width <= 0 || size.height <= 0) return;
     final top = size.height * CoverBand.top;
+    final alpha = (0.35 + 0.65 * topFade).clamp(0.0, 1.0);
     canvas.drawImageRect(
       band,
       Rect.fromLTWH(0, 0, band.width.toDouble(), band.height.toDouble()),
       Rect.fromLTRB(0, top, size.width, size.height),
-      Paint()..filterQuality = FilterQuality.low,
+      Paint()
+        ..filterQuality = FilterQuality.low
+        ..color = Color.fromRGBO(255, 255, 255, alpha),
     );
   }
 
   @override
   bool shouldRepaint(covariant _BandPainter oldDelegate) =>
-      oldDelegate.band != band;
+      oldDelegate.band != band || oldDelegate.topFade != topFade;
 }
 
 class _ArtworkVisualizerPainter extends CustomPainter {
   final Color accentColor;
   final bool onBrightArt;
+  final double topFade;
 
   /// Read at paint time because the value keeps decaying between rebuilds.
   final double Function() activity;
@@ -350,14 +368,27 @@ class _ArtworkVisualizerPainter extends CustomPainter {
     ..strokeWidth = 1.8
     ..strokeJoin = StrokeJoin.round;
 
+  final List<Offset> _livePoints = <Offset>[];
+  final List<Offset> _ghostPoints = <Offset>[];
+  final Path _ghostPath = Path();
+  final Path _fillPath = Path();
+  final Path _crestPath = Path();
+
+  late final Color _baseTone =
+      onBrightArt ? _deepInk(accentColor) : Color.lerp(accentColor, Colors.white, 0.6)!;
+  late final Color _fillBottomTone =
+      onBrightArt ? Color.lerp(accentColor, _baseTone, 0.5)! : accentColor;
+
   Size _cachedSize = Size.zero;
   int _cachedFadeStep = -1;
+  int _cachedTopFadeStep = -1;
   ui.Shader? _fillShader;
   ui.Shader? _crestShader;
 
   _ArtworkVisualizerPainter({
     required this.accentColor,
     this.onBrightArt = false,
+    this.topFade = 1.0,
     required this.activity,
     required this.liveBins,
     required this.trailBins,
@@ -383,7 +414,8 @@ class _ArtworkVisualizerPainter extends CustomPainter {
 
     // Edge to edge: the card's rounded corners trim it, so it never ends in
     // a vertical side.
-    final live = ribbonPoints(
+    final live = ribbonPointsInto(
+      _livePoints,
       liveBins,
       width: size.width,
       baseY: baseY,
@@ -391,7 +423,8 @@ class _ArtworkVisualizerPainter extends CustomPainter {
       padding: 0,
       scale: act,
     );
-    final ghost = ribbonPoints(
+    final ghost = ribbonPointsInto(
+      _ghostPoints,
       trailBins,
       width: size.width,
       baseY: baseY,
@@ -404,32 +437,31 @@ class _ArtworkVisualizerPainter extends CustomPainter {
     // Translucent at the base so the artwork shows through, brightest at the
     // crest. On a bright cover light-on-light all but vanishes, so the wave
     // turns into a deep shade of the accent with a light edge instead.
-    final ink = _deepInk(accentColor);
-    final light = Color.lerp(accentColor, Colors.white, 0.6)!;
-    final ghostColor =
-        (onBrightArt ? ink : light).withValues(alpha: 0.07 * fade);
+    final lyricsFactor = (0.35 + 0.65 * topFade).clamp(0.0, 1.0);
+    final ghostColor = _baseTone.withValues(alpha: 0.07 * fade * lyricsFactor);
     // A thin opposite-tone edge keeps the crest readable on any cover: which
     // polarity a cover wants is guessed from its middle, but the wave sits
     // along the bottom, where it can be brighter or darker than that.
     final edgeColor = (onBrightArt ? Colors.white : Colors.black)
-        .withValues(alpha: (onBrightArt ? 0.30 : 0.14) * fade);
+        .withValues(alpha: (onBrightArt ? 0.30 : 0.14) * fade * lyricsFactor);
 
     // Quantise fade to 64 steps so steady-state playback (act == 1.0) reuses
     // cached gradient shaders instead of allocating 120 shaders/sec.
     final fadeStep = (fade * 64).round().clamp(0, 64);
+    final topFadeStep = (topFade * 64).round().clamp(0, 64);
     if (_fillShader == null ||
         _crestShader == null ||
         _cachedSize != size ||
-        _cachedFadeStep != fadeStep) {
+        _cachedFadeStep != fadeStep ||
+        _cachedTopFadeStep != topFadeStep) {
       _cachedSize = size;
       _cachedFadeStep = fadeStep;
+      _cachedTopFadeStep = topFadeStep;
       final qFade = fadeStep / 64.0;
-      final fillTop =
-          (onBrightArt ? ink : light).withValues(alpha: 0.16 * qFade);
-      final fillBottom = onBrightArt
-          ? Color.lerp(accentColor, ink, 0.5)!.withValues(alpha: 0.10 * qFade)
-          : accentColor.withValues(alpha: 0.10 * qFade);
-      final crestColor = onBrightArt ? ink : Colors.white;
+      final qTop = topFadeStep / 64.0;
+      final fillTop = _baseTone.withValues(alpha: 0.16 * qFade * qTop);
+      final fillBottom = _fillBottomTone.withValues(alpha: 0.10 * qFade);
+      final crestColor = onBrightArt ? _baseTone : Colors.white;
       _fillShader = LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
@@ -439,7 +471,7 @@ class _ArtworkVisualizerPainter extends CustomPainter {
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
         colors: [
-          crestColor.withValues(alpha: 0.55 * qFade),
+          crestColor.withValues(alpha: 0.55 * qFade * qTop),
           crestColor.withValues(alpha: 0.85 * qFade),
         ],
       ).createShader(Rect.fromLTRB(0, bandTop, size.width, baseY));
@@ -448,12 +480,18 @@ class _ArtworkVisualizerPainter extends CustomPainter {
     // The fill runs down to the card's bottom edge so the wave sits in the
     // cover rather than on a stripe of bare art; the crest keeps its floor.
     _ghostPaint.color = ghostColor;
-    canvas.drawPath(ribbonCurve(ghost, closeAtY: size.height), _ghostPaint);
+    canvas.drawPath(
+      ribbonCurveInto(_ghostPath, ghost, closeAtY: size.height),
+      _ghostPaint,
+    );
 
     _fillPaint.shader = _fillShader;
-    canvas.drawPath(ribbonCurve(live, closeAtY: size.height), _fillPaint);
+    canvas.drawPath(
+      ribbonCurveInto(_fillPath, live, closeAtY: size.height),
+      _fillPaint,
+    );
 
-    final crest = ribbonCurve(live);
+    final crest = ribbonCurveInto(_crestPath, live);
     _edgePaint.color = edgeColor;
     canvas.drawPath(crest, _edgePaint);
 
@@ -476,7 +514,8 @@ class _ArtworkVisualizerPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _ArtworkVisualizerPainter oldDelegate) {
     return oldDelegate.accentColor != accentColor ||
-        oldDelegate.onBrightArt != onBrightArt;
+        oldDelegate.onBrightArt != onBrightArt ||
+        oldDelegate.topFade != topFade;
   }
 }
 

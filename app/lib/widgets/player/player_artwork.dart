@@ -389,6 +389,9 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
                 builder: (context, cachedBackdrop) {
                   final isLyricsActive = _lyricsAnimController.value > 0.0;
                   final isLyricsFullyOpen = _lyricsShown;
+                  final visualizerTopFade = isLyricsActive
+                      ? 1.0 - 0.65 * _lyricsAnimController.value
+                      : 1.0;
                   final visualizer = playerService == null
                       ? const SizedBox.shrink()
                       : ArtworkVisualizer(
@@ -397,6 +400,7 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
                           accentColor: baseShadowColor,
                           onBrightArt: darkText,
                           cover: coverProvider,
+                          topFade: visualizerTopFade,
                         );
 
                   return Stack(
@@ -456,32 +460,10 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
                         Positioned.fill(
                           child: IgnorePointer(
                             ignoring: isLyricsFullyOpen,
-                            // With lyrics showing, the bars keep their full
-                            // height but fade towards their tips, where a long
-                            // line can overlap them, so the text stays
-                            // readable on top.
-                            // (The mask is only added while lyrics show, so
-                            // the visualizer alone costs no extra layer.)
-                            child: isLyricsActive
-                                ? ShaderMask(
-                                    blendMode: BlendMode.dstIn,
-                                    shaderCallback: (rect) {
-                                      final top = 1 -
-                                          0.65 * _lyricsAnimController.value;
-                                      return LinearGradient(
-                                        begin: Alignment.topCenter,
-                                        end: Alignment.bottomCenter,
-                                        colors: [
-                                          Colors.white.withValues(alpha: top),
-                                          Colors.white.withValues(alpha: top),
-                                          Colors.white,
-                                        ],
-                                        stops: const [0.0, 0.66, 0.9],
-                                      ).createShader(rect);
-                                    },
-                                    child: visualizer,
-                                  )
-                                : visualizer,
+                            // With lyrics showing, topFade softens the wave's
+                            // crest directly inside ArtworkVisualizer's cached
+                            // shaders (zero per-frame GPU saveLayer).
+                            child: visualizer,
                           ),
                         ),
                       if (song != null && playerService != null)

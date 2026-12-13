@@ -137,27 +137,38 @@ class PlayerTheme extends ChangeNotifier {
         ),
       ),
       // Desktop menus (menu bar, sort, library profile, right-click context
-      // menus) share one card look instead of the default flat Material menu.
+      // menus) share one Midnight Dark card look with PearGlass popups.
       popupMenuTheme: PopupMenuThemeData(
-        color: surfaceHighlight,
-        elevation: 8,
+        color: PearGlassTokens.angularPanel,
+        surfaceTintColor: Colors.transparent,
+        elevation: 4,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(PearGlassTokens.r(16)),
-          side: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+          borderRadius: BorderRadius.circular(PearGlassTokens.panelRadius),
+          side: BorderSide(
+            color: PearGlassTokens.hairlineTint.withValues(alpha: 0.12),
+          ),
         ),
         textStyle: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
       ),
       menuTheme: MenuThemeData(
         style: MenuStyle(
-          backgroundColor: WidgetStatePropertyAll(surfaceHighlight),
-          elevation: const WidgetStatePropertyAll(8),
+          backgroundColor: const WidgetStatePropertyAll(
+            PearGlassTokens.angularPanel,
+          ),
+          surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+          elevation: const WidgetStatePropertyAll(4),
+          shadowColor: WidgetStatePropertyAll(
+            Colors.black.withValues(alpha: 0.45),
+          ),
           padding: const WidgetStatePropertyAll(
-            EdgeInsets.symmetric(vertical: 6),
+            EdgeInsets.symmetric(horizontal: 6, vertical: 6),
           ),
           shape: WidgetStatePropertyAll(
             RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(PearGlassTokens.r(16)),
-              side: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+              borderRadius: BorderRadius.circular(PearGlassTokens.panelRadius),
+              side: BorderSide(
+                color: PearGlassTokens.hairlineTint.withValues(alpha: 0.12),
+              ),
             ),
           ),
         ),

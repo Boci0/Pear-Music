@@ -39,7 +39,13 @@ class PlayerVideoView extends StatefulWidget {
 }
 
 class _PlayerVideoViewState extends State<PlayerVideoView> {
-  bool _hovered = false;
+  final ValueNotifier<bool> _hovered = ValueNotifier<bool>(false);
+
+  @override
+  void dispose() {
+    _hovered.dispose();
+    super.dispose();
+  }
 
   static String _size(int bytes) => bytes < 1024 * 1024
       ? '${(bytes / 1024).round()} KB'
@@ -61,9 +67,6 @@ class _PlayerVideoViewState extends State<PlayerVideoView> {
     final phone =
         defaultTargetPlatform == TargetPlatform.android ||
         defaultTargetPlatform == TargetPlatform.iOS;
-    // On desktop, keep overlay buttons quiet until the pointer hovers over the
-    // video frame so they stay clickable without obstructing the picture.
-    final controlsOpacity = phone ? 0.88 : (_hovered ? 1.0 : 0.34);
 
     final picture = ColoredBox(
       color: Colors.black,
@@ -183,9 +186,13 @@ class _PlayerVideoViewState extends State<PlayerVideoView> {
                 Positioned(
                   top: 10,
                   left: 10,
-                  child: AnimatedOpacity(
-                    opacity: controlsOpacity,
-                    duration: const Duration(milliseconds: 160),
+                  child: ValueListenableBuilder<bool>(
+                    valueListenable: _hovered,
+                    builder: (context, hovered, child) => AnimatedOpacity(
+                      opacity: phone ? 0.88 : (hovered ? 1.0 : 0.34),
+                      duration: const Duration(milliseconds: 160),
+                      child: child,
+                    ),
                     child: PlayerPillButton(
                       isCircle: true,
                       activeColor: widget.accent,
@@ -202,9 +209,13 @@ class _PlayerVideoViewState extends State<PlayerVideoView> {
                 Positioned(
                   top: 10,
                   right: 10,
-                  child: AnimatedOpacity(
-                    opacity: controlsOpacity,
-                    duration: const Duration(milliseconds: 160),
+                  child: ValueListenableBuilder<bool>(
+                    valueListenable: _hovered,
+                    builder: (context, hovered, child) => AnimatedOpacity(
+                      opacity: phone ? 0.88 : (hovered ? 1.0 : 0.34),
+                      duration: const Duration(milliseconds: 160),
+                      child: child,
+                    ),
                     child: PlayerPillButton(
                       isCircle: true,
                       activeColor: widget.accent,
@@ -231,8 +242,8 @@ class _PlayerVideoViewState extends State<PlayerVideoView> {
         fullscreen
             ? frameWidget
             : MouseRegion(
-                onEnter: (_) => setState(() => _hovered = true),
-                onExit: (_) => setState(() => _hovered = false),
+                onEnter: (_) => _hovered.value = true,
+                onExit: (_) => _hovered.value = false,
                 child: frameWidget,
               ),
         ValueListenableBuilder<int>(

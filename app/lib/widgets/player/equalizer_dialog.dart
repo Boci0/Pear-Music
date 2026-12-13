@@ -9,6 +9,7 @@ import '../../services/player_service.dart';
 import '../../theme/glass.dart';
 import '../pear_popup.dart';
 import '../pear_sheet.dart';
+import '../pear_switch_tile.dart';
 import '../tactile_button.dart';
 
 /// Modal popup/sheet for configuring the 5-band or 10-band graphic equalizer.
@@ -110,7 +111,7 @@ class _EqualizerSheetState extends State<_EqualizerSheet> {
                             ),
                     ),
                     const SizedBox(width: 8),
-                    Switch.adaptive(
+                    PearToggle(
                       key: const ValueKey('eq_enable_switch'),
                       value: enabled,
                       onChanged: (val) {

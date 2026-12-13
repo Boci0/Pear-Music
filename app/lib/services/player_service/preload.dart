@@ -27,16 +27,8 @@ mixin _PlayerPreload on ChangeNotifier {
 
   Timer? _preloadDebounceTimer;
 
-  bool _isSongInLocalLibrary(String videoId) {
-    for (final s in library.songs) {
-      if ((RecommendationService.extractVideoId(s.fileName) == videoId ||
-           RecommendationService.extractVideoId(s.id) == videoId) &&
-          library.hasSongFile(s)) {
-        return true;
-      }
-    }
-    return false;
-  }
+  bool _isSongInLocalLibrary(String videoId) =>
+      library.findLocalByVideoId(videoId) != null;
 
   /// Kicks off a debounced 1-track lookahead preloader for the next stream
   /// track in the queue. Waits 2 seconds

@@ -916,7 +916,7 @@ class _PlayerQueuePanelState extends State<PlayerQueuePanel> {
   }
 }
 
-class _QueueListView extends StatelessWidget {
+class _QueueListView extends StatefulWidget {
   final PlayerService player;
   final Color accent;
   final ScrollController scrollController;
@@ -930,47 +930,98 @@ class _QueueListView extends StatelessWidget {
   });
 
   @override
+  State<_QueueListView> createState() => _QueueListViewState();
+}
+
+class _QueueListViewState extends State<_QueueListView> {
+  late List<Song> _queue;
+  String? _currentSongId;
+  int _queueIndex = -1;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncSnapshot();
+    widget.player.addListener(_onPlayerChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _QueueListView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.player != widget.player) {
+      oldWidget.player.removeListener(_onPlayerChanged);
+      _syncSnapshot();
+      widget.player.addListener(_onPlayerChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.player.removeListener(_onPlayerChanged);
+    super.dispose();
+  }
+
+  void _syncSnapshot() {
+    _queue = widget.player.queue;
+    _currentSongId = widget.player.currentSong?.id;
+    _queueIndex = widget.player.queueIndex;
+  }
+
+  void _onPlayerChanged() {
+    final nextQueue = widget.player.queue;
+    final nextId = widget.player.currentSong?.id;
+    final nextIndex = widget.player.queueIndex;
+    if (identical(nextQueue, _queue) &&
+        nextId == _currentSongId &&
+        nextIndex == _queueIndex) {
+      return;
+    }
+    setState(() {
+      _queue = nextQueue;
+      _currentSongId = nextId;
+      _queueIndex = nextIndex;
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: player,
-      builder: (context, _) {
-        final queue = player.queue;
-        final currentSongId = player.currentSong?.id;
-        final currentIndex = player.queueIndex;
+    final queue = _queue;
+    final currentSongId = _currentSongId;
+    final currentIndex = _queueIndex;
 
-        if (queue.isEmpty) {
-          return const PearEmptyState(
-            icon: Icons.queue_music_rounded,
-            title: 'Queue is empty',
-            message: 'Songs you add with Play next or Add to queue show here.',
-          );
-        }
+    if (queue.isEmpty) {
+      return const PearEmptyState(
+        icon: Icons.queue_music_rounded,
+        title: 'Queue is empty',
+        message: 'Songs you add with Play next or Add to queue show here.',
+      );
+    }
 
-        final resolvedIndex = currentSongId != null
-            ? queue.indexWhere((s) => s.id == currentSongId)
-            : currentIndex;
+    final resolvedIndex = currentSongId != null
+        ? queue.indexWhere((s) => s.id == currentSongId)
+        : currentIndex;
 
-        return ListView.builder(
-          controller: scrollController,
-          itemExtent: _queueRowExtent,
-          padding: const EdgeInsets.only(bottom: 16),
-          itemCount: queue.length,
-          itemBuilder: (context, i) {
-            final song = queue[i];
-            final isCurrent = i == resolvedIndex;
-            final isPlayed = resolvedIndex >= 0 && i < resolvedIndex;
+    return ListView.builder(
+      controller: widget.scrollController,
+      itemExtent: _queueRowExtent,
+      padding: const EdgeInsets.only(bottom: 16),
+      itemCount: queue.length,
+      itemBuilder: (context, i) {
+        final song = queue[i];
+        final isCurrent = i == resolvedIndex;
+        final isPlayed = resolvedIndex >= 0 && i < resolvedIndex;
 
-            return _QueueRow(
-              key: ValueKey('queue_row_${song.id}_$i'),
-              song: song,
-              index: i,
-              isCurrent: isCurrent,
-              isPlayed: isPlayed,
-              accent: accent,
-              onTap: () => onSelectSong(song, queue, i),
-              onRemove: () => player.removeFromQueue(i),
-            );
-          },
+        return RepaintBoundary(
+          child: _QueueRow(
+            key: ValueKey('queue_row_${song.id}_$i'),
+            song: song,
+            index: i,
+            isCurrent: isCurrent,
+            isPlayed: isPlayed,
+            accent: widget.accent,
+            onTap: () => widget.onSelectSong(song, queue, i),
+            onRemove: () => widget.player.removeFromQueue(i),
+          ),
         );
       },
     );

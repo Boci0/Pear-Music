@@ -40,6 +40,16 @@ class PearPageRoute<T> extends PageRoute<T> {
   @override
   String? get barrierLabel => null;
 
+  CurvedAnimation? _coverAnim;
+  CurvedAnimation? _contentAnim;
+
+  @override
+  void dispose() {
+    _coverAnim?.dispose();
+    _contentAnim?.dispose();
+    super.dispose();
+  }
+
   @override
   Widget buildPage(
     BuildContext context,
@@ -56,12 +66,12 @@ class PearPageRoute<T> extends PageRoute<T> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    final cover = CurvedAnimation(
+    final cover = _coverAnim ??= CurvedAnimation(
       parent: animation,
       curve: const Interval(0, 0.35, curve: Curves.easeOut),
       reverseCurve: const Interval(0, 0.45, curve: Curves.easeIn),
     );
-    final content = CurvedAnimation(
+    final content = _contentAnim ??= CurvedAnimation(
       parent: animation,
       curve: const Interval(0.1, 1, curve: Curves.easeOutCubic),
       reverseCurve: const Interval(0.3, 1, curve: Curves.easeInQuad),

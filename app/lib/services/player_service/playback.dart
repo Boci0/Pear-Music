@@ -627,10 +627,19 @@ mixin _PlayerPlayback
       final vId = RecommendationService.extractVideoId(currentSong!.id) ?? currentSong!.id.replaceFirst('stream_', '');
       if (vId.isNotEmpty) vIds.add(vId);
     }
-    for (final song in _queue) {
-      if (song.sourceDeviceId == 'stream') {
-        final vId = RecommendationService.extractVideoId(song.id) ?? song.id.replaceFirst('stream_', '');
-        if (vId.isNotEmpty) vIds.add(vId);
+    // Protect only a sliding window around the active track (2 behind for Back,
+    // 15 ahead for upcoming queue) so played history does not defeat the disk
+    // cache quota during long radio sessions.
+    if (_queue.isNotEmpty) {
+      final center = _queueIndex >= 0 ? _queueIndex : 0;
+      final start = (center - 2).clamp(0, _queue.length);
+      final end = (center + 16).clamp(0, _queue.length);
+      for (var i = start; i < end; i++) {
+        final song = _queue[i];
+        if (song.sourceDeviceId == 'stream') {
+          final vId = RecommendationService.extractVideoId(song.id) ?? song.id.replaceFirst('stream_', '');
+          if (vId.isNotEmpty) vIds.add(vId);
+        }
       }
     }
     StreamCacheManager.setActiveQueueVideoIds(vIds);

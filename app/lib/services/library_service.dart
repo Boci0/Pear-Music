@@ -11,8 +11,9 @@ import 'package:uuid/uuid.dart';
 
 import '../models/playlist.dart';
 import '../models/song.dart';
-import 'youtube_service.dart';
 import 'debug_log.dart';
+import 'recommendation_service.dart';
+import 'youtube_service.dart';
 
 /// Owns the on-disk music library and its index.
 ///
@@ -24,7 +25,8 @@ import 'debug_log.dart';
 class LibraryService extends ChangeNotifier {
   final List<Song> _songs = [];
   final Map<String, Song> _songsById = {};
-  final Set<String> _checksums = {};
+  final Map<String, Song> _songsByChecksum = {};
+  final Map<String, List<Song>> _songsByVideoId = {};
 
   /// Song IDs whose audio file is known to exist on disk. Cached so that
   /// hot paths (manifest matching during sync) avoid per-song `existsSync()`
@@ -52,12 +54,10 @@ class LibraryService extends ChangeNotifier {
 
   void _rebuildIndexMaps() {
     _songsById.clear();
-    _checksums.clear();
+    _songsByChecksum.clear();
+    _songsByVideoId.clear();
     for (final s in _songs) {
-      _songsById[s.id] = s;
-      // An empty checksum is a missing value, not an identity: it must not
-      // make every checksum-less song look like the same audio.
-      if (s.checksum.isNotEmpty) _checksums.add(s.checksum);
+      _indexSong(s);
     }
   }
 
@@ -66,14 +66,44 @@ class LibraryService extends ChangeNotifier {
     return a == null || a.isEmpty ? null : a;
   }
 
+  static Iterable<String> _videoIdsFor(Song s) {
+    final fromFile = RecommendationService.extractVideoId(s.fileName);
+    final fromId = RecommendationService.extractVideoId(s.id);
+    if (fromFile != null && fromId != null && fromFile != fromId) {
+      return [fromFile, fromId];
+    }
+    if (fromFile != null) return [fromFile];
+    if (fromId != null) return [fromId];
+    return const [];
+  }
+
   void _indexSong(Song s) {
     _songsById[s.id] = s;
-    if (s.checksum.isNotEmpty) _checksums.add(s.checksum);
+    // An empty checksum is a missing value, not an identity: it must not
+    // make every checksum-less song look like the same audio.
+    if (s.checksum.isNotEmpty) {
+      _songsByChecksum[s.checksum] = s;
+    }
+    for (final vId in _videoIdsFor(s)) {
+      final list = _songsByVideoId.putIfAbsent(vId, () => <Song>[]);
+      list.removeWhere((existing) => existing.id == s.id);
+      list.add(s);
+    }
   }
 
   void _unindexSong(Song s) {
     _songsById.remove(s.id);
-    _checksums.remove(s.checksum);
+    if (s.checksum.isNotEmpty &&
+        _songsByChecksum[s.checksum]?.id == s.id) {
+      _songsByChecksum.remove(s.checksum);
+    }
+    for (final vId in _videoIdsFor(s)) {
+      final list = _songsByVideoId[vId];
+      if (list != null) {
+        list.removeWhere((existing) => existing.id == s.id);
+        if (list.isEmpty) _songsByVideoId.remove(vId);
+      }
+    }
   }
 
   final List<Playlist> _playlists = [];
@@ -171,10 +201,22 @@ class LibraryService extends ChangeNotifier {
   /// Scans for and removes any songs whose audio files have been deleted from disk outside the app.
   Future<int> pruneMissingSongs() async {
     if (_libraryDir == null || !await _libraryDir!.exists()) return 0;
+    final nonEmptyFiles = <String>{};
+    try {
+      await for (final entity in _libraryDir!.list(followLinks: false)) {
+        if (entity is File) {
+          final stat = await entity.stat();
+          if (stat.size > 0) {
+            nonEmptyFiles.add(p.basename(entity.path));
+          }
+        }
+      }
+    } catch (_) {
+      return 0;
+    }
     final missingIds = <String>[];
     for (final song in _songs) {
-      final f = songFile(song);
-      if (!await f.exists() || await f.length() == 0) {
+      if (!nonEmptyFiles.contains(song.fileName)) {
         missingIds.add(song.id);
       }
     }
@@ -229,8 +271,7 @@ class LibraryService extends ChangeNotifier {
 
   Future<void> _loadIndex() async {
     _songs.clear();
-    _songsById.clear();
-    _checksums.clear();
+    _rebuildIndexMaps();
     if (_indexFile == null || !await _indexFile!.exists()) return;
     try {
       final raw = await _indexFile!.readAsString();
@@ -291,8 +332,7 @@ class LibraryService extends ChangeNotifier {
       // unreadable index aside, since the next save replaces index.json.
       debugPrint('[library] index.json is unreadable, starting empty: $e');
       _songs.clear();
-      _songsById.clear();
-      _checksums.clear();
+      _rebuildIndexMaps();
       await _keepCorruptCopy(_indexFile!);
     }
   }
@@ -761,13 +801,23 @@ class LibraryService extends ChangeNotifier {
 
   Song? findById(String id) => _songsById[id];
 
-  bool hasChecksum(String checksum) => _checksums.contains(checksum);
+  bool hasChecksum(String checksum) =>
+      checksum.isNotEmpty && _songsByChecksum.containsKey(checksum);
 
-  /// The library song whose audio has [checksum], if any.
-  Song? findByChecksum(String checksum) {
-    if (!_checksums.contains(checksum)) return null;
-    for (final s in _songs) {
-      if (s.checksum == checksum) return s;
+  /// The library song whose audio has [checksum], if any (O(1)).
+  Song? findByChecksum(String checksum) =>
+      checksum.isEmpty ? null : _songsByChecksum[checksum];
+
+  /// All library songs associated with YouTube [videoId] (O(1)).
+  List<Song> findByVideoId(String videoId) =>
+      _songsByVideoId[videoId] ?? const [];
+
+  /// First library song for [videoId] whose file is known to exist on disk (O(1)).
+  Song? findLocalByVideoId(String videoId) {
+    final matches = _songsByVideoId[videoId];
+    if (matches == null) return null;
+    for (final s in matches) {
+      if (hasSongFile(s)) return s;
     }
     return null;
   }

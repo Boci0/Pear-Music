@@ -72,6 +72,7 @@ class PlayerTransport extends StatelessWidget {
                 TactileIconButton(
                   iconSize: 44,
                   icon: const Icon(Icons.skip_previous_rounded),
+                  tooltip: 'Previous',
                   onPressed: () => controller.previousTrack(),
                 ),
                 _PlayPauseButton(
@@ -82,6 +83,7 @@ class PlayerTransport extends StatelessWidget {
                 TactileIconButton(
                   iconSize: 44,
                   icon: const Icon(Icons.skip_next_rounded),
+                  tooltip: 'Next',
                   onPressed: () => controller.nextTrack(),
                 ),
                 TactileIconButton(
@@ -426,7 +428,7 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
                               painter: _SeekLinePainter(
                                 progress: progress,
                                 accent: effectiveAccent,
-                                idle: Colors.white.withValues(alpha: 0.16),
+                                idle: Colors.white.withValues(alpha: 0.24),
                                 dot: _isHovered || dragMs != null,
                               ),
                             ),
@@ -611,7 +613,7 @@ class _PlayerVolumeSliderState extends State<PlayerVolumeSlider> {
           final delta = event.scrollDelta.dy > 0 ? -0.05 : 0.05;
           final next = (player.volume + delta).clamp(0.0, 1.0);
           if (next > 0) _lastNonZeroVolume = next;
-          setState(() => _dragValue = next);
+          if (_dragValue != null) setState(() => _dragValue = null);
           player.setVolume(next);
         }
       },
@@ -622,13 +624,12 @@ class _PlayerVolumeSliderState extends State<PlayerVolumeSlider> {
             behavior: HitTestBehavior.opaque,
             onTap: () {
               TactileFeedback.click();
+              if (_dragValue != null) setState(() => _dragValue = null);
               if (value > 0) {
                 _lastNonZeroVolume = value;
-                setState(() => _dragValue = 0.0);
                 player.setVolume(0.0);
               } else {
                 final restore = _lastNonZeroVolume > 0 ? _lastNonZeroVolume : 0.5;
-                setState(() => _dragValue = restore);
                 player.setVolume(restore);
               }
             },

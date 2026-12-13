@@ -220,23 +220,34 @@ class _LyricsViewState extends State<LyricsView>
         _isForeground &&
         widget.isVisible;
     if (run && !_sweepTicker.isActive) {
+      _lastSweepEmit = Duration.zero;
       _sweepTicker.start();
     } else if (!run && _sweepTicker.isActive) {
       _sweepTicker.stop();
     }
   }
 
+  Duration _lastSweepEmit = Duration.zero;
+  String? _fitCacheText;
+  double? _fitCacheStart;
+  double? _fitCacheWidth;
+  double? _fitCacheHeight;
+  TextScaler? _fitCacheScaler;
+  TextDirection? _fitCacheDir;
+  double? _fitCacheResult;
+
   /// Takes a fresh position from the player as the point the sweep runs on
   /// from.
   void _anchorAt(Duration position) {
     _anchorPosition = position;
+    _lastSweepEmit = Duration.zero;
     _sinceAnchor
       ..reset()
       ..start();
     _sweepPosition.value = position;
   }
 
-  void _onSweepTick(Duration _) {
+  void _onSweepTick(Duration elapsed) {
     final scrub = widget.player.scrubbingPosition;
     if (scrub != null) {
       _sweepPosition.value = scrub;
@@ -249,14 +260,22 @@ class _LyricsViewState extends State<LyricsView>
       _sinceAnchor.reset();
       return;
     }
+    // Cap sweep redraws to ~60 Hz so 120-144 Hz panels do not redo text
+    // layout twice per human-visible frame.
+    if (elapsed != Duration.zero &&
+        _lastSweepEmit != Duration.zero &&
+        elapsed - _lastSweepEmit < const Duration(milliseconds: 16)) {
+      return;
+    }
+    _lastSweepEmit = elapsed;
     // Never run more than a moment past the last real position, so a stall
     // (buffering) does not let the glow race ahead of the singer.
-    final elapsed = _sinceAnchor.elapsed * widget.player.speed;
+    final elapsedSinceAnchor = _sinceAnchor.elapsed * widget.player.speed;
     _sweepPosition.value =
         _anchorPosition +
-        (elapsed > const Duration(milliseconds: 600)
+        (elapsedSinceAnchor > const Duration(milliseconds: 600)
             ? const Duration(milliseconds: 600)
-            : elapsed);
+            : elapsedSinceAnchor);
   }
 
   /// [style] with its font made smaller (down to 60%) until [text] fits
@@ -269,6 +288,17 @@ class _LyricsViewState extends State<LyricsView>
         !room.hasBoundedHeight) {
       return style;
     }
+    final dir = Directionality.of(context);
+    final scaler = MediaQuery.textScalerOf(context);
+    if (_fitCacheResult != null &&
+        _fitCacheText == text &&
+        _fitCacheStart == start &&
+        _fitCacheWidth == room.maxWidth &&
+        _fitCacheHeight == room.maxHeight &&
+        _fitCacheScaler == scaler &&
+        _fitCacheDir == dir) {
+      return style.copyWith(fontSize: _fitCacheResult);
+    }
     final minSize = start * 0.6;
     var size = start;
     while (true) {
@@ -278,12 +308,21 @@ class _LyricsViewState extends State<LyricsView>
           style: style.copyWith(fontSize: size),
         ),
         textAlign: TextAlign.center,
-        textDirection: Directionality.of(context),
-        textScaler: MediaQuery.textScalerOf(context),
+        textDirection: dir,
+        textScaler: scaler,
       )..layout(maxWidth: room.maxWidth);
       final fits = painter.height <= room.maxHeight;
       painter.dispose();
-      if (fits || size <= minSize) return style.copyWith(fontSize: size);
+      if (fits || size <= minSize) {
+        _fitCacheText = text;
+        _fitCacheStart = start;
+        _fitCacheWidth = room.maxWidth;
+        _fitCacheHeight = room.maxHeight;
+        _fitCacheScaler = scaler;
+        _fitCacheDir = dir;
+        _fitCacheResult = size;
+        return style.copyWith(fontSize: size);
+      }
       size = (size * 0.92).clamp(minSize, start);
     }
   }
@@ -639,37 +678,74 @@ class _LyricsViewState extends State<LyricsView>
       // Each letter brightens smoothly over a moment once it is sung, so the
       // light travels through the line like a soft wave instead of switching
       // a whole word on at once; letters not yet sung wait dimmed.
+      // Coalesce contiguous fully-lit and waiting glyphs into shared spans so
+      // only the 1-3 letters currently ramping allocate per-frame styles.
+      final waitingColor = textColor.withValues(alpha: _waitingAlpha);
+      final litStyle = TextStyle(color: sungColor, shadows: glow(1.0));
+      final waitingStyle = TextStyle(color: waitingColor);
       // Its own layer: the per-frame glow repaints only the line, not the page.
       return RepaintBoundary(
         child: ValueListenableBuilder<Duration>(
-        valueListenable: _sweepPosition,
-        builder: (context, position, _) => Text.rich(
-          TextSpan(
-            children: [
-              for (final glyph in glyphs)
-                () {
-                  final t =
-                      ((position - glowDelay - glyph.at).inMicroseconds /
-                              _glowRampMicros)
-                          .clamp(0.0, 1.0);
-                  final p = t * t * (3 - 2 * t);
-                  return TextSpan(
+          valueListenable: _sweepPosition,
+          builder: (context, position, _) {
+            final spans = <TextSpan>[];
+            final adjustedMicros = (position - glowDelay).inMicroseconds;
+            StringBuffer? runBuf;
+            int runKind = 0; // 1 = lit, -1 = waiting
+
+            void flushRun() {
+              if (runBuf == null) return;
+              spans.add(
+                TextSpan(
+                  text: runBuf.toString(),
+                  style: runKind == 1 ? litStyle : waitingStyle,
+                ),
+              );
+              runBuf = null;
+              runKind = 0;
+            }
+
+            for (final glyph in glyphs) {
+              final delta = adjustedMicros - glyph.at.inMicroseconds;
+              if (delta >= _glowRampMicros) {
+                if (runKind != 1) {
+                  flushRun();
+                  runKind = 1;
+                  runBuf = StringBuffer(glyph.text);
+                } else {
+                  runBuf!.write(glyph.text);
+                }
+              } else if (delta <= 0) {
+                if (runKind != -1) {
+                  flushRun();
+                  runKind = -1;
+                  runBuf = StringBuffer(glyph.text);
+                } else {
+                  runBuf!.write(glyph.text);
+                }
+              } else {
+                flushRun();
+                final t = delta / _glowRampMicros;
+                final p = t * t * (3 - 2 * t);
+                spans.add(
+                  TextSpan(
                     text: glyph.text,
                     style: TextStyle(
-                      color: Color.lerp(
-                        textColor.withValues(alpha: _waitingAlpha),
-                        sungColor,
-                        p,
-                      ),
-                      shadows: p > 0 ? glow(p) : null,
+                      color: Color.lerp(waitingColor, sungColor, p),
+                      shadows: glow(p),
                     ),
-                  );
-                }(),
-            ],
-          ),
-          textAlign: align,
-          style: style,
-        ),
+                  ),
+                );
+              }
+            }
+            flushRun();
+
+            return Text.rich(
+              TextSpan(children: spans),
+              textAlign: align,
+              style: style,
+            );
+          },
         ),
       );
     };

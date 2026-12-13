@@ -168,10 +168,29 @@ class _MiniVisualizerPainter extends CustomPainter {
     required this.color,
     required this.physics,
     required Listenable repaint,
-  }) : super(repaint: repaint);
+  })  : _light = Color.lerp(color, Colors.white, 0.6)!,
+        super(repaint: repaint);
 
   final Color color;
   final SpectrumPhysics physics;
+  final Color _light;
+
+  final Paint _ghostPaint = Paint();
+  final Paint _fillPaint = Paint();
+  final Paint _crestPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.6
+    ..strokeJoin = StrokeJoin.round;
+
+  final List<Offset> _livePoints = <Offset>[];
+  final List<Offset> _ghostPoints = <Offset>[];
+  final Path _ghostPath = Path();
+  final Path _fillPath = Path();
+  final Path _crestPath = Path();
+
+  Size _cachedSize = Size.zero;
+  int _cachedFadeStep = -1;
+  Shader? _fillShader;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -186,7 +205,8 @@ class _MiniVisualizerPainter extends CustomPainter {
     // Low enough that a loud crest stays under the title in a pill about 56 dp
     // tall (title bottom near 37 dp from the top).
     final maxH = (size.height * 0.24).clamp(8.0, 14.0);
-    final live = ribbonPoints(
+    final live = ribbonPointsInto(
+      _livePoints,
       physics.display,
       width: size.width,
       baseY: baseY,
@@ -196,7 +216,8 @@ class _MiniVisualizerPainter extends CustomPainter {
       scale: act,
     );
     if (live.length < 2) return;
-    final ghost = ribbonPoints(
+    final ghost = ribbonPointsInto(
+      _ghostPoints,
       physics.trail,
       width: size.width,
       baseY: baseY,
@@ -205,33 +226,42 @@ class _MiniVisualizerPainter extends CustomPainter {
       floor: 1.5,
       scale: act,
     );
-    final light = Color.lerp(color, Colors.white, 0.6)!;
 
+    final fadeStep = (act * 64).round().clamp(0, 64);
+    if (_fillShader == null ||
+        _cachedSize != size ||
+        _cachedFadeStep != fadeStep) {
+      _cachedSize = size;
+      _cachedFadeStep = fadeStep;
+      final qAct = fadeStep / 64.0;
+      _fillShader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [
+          _light.withValues(alpha: 0.32 * qAct),
+          color.withValues(alpha: 0.14 * qAct),
+        ],
+      ).createShader(
+        Rect.fromLTRB(0, baseY - maxH, size.width, size.height),
+      );
+    }
+
+    _ghostPaint.color = _light.withValues(alpha: 0.10 * act);
     canvas.drawPath(
-      ribbonCurve(ghost, closeAtY: size.height),
-      Paint()..color = light.withValues(alpha: 0.10 * act),
+      ribbonCurveInto(_ghostPath, ghost, closeAtY: size.height),
+      _ghostPaint,
     );
+
+    _fillPaint.shader = _fillShader;
     canvas.drawPath(
-      ribbonCurve(live, closeAtY: size.height),
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            light.withValues(alpha: 0.32 * act),
-            color.withValues(alpha: 0.14 * act),
-          ],
-        ).createShader(
-          Rect.fromLTRB(0, baseY - maxH, size.width, size.height),
-        ),
+      ribbonCurveInto(_fillPath, live, closeAtY: size.height),
+      _fillPaint,
     );
+
+    _crestPaint.color = Colors.white.withValues(alpha: 0.60 * act);
     canvas.drawPath(
-      ribbonCurve(live),
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.6
-        ..strokeJoin = StrokeJoin.round
-        ..color = Colors.white.withValues(alpha: 0.60 * act),
+      ribbonCurveInto(_crestPath, live),
+      _crestPaint,
     );
   }
 

@@ -41,6 +41,10 @@ class ArtworkPalette {
       LinkedHashMap<String, Uint8List>();
   static final LinkedHashMap<String, Future<Uint8List?>> _halftoneInFlight =
       LinkedHashMap<String, Future<Uint8List?>>();
+  static const int _maxMicroBytesEntries = 4;
+  static final LinkedHashMap<String, Uint8List> _microBytesCache =
+      LinkedHashMap<String, Uint8List>();
+  static final Map<String, Future<Uint8List?>> _microDownloadInFlight = {};
 
   static final LinkedHashMap<String, Color> _resolvedColors =
       LinkedHashMap<String, Color>();
@@ -54,6 +58,8 @@ class ArtworkPalette {
     _cache.clear();
     _halftoneCache.clear();
     _halftoneInFlight.clear();
+    _microBytesCache.clear();
+    _microDownloadInFlight.clear();
   }
 
   /// Notifier bumped whenever an artwork dominant color successfully resolves.
@@ -98,11 +104,19 @@ class ArtworkPalette {
   /// flashes back to fallback while colours re-resolve.
   static Color? _lastAccent;
 
-  static final HttpClient _httpClient = PearHttpClientFactory.create(
-    connectionTimeout: const Duration(seconds: 10),
-    idleTimeout: const Duration(seconds: 15),
-    maxConnectionsPerHost: 6,
-  );
+  static HttpClient? _httpClient;
+  static HttpClient get _client =>
+      _httpClient ??= PearHttpClientFactory.create(
+        connectionTimeout: const Duration(seconds: 10),
+        idleTimeout: const Duration(seconds: 15),
+        maxConnectionsPerHost: 6,
+      );
+
+  /// Closes the shared HTTP client on app shutdown.
+  static void dispose() {
+    _httpClient?.close(force: true);
+    _httpClient = null;
+  }
 
   /// Synchronous cached color extraction for zero-latency widget rendering.
   static Color dominantSync(Song song, {Color? fallbackColor}) {
@@ -127,7 +141,7 @@ class ArtworkPalette {
       return Future.value(fallbackColor ?? _lastAccent ?? fallback);
     }
 
-    final future = _extract(art).then((result) {
+    final future = _extract(song, art).then((result) {
       final color = result.$1;
       final lum = result.$2;
       if (color != null && color != fallback) {
@@ -410,7 +424,7 @@ class ArtworkPalette {
     return out;
   }
 
-  static Future<(Color?, double?)> _extract(String art) async {
+  static Future<(Color?, double?)> _extract(Song song, String art) async {
     try {
       if (art.startsWith('http')) {
         final existing = _inFlightHttpExtracts[art];
@@ -423,12 +437,13 @@ class ArtworkPalette {
           _inFlightHttpExtracts.remove(art);
         }
       } else {
-        final bytes = _decodeArtwork(art);
+        final bytes = await bytesAsync(song);
         if (bytes != null && bytes.isNotEmpty) {
           final native = await _decodeSmallRgbaNative(bytes);
           if (native != null) {
             return _paletteFromRgba(native.rgba, native.width, native.height);
           }
+          return await compute(computePaletteDataFromBytes, bytes);
         }
         return await compute(computePaletteData, art);
       }
@@ -465,7 +480,7 @@ class ArtworkPalette {
 
   static Future<Uint8List?> _downloadBytes(String url) async {
     try {
-      final req = await _httpClient
+      final req = await _client
           .getUrl(Uri.parse(url))
           .timeout(const Duration(seconds: 10));
       final resp = await req.close().timeout(const Duration(seconds: 12));
@@ -480,10 +495,33 @@ class ArtworkPalette {
     return null;
   }
 
+  /// Downloads and briefly caches micro-thumbnails (~1-3 KB) so [dominant] and
+  /// [halftoneGrid] share a single HTTP request per track.
+  static Future<Uint8List?> _downloadMicroBytes(String url) {
+    final cached = _microBytesCache.remove(url);
+    if (cached != null) {
+      _microBytesCache[url] = cached;
+      return Future.value(cached);
+    }
+    final inFlight = _microDownloadInFlight[url];
+    if (inFlight != null) return inFlight;
+    final future = _downloadBytes(url).then((bytes) {
+      if (bytes != null && bytes.isNotEmpty) {
+        _microBytesCache[url] = bytes;
+        _trim(_microBytesCache, _maxMicroBytesEntries);
+      }
+      return bytes;
+    }).whenComplete(() {
+      _microDownloadInFlight.remove(url);
+    });
+    _microDownloadInFlight[url] = future;
+    return future;
+  }
+
   static Future<(Color?, double?)> _fetchAndComputeDominant(String url) async {
     // 1. Try micro-thumbnail first (1-3 KB) for instantaneous download on slow internet
     final microUrl = microThumbnailUrl(url);
-    final microBytes = await _downloadBytes(microUrl);
+    final microBytes = await _downloadMicroBytes(microUrl);
     if (microBytes != null && microBytes.isNotEmpty) {
       final native = await _decodeSmallRgbaNative(microBytes);
       final res = native != null
@@ -675,7 +713,7 @@ class ArtworkPalette {
       Uint8List? data;
       if (art.startsWith('http')) {
         final microUrl = microThumbnailUrl(art);
-        data = await _downloadBytes(microUrl);
+        data = await _downloadMicroBytes(microUrl);
         if ((data == null || data.isEmpty) && microUrl != art) {
           data = await _downloadBytes(art);
         }

@@ -43,6 +43,10 @@ class VisualizerFeed with WidgetsBindingObserver {
   final ValueNotifier<int> changes = ValueNotifier<int>(0);
 
   PlayerService? _player;
+  bool _lastPlayerPlaying = false;
+  String? _lastSongId;
+  String? _lastSongArt;
+  Float64List _androidFftBuffer = Float64List(0);
   int _clients = 0;
 
   bool _isAppForeground = true;
@@ -159,9 +163,23 @@ class VisualizerFeed with WidgetsBindingObserver {
     if (_clients == 0) _unbind();
   }
 
+  static ({String? id, String? art}) _songKeyOf(PlayerService? player) {
+    if (player == null) return (id: null, art: null);
+    try {
+      final song = player.currentSong;
+      return (id: song?.id, art: song?.artwork);
+    } catch (_) {
+      return (id: null, art: null);
+    }
+  }
+
   void _bind(PlayerService player) {
     _isAppForeground = true;
     _windowFocused = WindowFocus.focused.value;
+    _lastPlayerPlaying = player.playing;
+    final key = _songKeyOf(player);
+    _lastSongId = key.id;
+    _lastSongArt = key.art;
     _basePositionMs = player.position?.inMilliseconds ?? 0;
     _lastPositionUpdateEpoch = DateTime.now().millisecondsSinceEpoch;
     _positionSub = player.positionStream.listen((pos) {
@@ -181,6 +199,9 @@ class VisualizerFeed with WidgetsBindingObserver {
     _player?.removeListener(_onPlayerChanged);
     WindowFocus.focused.removeListener(_onWindowFocusChanged);
     _player = null;
+    _lastPlayerPlaying = false;
+    _lastSongId = null;
+    _lastSongArt = null;
     for (var i = 0; i < barCount; i++) {
       targetBins[i] = 0.0;
     }
@@ -209,7 +230,17 @@ class VisualizerFeed with WidgetsBindingObserver {
   }
 
   void _onPlayerChanged() {
-    if (playing) {
+    final nowPlaying = playing;
+    final key = _songKeyOf(_player);
+    if (nowPlaying == _lastPlayerPlaying &&
+        key.id == _lastSongId &&
+        key.art == _lastSongArt) {
+      return;
+    }
+    _lastPlayerPlaying = nowPlaying;
+    _lastSongId = key.id;
+    _lastSongArt = key.art;
+    if (nowPlaying) {
       _basePositionMs = _player?.position?.inMilliseconds ?? 0;
       _lastPositionUpdateEpoch = DateTime.now().millisecondsSinceEpoch;
     }
@@ -251,6 +282,7 @@ class VisualizerFeed with WidgetsBindingObserver {
 
   Future<void> _startAndroidCapture() async {
     if (kIsWeb || !Platform.isAndroid) return;
+    final generation = _androidGeneration;
     try {
       // Asked for with an explanation (see VisualizerPermission), never here:
       // the visualizer starts by itself when the player opens, and a bare
@@ -261,13 +293,26 @@ class VisualizerFeed with WidgetsBindingObserver {
         return;
       }
       final player = _player;
-      if (_clients == 0 || player == null || !player.playing) return;
+      if (generation != _androidGeneration ||
+          _clients == 0 ||
+          player == null ||
+          !player.playing ||
+          !renderActive) {
+        return;
+      }
 
       _androidSub ??= _androidStream.receiveBroadcastStream().listen(
         (raw) {
           if (raw is List && raw.isNotEmpty) {
             _setNativeFft(true);
-            _processFft(raw.map((e) => (e as num).toDouble()).toList());
+            final len = raw.length;
+            if (_androidFftBuffer.length != len) {
+              _androidFftBuffer = Float64List(len);
+            }
+            for (var i = 0; i < len; i++) {
+              _androidFftBuffer[i] = (raw[i] as num).toDouble();
+            }
+            _processFft(_androidFftBuffer);
           }
         },
         onError: (_) {

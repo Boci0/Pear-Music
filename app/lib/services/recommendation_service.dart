@@ -84,14 +84,23 @@ class RecommendationBatch {
 /// Core recommendation engine that interfaces with YouTube Music's automix/radio
 /// system and provides session de-duplication and offline local library fallbacks.
 class RecommendationService {
-  static final HttpClient _httpClient = PearHttpClientFactory.create(
-    connectionTimeout: const Duration(seconds: 5),
-    idleTimeout: const Duration(seconds: 30),
-    maxConnectionsPerHost: 6,
-  );
+  static HttpClient? _httpClient;
+  static HttpClient get _client =>
+      _httpClient ??= PearHttpClientFactory.create(
+        connectionTimeout: const Duration(seconds: 5),
+        idleTimeout: const Duration(seconds: 30),
+        maxConnectionsPerHost: 6,
+      );
+  static const int _maxSessionHistory = 500;
   static final Set<String> _sessionPlayedVideoIds = {};
   static final Map<String, RecommendationBatch> _radioCache = {};
   static const int _maxCacheSize = 25;
+
+  /// Closes the shared HTTP client on app shutdown.
+  static void dispose() {
+    _httpClient?.close(force: true);
+    _httpClient = null;
+  }
 
   // Regexes used on hot paths (radio seeds and search query generation for
   // every song). They are compiled once instead of per call.
@@ -156,7 +165,11 @@ class RecommendationService {
   static void markPlayed(String id) {
     final cleanId = extractVideoId(id);
     if (cleanId != null) {
+      _sessionPlayedVideoIds.remove(cleanId);
       _sessionPlayedVideoIds.add(cleanId);
+      while (_sessionPlayedVideoIds.length > _maxSessionHistory) {
+        _sessionPlayedVideoIds.remove(_sessionPlayedVideoIds.first);
+      }
       DebugLog.write('[radio] Marked played videoId: $cleanId (session history: ${_sessionPlayedVideoIds.length})');
     }
   }
@@ -541,7 +554,7 @@ class RecommendationService {
 
     for (final cfg in clientConfigs) {
       try {
-        final request = await _httpClient
+        final request = await _client
             .postUrl(Uri.parse(cfg['endpoint']!))
             .timeout(const Duration(seconds: 5));
         request.headers.set('Content-Type', 'application/json');
@@ -669,7 +682,7 @@ class RecommendationService {
     for (var page = 0; page < _maxSearchPages && items.length < limit; page++) {
       if (page > 0 && continuation == null) break;
       try {
-        final request = await _httpClient
+        final request = await _client
             .postUrl(
               Uri.parse('https://music.youtube.com/youtubei/v1/search'),
             )
@@ -884,7 +897,7 @@ class RecommendationService {
 
     for (final cfg in clientConfigs) {
       try {
-        final request = await _httpClient
+        final request = await _client
             .postUrl(
               Uri.parse('https://music.youtube.com/youtubei/v1/next'),
             )

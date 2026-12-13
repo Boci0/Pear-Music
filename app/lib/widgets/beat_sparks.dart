@@ -187,7 +187,7 @@ class _BeatSparksState extends State<BeatSparks>
   void _startIdleListener() {
     if (!_running || _ticker.isActive || _listen != null) return;
     _listen = Timer.periodic(
-      const Duration(milliseconds: 16),
+      const Duration(milliseconds: 80),
       (_) => _onListen(),
     );
   }

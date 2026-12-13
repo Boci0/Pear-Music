@@ -578,7 +578,7 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
 
   bool _shown = false;
   Player? _video;
-  Future<Player>? _creatingPlayer;
+  Future<({Player player, VideoController controller})>? _creatingPlayer;
   VideoController? _controller;
   String? _loadedId;
   bool _ready = false;
@@ -685,12 +685,27 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
     return (conclusive: true, crop: Rect.fromLTRB(l, t, r, b));
   }
 
-  /// Songs with no video track at all.
+  /// Songs with no video track at all (bounded to prevent unbounded session growth).
+  static const int _maxTrackedSongs = 200;
   final Set<String> _noPicture = {};
 
   /// Songs whose picture failed this time, and why; worth another try.
   /// Cleared by [show] and [retry].
   final Map<String, String> _failed = {};
+
+  void _recordNoPicture(String songId) {
+    _noPicture.add(songId);
+    while (_noPicture.length > _maxTrackedSongs) {
+      _noPicture.remove(_noPicture.first);
+    }
+  }
+
+  void _recordFailed(String songId, String reason) {
+    _failed[songId] = reason;
+    while (_failed.length > _maxTrackedSongs) {
+      _failed.remove(_failed.keys.first);
+    }
+  }
 
   /// Why the picture of the song on show could not start; null if nothing is.
   String? get failure {
@@ -755,6 +770,17 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
     'crop': [_crop.left, _crop.top, _crop.right, _crop.bottom],
   };
 
+  void _syncFollowTimer() {
+    final want =
+        _shown && _ready && _player.playing && !WindowOcclusion.covered.value;
+    if (want) {
+      _follow ??= Timer.periodic(_followEvery, (_) => _followAudio());
+    } else {
+      _follow?.cancel();
+      _follow = null;
+    }
+  }
+
   void show() {
     if (!supported) return;
     if (_shown) {
@@ -771,7 +797,7 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     WindowOcclusion.covered.addListener(_onOcclusionChanged);
     _player.addListener(_sync);
-    _follow = Timer.periodic(_followEvery, (_) => _followAudio());
+    _syncFollowTimer();
     notifyListeners();
     unawaited(_sync());
   }
@@ -795,9 +821,11 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
     if (WindowOcclusion.covered.value) {
       // Pause video decoding while another window completely covers us.
       if (video.state.playing) unawaited(video.pause());
+      _syncFollowTimer();
     } else {
       // Snap back into sync with audio as soon as the window is visible again.
       _followAudio();
+      _syncFollowTimer();
     }
   }
 
@@ -821,6 +849,7 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
       // React immediately to play, pause, seek, or speed changes instead of
       // waiting for the next 300 ms follow tick.
       _followAudio();
+      _syncFollowTimer();
     }
   }
 
@@ -830,10 +859,11 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
     final token = ++_token;
     _loadedId = song.id;
     _ready = false;
+    _syncFollowTimer();
     _resetPicture(); // nothing of the previous song carries over
     // Gives up on [song]: records why (if given) and drops the picture.
     void giveUp(String? failure) {
-      if (failure != null) _failed[song.id] = failure;
+      if (failure != null) _recordFailed(song.id, failure);
       _teardown();
       notifyListeners();
     }
@@ -942,18 +972,29 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
         }
         media = Media(file.path);
       }
-      final video = _video ??
-          await (_creatingPlayer ??=
-              _createPlayer().whenComplete(() => _creatingPlayer = null));
-      if (token != _token || !_shown) {
-        // Hidden, or another song asked for, while the player was starting.
-        if (!identical(video, _video)) {
-          if (_video == null) _controller = null;
-          unawaited(video.dispose());
+      var video = _video;
+      if (video == null) {
+        final created = await (_creatingPlayer ??=
+            _createPlayer().whenComplete(() => _creatingPlayer = null));
+        if (!_shown) {
+          // Hidden while the player was starting: dispose cleanly without
+          // subscribing or touching shared fields.
+          unawaited(created.player.dispose());
+          return;
         }
-        return;
+        if (_video == null) {
+          // Attach once while still shown so any newer in-flight _load()
+          // reuses this live player instead of receiving a disposed handle.
+          _video = created.player;
+          _controller = created.controller;
+          unawaited(_bufferingSub?.cancel());
+          _bufferingSub = created.player.stream.buffering.listen(_onBuffering);
+        } else if (!identical(_video, created.player)) {
+          unawaited(created.player.dispose());
+        }
+        video = _video!;
       }
-      _video = video;
+      if (token != _token || !_shown) return;
       await video.open(media, play: false);
       var hasPicture = (video.state.width ?? 0) > 0;
       if (!hasPicture) {
@@ -975,7 +1016,7 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
           giveUp('The video did not start. YouTube may be refusing right now.');
         } else {
           DebugLog.write('[video] ${song.title} has no video track');
-          _noPicture.add(song.id);
+          _recordNoPicture(song.id);
           giveUp(null);
         }
         return;
@@ -1051,6 +1092,7 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
       if (token != _token || !_shown) return;
       _ready = true;
       _steadySince = DateTime.now();
+      _syncFollowTimer();
       notifyListeners();
       unawaited(_trimBars(token, video));
     } on VideoUnavailable catch (e) {
@@ -1253,7 +1295,7 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<Player> _createPlayer() async {
+  Future<({Player player, VideoController controller})> _createPlayer() async {
     if (!kIsWeb && Platform.isAndroid && !_libraryStarted) {
       // The library's start-up loops forever when the plugin's Java side never
       // hands it the VM (a stale generated registrant did this and froze the
@@ -1306,15 +1348,13 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
         'reconnect=1,reconnect_streamed=1,reconnect_delay_max=2',
       );
     }
-    _controller = VideoController(
+    final controller = VideoController(
       player,
       configuration: const VideoControllerConfiguration(
         enableHardwareAcceleration: true,
       ),
     );
-    unawaited(_bufferingSub?.cancel());
-    _bufferingSub = player.stream.buffering.listen(_onBuffering);
-    return player;
+    return (player: player, controller: controller);
   }
 
   void _recordPendingSeek({
@@ -1423,6 +1463,7 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
     _ready = false;
     _buffering = false;
     _loadedId = null;
+    _syncFollowTimer();
     _resetPicture();
     final video = _video;
     _video = null;

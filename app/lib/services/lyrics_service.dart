@@ -265,6 +265,12 @@ class LyricsService {
         connectionTimeout: const Duration(seconds: 8),
       );
 
+  /// Closes the shared HTTP client on app shutdown.
+  static void dispose() {
+    _httpClient?.close(force: true);
+    _httpClient = null;
+  }
+
   /// Parse raw LRC or plain-text lyric content into a list of [LyricLine].
   static List<LyricLine> parseLrc(String rawContent) {
     if (rawContent.trim().isEmpty) return const [];
