@@ -179,7 +179,7 @@ class _GroupedHistory extends StatelessWidget {
         bottom: false,
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final inset = constraints.maxWidth >= 900 ? 24.0 : 8.0;
+            final inset = constraints.maxWidth >= 900 ? 14.0 : 8.0;
             return CustomScrollView(
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
@@ -246,14 +246,9 @@ class _GroupedHistory extends StatelessWidget {
                       itemBuilder: (context, i) {
                         final item = items[i];
                         if (item is String) {
-                          return Padding(
-                            padding: const EdgeInsets.fromLTRB(24, 20, 24, 8),
-                            child: Text(
-                              item,
-                              style: _spaced(
-                                Colors.white.withValues(alpha: 0.55),
-                              ),
-                            ),
+                          return PearSectionHeader(
+                            label: item,
+                            padding: const EdgeInsets.fromLTRB(16, 18, 16, 6),
                           );
                         }
                         final song = item as Song;

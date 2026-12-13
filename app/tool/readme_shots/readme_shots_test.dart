@@ -300,6 +300,7 @@ void main() {
     required double dpr,
     Song? playing,
     TargetPlatform platform = TargetPlatform.android,
+    int? tab,
     bool expandPane = false,
     bool openPlayer = false,
   }) async {
@@ -307,6 +308,9 @@ void main() {
     tester.view.physicalSize = size * dpr;
     tester.view.devicePixelRatio = dpr;
     await tester.pumpWidget(await buildApp(playing: playing));
+    if (tab != null) {
+      HomeShell.requestTab(tab);
+    }
     // Let the covers decode (real image codecs need real async time).
     for (var i = 0; i < 6; i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 150)));
@@ -344,6 +348,7 @@ void main() {
       dpr: 1.4,
       playing: songs[3],
       platform: TargetPlatform.windows,
+      tab: 0,
       expandPane: true,
     );
   });
@@ -355,6 +360,7 @@ void main() {
       size: const Size(392, 820),
       dpr: 2,
       playing: songs[3],
+      tab: 0,
     );
   });
 

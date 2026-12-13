@@ -352,8 +352,9 @@ class _PlaylistTile extends StatelessWidget {
             },
             hoverColor: Colors.white.withValues(alpha: 0.055),
             child: Ink(
-              // A square graphite tile with a thin edge.
+              // A graphite tile with a thin edge matching the clipped radius.
               decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(PearGlassTokens.r(14)),
                 color: isActive
                     ? Colors.white.withValues(alpha: 0.06)
                     : Colors.white.withValues(alpha: 0.025),
@@ -662,7 +663,7 @@ class PlaylistArtwork extends StatelessWidget {
     return Container(
       width: size,
       height: size,
-      decoration: BoxDecoration(
+      foregroundDecoration: BoxDecoration(
         borderRadius: _corners,
         border: Border.all(
           color: scheme.primary.withValues(alpha: 0.65),

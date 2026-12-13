@@ -236,12 +236,8 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
             ),
           );
 
-          if (shown.isEmpty) {
-            return ListView(
-              padding: const EdgeInsets.only(bottom: 140),
-              children: [
-                header,
-                songs.isEmpty
+          final Widget? emptyFooter = shown.isEmpty
+              ? (songs.isEmpty
                     ? const _EmptyPlaylist()
                     : Padding(
                         padding: const EdgeInsets.all(32),
@@ -252,12 +248,14 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
                             color: theme.colorScheme.onSurfaceVariant,
                           ),
                         ),
-                      ),
-              ],
-            );
-          }
+                      ))
+              : null;
+
+          // Keep one persistent ReorderableListView so filterField stays
+          // mounted and keeps keyboard focus across 0-match transitions.
           return ReorderableListView.builder(
             header: header,
+            footer: emptyFooter,
             padding: EdgeInsets.fromLTRB(wide ? 14 : 0, 0, wide ? 14 : 0, 140),
             itemExtent: PearRow.extent,
             buildDefaultDragHandles: false,
@@ -475,7 +473,7 @@ class _SongRow extends StatelessWidget {
       artworkWidget = Container(
         width: PearRow.cover,
         height: PearRow.cover,
-        decoration: BoxDecoration(
+        foregroundDecoration: BoxDecoration(
           borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
           border: Border.all(
             color: theme.colorScheme.primary.withValues(alpha: 0.65),

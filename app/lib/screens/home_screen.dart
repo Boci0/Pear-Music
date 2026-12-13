@@ -421,12 +421,14 @@ class _HomeScreenState extends State<HomeScreen>
     return SliverLayoutBuilder(
       builder: (context, constraints) {
         final columns = (constraints.crossAxisExtent / 460).floor().clamp(1, 3);
+        final indexById = <String, int>{
+          for (var i = 0; i < songs.length; i++) songs[i].id: i,
+        };
 
         int? findIndex(Key key) {
           final valueKey = key as ValueKey<String>?;
           if (valueKey == null) return null;
-          final index = songs.indexWhere((s) => s.id == valueKey.value);
-          return index >= 0 ? index : null;
+          return indexById[valueKey.value];
         }
 
         if (columns <= 1) {
@@ -526,25 +528,48 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
+  // Memoized filtered library list so playback notifications preserve list
+  // identity and hit AppController.getSortedSongs's O(1) cache.
+  List<Song>? _filterSource;
+  _LibraryView? _filterView;
+  String? _filterQuery;
+  List<Song>? _filteredSongs;
+
+  List<Song> _filteredLibrarySongs(List<Song> source) {
+    final trimmed = _searchQuery.trim();
+    if (identical(_filterSource, source) &&
+        _filterView == _view &&
+        _filterQuery == trimmed &&
+        _filteredSongs != null) {
+      return _filteredSongs!;
+    }
+    var result = source;
+    if (_view == _LibraryView.downloads) {
+      result = result
+          .where((s) => LibraryProfile.videoIdOf(s) != null)
+          .toList();
+    }
+    if (trimmed.isNotEmpty) {
+      final q = trimmed.toLowerCase();
+      result = result
+          .where((s) => s.lowerTitle.contains(q) || s.lowerArtist.contains(q))
+          .toList();
+    }
+    _filterSource = source;
+    _filterView = _view;
+    _filterQuery = trimmed;
+    _filteredSongs = result;
+    return result;
+  }
+
   @override
   Widget build(BuildContext context) {
     final controller = context.watch<AppController>();
     // Same cut as the shell's sideways dock.
-    final tall = MediaQuery.sizeOf(context).height >= 500;
-    List<Song> rawSongs = controller.songs;
-    if (_view == _LibraryView.downloads) {
-      rawSongs = rawSongs
-          .where((s) => LibraryProfile.videoIdOf(s) != null)
-          .toList();
-    }
-
-    if (_searchQuery.trim().isNotEmpty) {
-      final q = _searchQuery.trim().toLowerCase();
-      rawSongs = rawSongs
-          .where((s) => s.lowerTitle.contains(q) || s.lowerArtist.contains(q))
-          .toList();
-    }
-
+    final screenSize = MediaQuery.sizeOf(context);
+    final tall = screenSize.height >= 500;
+    final wide = HomeShell.usesWideShell(screenSize);
+    final rawSongs = _filteredLibrarySongs(controller.songs);
     final songs = controller.getSortedSongs(rawSongs);
     final theme = Theme.of(context);
     final currentSongId = controller.player.currentSong?.id;
@@ -635,13 +660,24 @@ class _HomeScreenState extends State<HomeScreen>
         key: const ValueKey('header_default'),
       );
       headerActions = [
-        // A phone held sideways has no height to spare for the floating
-        // button, so Add music moves up here.
-        if (!tall)
-          TactileIconButton(
-            tooltip: 'Add music',
-            icon: const Icon(Icons.add),
-            onPressed: () => controller.addFilesFromPicker(),
+        // Wide desktop and sideways phones keep Add music in the header so a
+        // floating button never covers song rows or three-dot menus.
+        if (!tall || wide)
+          Padding(
+            padding: const EdgeInsets.only(right: 4),
+            child: wide
+                ? FilterPill(
+                    key: const ValueKey('add_music'),
+                    icon: Icons.add_rounded,
+                    label: 'Add music',
+                    isSelected: false,
+                    onTap: () => controller.addFilesFromPicker(),
+                  )
+                : TactileIconButton(
+                    tooltip: 'Add music',
+                    icon: const Icon(Icons.add),
+                    onPressed: () => controller.addFilesFromPicker(),
+                  ),
           ),
         Builder(
           builder: (buttonContext) => TactileIconButton(
@@ -724,8 +760,9 @@ class _HomeScreenState extends State<HomeScreen>
           actions: headerActions,
         ),
         body: body,
-        // Hidden while typing so it does not sit over the search results.
-        floatingActionButton: !_isSelecting && tall && !_keyboardUp
+        // Hidden while typing so it does not sit over the search results,
+        // and moved into the header toolbar on wide desktop.
+        floatingActionButton: !_isSelecting && tall && !wide && !_keyboardUp
             ? Padding(
                 // The shell's dock overlays this tab; lift the button over it.
                 padding: EdgeInsets.only(

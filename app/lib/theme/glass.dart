@@ -277,6 +277,83 @@ class _RowRulePainter extends CustomPainter {
       oldDelegate.alpha != alpha || oldDelegate.indent != indent;
 }
 
+/// Deliberate editorial section header: tracked uppercase label (with optional
+/// inline badge and right-aligned action) grounded beneath by a broken
+/// horizontal baseline rule (short flush-left accent dash + moonlight hairline).
+/// Avoids generic vertical colored accent bars beside headings.
+class PearSectionHeader extends StatelessWidget {
+  const PearSectionHeader({
+    super.key,
+    required this.label,
+    this.badge,
+    this.trailing,
+    this.padding = EdgeInsets.zero,
+  });
+
+  final String label;
+  final Widget? badge;
+  final Widget? trailing;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = Theme.of(context).colorScheme.primary;
+    return Padding(
+      padding: padding,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Flexible(
+                child: Text(
+                  label.toUpperCase(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 1.8,
+                    color: Colors.white.withValues(alpha: 0.72),
+                  ),
+                ),
+              ),
+              if (badge != null) ...[
+                const SizedBox(width: 8),
+                badge!,
+              ],
+              if (trailing != null) ...[
+                const Spacer(),
+                trailing!,
+              ],
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Container(
+                width: 22,
+                height: 1.5,
+                color: accent.withValues(alpha: 0.85),
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Container(
+                  height: 1,
+                  color: PearGlassTokens.hairlineTint.withValues(alpha: 0.11),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// The playing-row marker: a small notch cut into the
 /// row's left edge instead of a full-height bar.
 class PearRowNotch extends StatelessWidget {
@@ -361,12 +438,18 @@ class PearSpecRule extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Container(width: 14, height: 2, color: accent),
+          Container(
+            width: 22,
+            height: 1.5,
+            color: accent.withValues(alpha: 0.85),
+          ),
+          const SizedBox(width: 4),
           Expanded(
             child: Container(
               height: 1,
-              color: Colors.white.withValues(alpha: PearGlassTokens.edge),
+              color: PearGlassTokens.hairlineTint.withValues(alpha: 0.11),
             ),
           ),
         ],
@@ -375,8 +458,8 @@ class PearSpecRule extends StatelessWidget {
   }
 }
 
-/// A small count badge ("14", "12 / 14"): a solid accent block with dark
-/// figures and square, like a status tag on equipment.
+/// A small count badge ("14", "12 / 14"): a solid accent tag with crisp
+/// architectural corners and tabular numerals.
 class PearCountChip extends StatelessWidget {
   const PearCountChip(this.text, {super.key, required this.color, this.fontSize = 10.5});
 
@@ -387,10 +470,12 @@ class PearCountChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(6, 2, 8, 2),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
       decoration: ShapeDecoration(
         color: color,
-        shape: const RoundedRectangleBorder(),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(4),
+        ),
       ),
       child: Text(
         text,

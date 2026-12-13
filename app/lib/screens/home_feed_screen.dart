@@ -6,9 +6,11 @@ import '../models/song.dart';
 import '../theme/glass.dart';
 import '../theme/tokens.dart';
 import '../widgets/pear_app_bar.dart';
+import '../widgets/pear_empty_state.dart';
 import '../widgets/pear_page_route.dart';
 import '../widgets/song_tile.dart';
 import '../widgets/tactile_button.dart';
+import 'home_shell.dart';
 
 /// Home tab: where you left off, shortcuts to your own
 /// music and what you played last. The other tabs stay where they are;
@@ -40,11 +42,14 @@ class HomeFeedScreen extends StatelessWidget {
                 padding: _gutter,
                 child: PearGlass(
                   hero: true,
-                  child: SongTile(
-                    song: history.first,
-                    queue: history,
-                    sourceId: 'history',
-                    sourceTitle: 'History',
+                  child: PearRowLook(
+                    divided: false,
+                    child: SongTile(
+                      song: history.first,
+                      queue: history,
+                      sourceId: 'history',
+                      sourceTitle: 'History',
+                    ),
                   ),
                 ),
               ),
@@ -99,6 +104,7 @@ class HomeFeedScreen extends StatelessWidget {
               ],
             ),
     );
+    final wide = HomeShell.usesWideShell(MediaQuery.sizeOf(context));
     final recent = <Widget>[
       _Header(
         'Recently played',
@@ -106,6 +112,20 @@ class HomeFeedScreen extends StatelessWidget {
             ? null
             : TextButton(
                 onPressed: () => onOpenTab(3),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  minimumSize: Size.zero,
+                  textStyle: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 1.4,
+                  ),
+                ),
                 child: const Text('SEE ALL'),
               ),
       ),
@@ -132,18 +152,20 @@ class HomeFeedScreen extends StatelessWidget {
     return Scaffold(
       appBar: PearAppBar(
         label: 'Home',
-        actions: [
-          TactileIconButton(
-            icon: const Icon(Icons.search_rounded),
-            tooltip: 'Search',
-            onPressed: () => onOpenTab(2),
-          ),
-          TactileIconButton(
-            icon: const Icon(Icons.settings_outlined),
-            tooltip: 'Settings',
-            onPressed: () => onOpenTab(4),
-          ),
-        ],
+        actions: wide
+            ? const []
+            : [
+                TactileIconButton(
+                  icon: const Icon(Icons.search_rounded),
+                  tooltip: 'Search',
+                  onPressed: () => onOpenTab(2),
+                ),
+                TactileIconButton(
+                  icon: const Icon(Icons.settings_outlined),
+                  tooltip: 'Settings',
+                  onPressed: () => onOpenTab(4),
+                ),
+              ],
       ),
       body: sideways
           ? Row(
@@ -189,37 +211,10 @@ class _Header extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = Theme.of(context).colorScheme.primary;
-    return Container(
-      height: 36,
-      padding: _gutter,
-      child: Row(
-        children: [
-          Container(
-            width: 2.5,
-            height: 11,
-            decoration: BoxDecoration(
-              color: accent,
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              text.toUpperCase(),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 1.5,
-                color: Colors.white.withValues(alpha: 0.56),
-              ),
-            ),
-          ),
-          ?action,
-        ],
-      ),
+    return PearSectionHeader(
+      label: text,
+      trailing: action,
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
     );
   }
 }
@@ -336,11 +331,10 @@ class LikedPage extends StatelessWidget {
     return Scaffold(
       appBar: const PearAppBar(label: 'Liked', showBackButton: true),
       body: songs.isEmpty
-          ? Center(
-              child: Text(
-                'Tap the heart on any song to keep it here.',
-                style: TextStyle(color: Colors.white.withValues(alpha: 0.5)),
-              ),
+          ? const PearEmptyState(
+              icon: Icons.favorite_border_rounded,
+              title: 'No liked songs yet',
+              message: 'Tap the heart on any song to keep it here.',
             )
           : ListView.builder(
               padding: const EdgeInsets.only(top: 8, bottom: 140),

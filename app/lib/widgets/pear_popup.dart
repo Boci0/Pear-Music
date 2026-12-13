@@ -51,11 +51,36 @@ Future<T?> showPearPopup<T>({
         builder: builder,
       );
     }
-    return showDialog<T>(
+    return showGeneralDialog<T>(
       context: context,
       useRootNavigator: true,
+      barrierDismissible: true,
+      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
       barrierColor: barrierColor ?? Colors.black.withValues(alpha: 0.55),
-      builder: (ctx) {
+      transitionDuration: const Duration(milliseconds: 180),
+      transitionBuilder: (ctx, animation, secondaryAnimation, child) {
+        final fade = animation.drive(
+          CurveTween(
+            curve: animation.status == AnimationStatus.reverse
+                ? const Interval(0.45, 1, curve: Curves.easeIn)
+                : const Interval(0, 0.75, curve: Curves.easeOut),
+          ),
+        );
+        final scale = animation.drive(
+          Tween<double>(begin: 0.96, end: 1).chain(
+            CurveTween(
+              curve: animation.status == AnimationStatus.reverse
+                  ? const Interval(0.45, 1, curve: Curves.easeIn)
+                  : Curves.easeOutCubic,
+            ),
+          ),
+        );
+        return FadeTransition(
+          opacity: fade,
+          child: ScaleTransition(scale: scale, child: child),
+        );
+      },
+      pageBuilder: (ctx, animation, secondaryAnimation) {
         final height = MediaQuery.sizeOf(ctx).height;
         final content = ConstrainedBox(
           constraints: BoxConstraints(
@@ -161,17 +186,18 @@ Future<T?> _showAnchoredPopup<T>({
     barrierDismissible: true,
     barrierLabel: 'Dismiss menu',
     barrierColor: Colors.black.withValues(alpha: 0.10),
-    transitionDuration: const Duration(milliseconds: 180),
-    // The menu fades in and pops open from its anchor, with a slight
-    // overshoot so it feels springy rather than just appearing. Closing is
-    // deliberately quicker: the card is gone within the first 40% of the
-    // reverse, so picking an item never feels like waiting on the menu.
+    transitionDuration: const Duration(milliseconds: 165),
+    // Crisp easeOutCubic entrance from the anchor corner with no overshoot
+    // shimmer on 1 px hairline rims, and a fast reverse fade so picking an
+    // item never feels like waiting on the menu.
     transitionBuilder: (ctx, animation, secondaryAnimation, child) =>
         FadeTransition(
-      opacity: CurvedAnimation(
-        parent: animation,
-        curve: const Interval(0, 0.6, curve: Curves.easeOut),
-        reverseCurve: const Interval(0.6, 1, curve: Curves.easeIn),
+      opacity: animation.drive(
+        CurveTween(
+          curve: animation.status == AnimationStatus.reverse
+              ? const Interval(0.55, 1, curve: Curves.easeIn)
+              : const Interval(0, 0.65, curve: Curves.easeOut),
+        ),
       ),
       child: child,
     ),
@@ -190,11 +216,13 @@ Future<T?> _showAnchoredPopup<T>({
       final maxHeight =
           (openAbove ? spaceAbove : spaceBelow).clamp(120.0, screen.height * 0.9);
 
-      final scale = Tween<double>(begin: 0.94, end: 1).animate(
-        CurvedAnimation(
-          parent: animation,
-          curve: Curves.easeOutBack,
-          reverseCurve: const Interval(0.6, 1, curve: Curves.easeIn),
+      final scale = animation.drive(
+        Tween<double>(begin: 0.95, end: 1).chain(
+          CurveTween(
+            curve: animation.status == AnimationStatus.reverse
+                ? const Interval(0.55, 1, curve: Curves.easeIn)
+                : Curves.easeOutCubic,
+          ),
         ),
       );
       final card = PearGlass(

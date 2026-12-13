@@ -175,72 +175,79 @@ class PearSheetRow extends StatelessWidget {
       child: InkWell(
       mouseCursor: WidgetStateMouseCursor.clickable,
       onTap: onTap,
-      child: Container(
-        constraints: const BoxConstraints(minHeight: 52),
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
-        decoration: BoxDecoration(
-          border: Border(
-            bottom: BorderSide(color: Colors.white.withValues(alpha: 0.07)),
-          ),
-        ),
-        child: Row(
-          children: [
-            if (icon != null) ...[
-              Icon(icon, size: 20, color: color),
-              const SizedBox(width: 14),
-            ],
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    label,
-                    style: TextStyle(
-                      fontSize: 15,
-                      color: color,
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
-                    ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            constraints: const BoxConstraints(minHeight: 52),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+            child: Row(
+              children: [
+                if (icon != null) ...[
+                  Icon(icon, size: 20, color: color),
+                  const SizedBox(width: 14),
+                ],
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 15,
+                          color: color,
+                          fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
+                        ),
+                      ),
+                      if (detail != null)
+                        Text(
+                          detail!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
                   ),
-                  if (detail != null)
-                    Text(
-                      detail!,
-                      maxLines: 2,
+                ),
+                // Not flexible: sharing the width with the label left the hint
+                // floating mid-row.
+                if (hint != null) ...[
+                  const SizedBox(width: 10),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 160),
+                    child: Text(
+                      hint!,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 12,
                         color: scheme.onSurfaceVariant,
                       ),
                     ),
+                  ),
                 ],
-              ),
-            ),
-            // Not flexible: sharing the width with the label left the hint
-            // floating mid-row.
-            if (hint != null) ...[
-              const SizedBox(width: 10),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 160),
-                child: Text(
-                  hint!,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
+                if (chevron) ...[
+                  const SizedBox(width: 6),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 20,
                     color: scheme.onSurfaceVariant,
                   ),
-                ),
-              ),
-            ],
-            if (chevron) ...[
-              const SizedBox(width: 6),
-              Icon(
-                Icons.chevron_right_rounded,
-                size: 20,
-                color: scheme.onSurfaceVariant,
-              ),
-            ],
-          ],
-        ),
+                ],
+              ],
+            ),
+          ),
+          Divider(
+            height: 1,
+            thickness: 1,
+            indent: 16,
+            endIndent: 16,
+            color: PearGlassTokens.hairlineTint.withValues(alpha: 0.08),
+          ),
+        ],
       ),
     ));
   }
@@ -343,6 +350,7 @@ class PearSheetChip extends StatelessWidget {
     return Material(
       color: selected ? scheme.primary : Colors.white.withValues(alpha: 0.05),
       shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(PearGlassTokens.r(8)),
         side: BorderSide(
           color: selected
               ? scheme.primary

@@ -30,16 +30,23 @@ class PearSwitchTile extends StatelessWidget {
         subtitle: subtitle,
         enabled: enabled,
         onTap: enabled ? () => onChanged!(!value) : null,
-        trailing: _SquareToggle(value: value, enabled: enabled),
+        trailing: PearToggle(value: value, enabled: enabled),
       ),
     );
   }
 }
 
-class _SquareToggle extends StatelessWidget {
-  const _SquareToggle({required this.value, required this.enabled});
+/// Shared Midnight Dark hardware toggle used in Settings and Equalizer.
+class PearToggle extends StatelessWidget {
+  const PearToggle({
+    super.key,
+    required this.value,
+    this.onChanged,
+    this.enabled = true,
+  });
 
   final bool value;
+  final ValueChanged<bool>? onChanged;
   final bool enabled;
 
   static const double _width = 40;
@@ -49,8 +56,9 @@ class _SquareToggle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final accent = Theme.of(context).colorScheme.primary;
+    final interactive = enabled && onChanged != null;
     final on = value && enabled;
-    return Semantics(
+    final box = Semantics(
       toggled: value,
       child: Opacity(
         opacity: enabled ? 1 : 0.4,
@@ -61,13 +69,16 @@ class _SquareToggle extends StatelessWidget {
           height: _height,
           padding: const EdgeInsets.all(2),
           decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(5),
             color: on
                 ? accent.withValues(alpha: 0.22)
                 : Colors.white.withValues(alpha: 0.04),
             border: Border.all(
               color: on
                   ? accent
-                  : Colors.white.withValues(alpha: PearGlassTokens.edge * 2),
+                  : PearGlassTokens.hairlineTint.withValues(
+                      alpha: PearGlassTokens.edge * 2,
+                    ),
             ),
           ),
           child: AnimatedAlign(
@@ -77,9 +88,24 @@ class _SquareToggle extends StatelessWidget {
             child: Container(
               width: _block,
               height: _block,
-              color: on ? accent : Colors.white.withValues(alpha: 0.4),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(3),
+                color: on ? accent : Colors.white.withValues(alpha: 0.45),
+              ),
             ),
           ),
+        ),
+      ),
+    );
+    if (!interactive) return box;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => onChanged!(!value),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
+          child: box,
         ),
       ),
     );

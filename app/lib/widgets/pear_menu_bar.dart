@@ -17,8 +17,8 @@ class PearMenuBar extends StatelessWidget {
   const PearMenuBar({super.key});
 
   static ButtonStyle get _itemStyle => ButtonStyle(
-    minimumSize: WidgetStatePropertyAll(Size(0, 34)),
-    padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 12)),
+    minimumSize: const WidgetStatePropertyAll(Size(190, 34)),
+    padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 12)),
     visualDensity: VisualDensity.compact,
     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     shape: WidgetStatePropertyAll(
@@ -55,6 +55,8 @@ class PearMenuBar extends StatelessWidget {
       LoopSetting.one => 'Repeat: One',
     };
 
+    Widget animated(Widget child) => _MenuItemReveal(child: child);
+
     return Align(
       alignment: AlignmentDirectional.centerStart,
       child: MenuBar(
@@ -68,30 +70,38 @@ class PearMenuBar extends StatelessWidget {
           SubmenuButton(
             style: _topStyle,
             menuChildren: [
-              MenuItemButton(
-                style: _itemStyle,
-                leadingIcon: const Icon(Icons.audio_file_outlined, size: 16),
-                onPressed: () => controller.addFilesFromPicker(),
-                child: const Text('Add audio files...'),
+              animated(
+                MenuItemButton(
+                  style: _itemStyle,
+                  leadingIcon: const Icon(Icons.audio_file_outlined, size: 16),
+                  onPressed: () => controller.addFilesFromPicker(),
+                  child: const Text('Add audio files...'),
+                ),
               ),
-              MenuItemButton(
-                style: _itemStyle,
-                leadingIcon: const Icon(Icons.ios_share_rounded, size: 16),
-                onPressed: () => controller.exportLibraryProfile(),
-                child: const Text('Export library backup...'),
+              animated(
+                MenuItemButton(
+                  style: _itemStyle,
+                  leadingIcon: const Icon(Icons.ios_share_rounded, size: 16),
+                  onPressed: () => controller.exportLibraryProfile(),
+                  child: const Text('Export library backup...'),
+                ),
               ),
-              MenuItemButton(
-                style: _itemStyle,
-                leadingIcon: const Icon(Icons.playlist_add_rounded, size: 16),
-                onPressed: () => showPlaylistImportDialog(context, controller),
-                child: const Text('Import playlists...'),
+              animated(
+                MenuItemButton(
+                  style: _itemStyle,
+                  leadingIcon: const Icon(Icons.playlist_add_rounded, size: 16),
+                  onPressed: () => showPlaylistImportDialog(context, controller),
+                  child: const Text('Import playlists...'),
+                ),
               ),
-              const Divider(height: 1),
-              MenuItemButton(
-                style: _itemStyle,
-                leadingIcon: const Icon(Icons.restart_alt_rounded, size: 16),
-                onPressed: () => controller.restartApp(),
-                child: const Text('Restart'),
+              const Divider(height: 9, indent: 8, endIndent: 8),
+              animated(
+                MenuItemButton(
+                  style: _itemStyle,
+                  leadingIcon: const Icon(Icons.restart_alt_rounded, size: 16),
+                  onPressed: () => controller.restartApp(),
+                  child: const Text('Restart'),
+                ),
               ),
             ],
             child: const Text('File'),
@@ -102,74 +112,90 @@ class PearMenuBar extends StatelessWidget {
               // Transport first, with the keys the app actually listens to
               // shown right in the menu, so the shortcuts are discoverable
               // without reading the README.
-              MenuItemButton(
-                style: _itemStyle,
-                leadingIcon: Icon(
-                  player.playing
-                      ? Icons.pause_rounded
-                      : Icons.play_arrow_rounded,
-                  size: 16,
+              animated(
+                MenuItemButton(
+                  style: _itemStyle,
+                  leadingIcon: Icon(
+                    player.playing
+                        ? Icons.pause_rounded
+                        : Icons.play_arrow_rounded,
+                    size: 16,
+                  ),
+                  onPressed: player.currentSong == null
+                      ? null
+                      : () => controller.togglePlayback(),
+                  shortcut: const SingleActivator(LogicalKeyboardKey.space),
+                  child: Text(player.playing ? 'Pause' : 'Play'),
                 ),
-                onPressed: player.currentSong == null
-                    ? null
-                    : () => controller.togglePlayback(),
-                shortcut: const SingleActivator(LogicalKeyboardKey.space),
-                child: Text(player.playing ? 'Pause' : 'Play'),
               ),
-              MenuItemButton(
-                style: _itemStyle,
-                leadingIcon: const Icon(Icons.skip_previous_rounded, size: 16),
-                onPressed: player.currentSong == null
-                    ? null
-                    : () => controller.previousTrack(),
-                shortcut: const SingleActivator(LogicalKeyboardKey.comma),
-                child: const Text('Previous Track'),
+              animated(
+                MenuItemButton(
+                  style: _itemStyle,
+                  leadingIcon: const Icon(Icons.skip_previous_rounded, size: 16),
+                  onPressed: player.currentSong == null
+                      ? null
+                      : () => controller.previousTrack(),
+                  shortcut: const SingleActivator(LogicalKeyboardKey.comma),
+                  child: const Text('Previous Track'),
+                ),
               ),
-              MenuItemButton(
-                style: _itemStyle,
-                leadingIcon: const Icon(Icons.skip_next_rounded, size: 16),
-                onPressed: player.currentSong == null
-                    ? null
-                    : () => controller.nextTrack(),
-                shortcut: const SingleActivator(LogicalKeyboardKey.period),
-                child: const Text('Next Track'),
+              animated(
+                MenuItemButton(
+                  style: _itemStyle,
+                  leadingIcon: const Icon(Icons.skip_next_rounded, size: 16),
+                  onPressed: player.currentSong == null
+                      ? null
+                      : () => controller.nextTrack(),
+                  shortcut: const SingleActivator(LogicalKeyboardKey.period),
+                  child: const Text('Next Track'),
+                ),
               ),
-              const Divider(height: 1),
-              MenuItemButton(
-                style: _itemStyle,
-                leadingIcon: const Icon(Icons.shuffle_rounded, size: 16),
-                trailingIcon: player.shuffle ? check() : null,
-                onPressed: () => player.toggleShuffle(),
-                child: const Text('Shuffle'),
+              const Divider(height: 9, indent: 8, endIndent: 8),
+              animated(
+                MenuItemButton(
+                  style: _itemStyle,
+                  leadingIcon: const Icon(Icons.shuffle_rounded, size: 16),
+                  trailingIcon: player.shuffle ? check() : null,
+                  onPressed: () => player.toggleShuffle(),
+                  child: const Text('Shuffle'),
+                ),
               ),
-              MenuItemButton(
-                style: _itemStyle,
-                leadingIcon: const Icon(Icons.repeat_rounded, size: 16),
-                trailingIcon: player.loopMode != LoopSetting.off
-                    ? check()
-                    : null,
-                onPressed: () => player.toggleLoop(),
-                child: Text(loopLabel),
+              animated(
+                MenuItemButton(
+                  style: _itemStyle,
+                  leadingIcon: const Icon(Icons.repeat_rounded, size: 16),
+                  trailingIcon: player.loopMode != LoopSetting.off
+                      ? check()
+                      : null,
+                  onPressed: () => player.toggleLoop(),
+                  child: Text(loopLabel),
+                ),
               ),
-              MenuItemButton(
-                style: _itemStyle,
-                leadingIcon: const Icon(Icons.auto_awesome_rounded, size: 16),
-                trailingIcon: player.autoplay ? check() : null,
-                onPressed: () => player.setAutoplay(!player.autoplay),
-                child: const Text('Endless Play'),
+              animated(
+                MenuItemButton(
+                  style: _itemStyle,
+                  leadingIcon: const Icon(Icons.auto_awesome_rounded, size: 16),
+                  trailingIcon: player.autoplay ? check() : null,
+                  onPressed: () => player.setAutoplay(!player.autoplay),
+                  child: const Text('Endless Play'),
+                ),
               ),
-              const Divider(height: 1),
-              MenuItemButton(
-                style: _itemStyle,
-                leadingIcon: const Icon(Icons.equalizer_rounded, size: 16),
-                onPressed: () => showEqualizerDialog(context, player),
-                child: const Text('Equalizer...'),
+              const Divider(height: 9, indent: 8, endIndent: 8),
+              animated(
+                MenuItemButton(
+                  style: _itemStyle,
+                  leadingIcon: const Icon(Icons.equalizer_rounded, size: 16),
+                  onPressed: () => showEqualizerDialog(context, player),
+                  child: const Text('Equalizer...'),
+                ),
               ),
-              MenuItemButton(
-                style: _itemStyle,
-                leadingIcon: const Icon(Icons.speed_rounded, size: 16),
-                onPressed: () => showPlaybackSpeedDialog(context, player),
-                child: const Text('Playback speed...'),
+              animated(
+                MenuItemButton(
+                  style: _itemStyle,
+                  leadingIcon: const Icon(Icons.speed_rounded, size: 16),
+                  onPressed: () => showPlaybackSpeedDialog(context, player),
+                  child: const Text('Playback speed...'),
+                ),
               ),
             ],
             child: const Text('Playback'),
@@ -177,17 +203,41 @@ class PearMenuBar extends StatelessWidget {
           SubmenuButton(
             style: _topStyle,
             menuChildren: [
-              MenuItemButton(
-                style: _itemStyle,
-                leadingIcon: const Icon(Icons.info_outline_rounded, size: 16),
-                onPressed: () => showPearMusicAboutDialog(context),
-                child: const Text('About Pear Music'),
+              animated(
+                MenuItemButton(
+                  style: _itemStyle,
+                  leadingIcon: const Icon(Icons.info_outline_rounded, size: 16),
+                  onPressed: () => showPearMusicAboutDialog(context),
+                  child: const Text('About Pear Music'),
+                ),
               ),
             ],
             child: const Text('Help'),
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Subtle 120 ms fade + 3 px drop when a desktop menu bar dropdown opens,
+/// replacing Material MenuBar's abrupt 0 ms snap-in.
+class _MenuItemReveal extends StatelessWidget {
+  const _MenuItemReveal({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0.0, end: 1.0),
+      duration: const Duration(milliseconds: 120),
+      curve: Curves.easeOutCubic,
+      builder: (context, t, c) => Opacity(
+        opacity: t,
+        child: Transform.translate(offset: Offset(0, (1 - t) * -3), child: c),
+      ),
+      child: child,
     );
   }
 }

@@ -72,7 +72,8 @@ class PearEmptyState extends StatelessWidget {
                 style: OutlinedButton.styleFrom(
                   foregroundColor: primary,
                   side: BorderSide(color: primary.withValues(alpha: 0.6)),
-                  shape: const RoundedRectangleBorder(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(PearGlassTokens.r(8)),
                   ),
                 ),
                 child: Text(
