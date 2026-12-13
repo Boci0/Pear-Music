@@ -73,13 +73,16 @@ mixin _PlayerRecommendations on ChangeNotifier {
     // the player could stay "loading" with no playback ever starting.
     _resetAbandonedLoad();
 
-    // Trigger initial background fetch of recommended tracks
+    // Trigger a single bounded background fetch of recommended tracks; more are
+    // appended only when playback reaches the end of the queue with autoplay on.
     unawaited(() async {
-      final firstOk = await fetchAndAppendRecommendations();
-      if (firstOk && _queue.length < 25) {
-        await fetchAndAppendRecommendations();
-      }
-      if (!_isLoadingTrack && !_isAdvancing && !_isRerolling) {
+      await fetchAndAppendRecommendations();
+      if (token == _playRequestToken &&
+          !_isLoadingTrack &&
+          !_isAdvancing &&
+          !_isRerolling &&
+          !_isManuallyPaused &&
+          playing) {
         _preloadUpcomingStreams();
       }
     }());

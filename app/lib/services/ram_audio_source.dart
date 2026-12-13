@@ -117,16 +117,36 @@ class RamAudioBuffer {
     }
   }
 
-  /// Writes the buffered bytes to [file] chunk by chunk. Unlike writing
-  /// [toBytes], this does not hold a second whole copy of the song in memory.
+  /// Writes the buffered bytes to [file] in asynchronous 128 KB blocks.
+  ///
+  /// Uses `RandomAccessFile.writeFrom` per block rather than dumping every
+  /// chunk synchronously into an `IOSink` so flushing a large track to flash
+  /// storage yields to the UI event loop and cannot starve `_ProxyHttpServer`
+  /// while the track is still playing from RAM.
   Future<void> writeTo(File file) async {
-    final sink = file.openWrite();
+    const blockBytes = 128 * 1024;
+    final raf = await file.open(mode: FileMode.write);
     try {
+      final staged = Uint8List(blockBytes);
+      var filled = 0;
       for (final chunk in _chunks) {
-        sink.add(chunk);
+        var offset = 0;
+        while (offset < chunk.length) {
+          final take = math.min(blockBytes - filled, chunk.length - offset);
+          staged.setRange(filled, filled + take, chunk, offset);
+          filled += take;
+          offset += take;
+          if (filled == blockBytes) {
+            await raf.writeFrom(staged, 0, filled);
+            filled = 0;
+          }
+        }
+      }
+      if (filled > 0) {
+        await raf.writeFrom(staged, 0, filled);
       }
     } finally {
-      await sink.close();
+      await raf.close();
     }
   }
 

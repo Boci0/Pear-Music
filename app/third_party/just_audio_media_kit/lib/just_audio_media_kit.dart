@@ -17,8 +17,22 @@ class JustAudioMediaKit extends JustAudioPlatform {
   /// The internal MPV player's logLevel
   static MPVLogLevel mpvLogLevel = MPVLogLevel.error;
 
-  /// Sets the demuxer's cache size (in bytes)
+  /// Sets the demuxer's forward cache size (in bytes)
   static int bufferSize = 32 * 1024 * 1024;
+
+  /// Optional cap for the demuxer's backward cache (`demuxer-max-back-bytes`).
+  /// When null, libmpv uses [bufferSize] for both directions.
+  static int? backBufferSize;
+
+  /// Length of libmpv's audio output buffer in seconds (`audio-buffer`).
+  /// Raising this above libmpv's 0.2 s default prevents WASAPI/desktop
+  /// underrun stutters during transient CPU, UI, or disk spikes.
+  static double audioBufferSeconds = 0.5;
+
+  /// Whether libmpv may spill its demuxer cache to temporary files on disk
+  /// (`cache-on-disk`). Disabled by default for audio-only playback so disk
+  /// I/O or antivirus scans on temp files cannot stall audio reads.
+  static bool cacheOnDisk = false;
 
   /// Sets the name of the underlying window & process for native backend. This is visible inside the Windows' volume mixer.
   static String title = 'JustAudioMediaKit';

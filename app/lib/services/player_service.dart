@@ -267,6 +267,18 @@ class PlayerService extends ChangeNotifier with
     _player = player ??
         AudioPlayer(
           useProxyForRequestHeaders: false,
+          audioLoadConfiguration: useAndroidEq
+              ? const AudioLoadConfiguration(
+                  androidLoadControl: AndroidLoadControl(
+                    minBufferDuration: Duration(seconds: 30),
+                    maxBufferDuration: Duration(seconds: 60),
+                    bufferForPlaybackDuration: Duration(milliseconds: 2500),
+                    bufferForPlaybackAfterRebufferDuration: Duration(seconds: 4),
+                    prioritizeTimeOverSizeThresholds: true,
+                    backBufferDuration: Duration(seconds: 10),
+                  ),
+                )
+              : null,
           audioPipeline: androidEq != null
               ? AudioPipeline(androidAudioEffects: [androidEq])
               : null,

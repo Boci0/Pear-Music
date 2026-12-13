@@ -19,9 +19,13 @@ class MediaKitPlayer extends AudioPlayerPlatform {
   late final List<StreamSubscription> _streamSubscriptions;
 
   final _readyCompleter = Completer<void>();
+  late final Future<void> _initPropertiesFuture;
 
-  /// Completes when the player is ready
-  Future<void> ready() => _readyCompleter.future;
+  /// Completes when the player is ready and initial mpv properties are applied.
+  Future<void> ready() async {
+    await _readyCompleter.future;
+    await _initPropertiesFuture;
+  }
 
   static final _logger = Logger('MediaKitPlayer');
 
@@ -76,16 +80,15 @@ class MediaKitPlayer extends AudioPlayerPlatform {
       ready: () => _readyCompleter.complete(),
     ));
 
-    setProperty(_player, 'sid', 'no');
-    if (JustAudioMediaKit.prefetchPlaylist) {
-      setProperty(_player, 'prefetch-playlist', 'yes');
-    }
     if (initialAudioFilter.isNotEmpty) {
       _desiredAudioFilter = initialAudioFilter;
       _installedEqSignature = initialEqSignature;
       _lastSentGains = List<double>.from(initialEqGains);
-      setProperty(_player, 'af', initialAudioFilter);
     }
+
+    _initPropertiesFuture = _readyCompleter.future.then(
+      (_) => _applyInitialProperties(initialAudioFilter),
+    );
 
     _streamSubscriptions = [
       _player.stream.duration.listen((duration) {
@@ -196,6 +199,37 @@ class MediaKitPlayer extends AudioPlayerPlatform {
         print("MPV: [${event.level}] ${event.prefix}: ${event.text}");
       }),
     ];
+  }
+
+  Future<void> _applyInitialProperties(String initialAudioFilter) async {
+    if (_disposed) return;
+    final audioBuf = JustAudioMediaKit.audioBufferSeconds
+        .clamp(0.05, 5.0)
+        .toStringAsFixed(2);
+    final props = <MapEntry<String, String>>[
+      const MapEntry('sid', 'no'),
+      MapEntry('cache-on-disk', JustAudioMediaKit.cacheOnDisk ? 'yes' : 'no'),
+      MapEntry('audio-buffer', audioBuf),
+      if (JustAudioMediaKit.backBufferSize != null)
+        MapEntry(
+          'demuxer-max-back-bytes',
+          JustAudioMediaKit.backBufferSize.toString(),
+        ),
+      const MapEntry('demuxer-readahead-secs', '20'),
+      const MapEntry(
+        'stream-lavf-o',
+        'reconnect=1,reconnect_streamed=1,reconnect_delay_max=2',
+      ),
+      if (JustAudioMediaKit.prefetchPlaylist)
+        const MapEntry('prefetch-playlist', 'yes'),
+      if (initialAudioFilter.isNotEmpty) MapEntry('af', initialAudioFilter),
+    ];
+    for (final entry in props) {
+      if (_disposed) return;
+      try {
+        await setProperty(_player, entry.key, entry.value);
+      } catch (_) {}
+    }
   }
 
   void _updateDuration(Duration duration) {

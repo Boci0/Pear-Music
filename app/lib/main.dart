@@ -75,10 +75,16 @@ Future<void> main([List<String> args = const []]) async {
     };
 
     // Enables the media_kit backend for Windows audio playback.
-    // Cap libmpv demuxer buffers for audio-only playback (1.5 MB forward +
-    // 1.5 MB back holds ~3+ minutes of 128 kbps audio instead of 32 MB video defaults).
+    // Keep demuxer buffers in RAM (no cache-on-disk temp file stalls), give
+    // 4 MB forward readahead with a lean 1.5 MB back buffer, raise libmpv's
+    // WASAPI audio-buffer to 0.5 s to ride out brief CPU/UI/video spikes, and
+    // disable scaletempo pitch mode so speed/crossfade calls never clobber EQ.
     try {
-      JustAudioMediaKit.bufferSize = 1536 * 1024;
+      JustAudioMediaKit.bufferSize = 4 * 1024 * 1024;
+      JustAudioMediaKit.backBufferSize = 1536 * 1024;
+      JustAudioMediaKit.audioBufferSeconds = 0.5;
+      JustAudioMediaKit.cacheOnDisk = false;
+      JustAudioMediaKit.pitch = false;
       JustAudioMediaKit.ensureInitialized();
     } catch (e) {
       debugPrint('[pearmusic] JustAudioMediaKit.ensureInitialized error: $e');

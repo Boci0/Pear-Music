@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
 import 'dart:typed_data' show BytesBuilder;
 
 import 'package:crypto/crypto.dart' as crypto;
@@ -1380,7 +1379,7 @@ class ExternalSourceService {
   }
 
   static const int _maxFastRamBytes = 24 * 1024 * 1024;
-  static const int _readyBytes = 96 * 1024;
+  static const int _readyBytes = 160 * 1024;
   static const int _firstRangeBytes = 1024 * 1024;
   static const int _nextRangeBytes = 2 * 1024 * 1024;
 
@@ -1550,27 +1549,43 @@ class ExternalSourceService {
       unawaited(() async {
         try {
           final segs = manifest.segmentUrls;
-          for (var i = 1; i < segs.length && !isStale(); i += 4) {
-            final end = math.min(i + 4, segs.length);
-            final batch = await Future.wait([
-              for (var j = i; j < end; j++)
-                _fetchBinarySegment(segs[j], headers, isStale),
-            ]);
+          const concurrency = 4;
+          final inFlight = <int, Future<List<int>?>>{};
+          var nextToStart = 1;
+
+          void scheduleMore() {
+            while (nextToStart < segs.length &&
+                inFlight.length < concurrency &&
+                !isStale()) {
+              final idx = nextToStart++;
+              final future = _fetchBinarySegment(segs[idx], headers, isStale);
+              unawaited(future.then<void>((_) {}, onError: (_) {}));
+              inFlight[idx] = future;
+            }
+          }
+
+          scheduleMore();
+          for (var i = 1; i < segs.length; i++) {
+            final future = inFlight.remove(i);
+            if (future == null || isStale()) {
+              buffer.markFailed('cancelled');
+              return;
+            }
+            final bytes = await future;
             if (isStale()) {
               buffer.markFailed('cancelled');
               return;
             }
-            for (final bytes in batch) {
-              if (bytes == null || bytes.isEmpty) {
-                buffer.markFailed('segment_failed');
-                return;
-              }
-              if (buffer.length + bytes.length > _effectiveMaxFastRamBytes) {
-                buffer.markFailed('too_large');
-                return;
-              }
-              buffer.append(bytes);
+            if (bytes == null || bytes.isEmpty) {
+              buffer.markFailed('segment_failed');
+              return;
             }
+            if (buffer.length + bytes.length > _effectiveMaxFastRamBytes) {
+              buffer.markFailed('too_large');
+              return;
+            }
+            buffer.append(bytes);
+            scheduleMore();
           }
           if (isStale()) {
             buffer.markFailed('cancelled');

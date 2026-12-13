@@ -317,7 +317,9 @@ mixin _PlayerCrossfade on ChangeNotifier, _PlayerEqualizer {
       // put the gap straight back. The lead is learned from each handover.
       final lead = _tailLead;
       await tail.setVolume(0.0);
-      await tail.setSpeed(_speed);
+      if ((_speed - 1.0).abs() > 0.01) {
+        await tail.setSpeed(_speed);
+      }
       _tailRamSource?.close();
       _tailRamSource = null;
       final AudioSource tailSource;

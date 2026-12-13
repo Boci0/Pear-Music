@@ -24,6 +24,7 @@ class QueueSheetController extends ChangeNotifier {
   double _progress = 0.0;
   double _minChildSize = 0.08;
   double _expandedSize = 0.50;
+  bool _disposed = false;
 
   /// The sheet currently mounted, for the control port.
   static QueueSheetController? active;
@@ -68,6 +69,24 @@ class QueueSheetController extends ChangeNotifier {
     _expandCallback = null;
     _toggleCallback = null;
     _jumpCallback = null;
+    if (_progress != 0.0) {
+      _progress = 0.0;
+      // Detach runs from ExpandableQueueSheet.dispose() during orientation or
+      // layout switches while the widget tree is locked; notify after the frame
+      // so PopScope and any scrim listeners clear without asserting.
+      if (!_disposed) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!_disposed) notifyListeners();
+        });
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    detach();
+    super.dispose();
   }
 
   void setProgress(double p) {
@@ -183,6 +202,15 @@ class _ExpandableQueueSheetState extends State<ExpandableQueueSheet>
         minSize: widget.minChildSize,
         maxSize: 0.50,
       );
+    } else if (oldWidget.minChildSize != widget.minChildSize) {
+      widget.sheetController.attach(
+        onCollapse: _collapse,
+        onExpand: _expand,
+        onToggle: _toggle,
+        onJump: _jump,
+        minSize: widget.minChildSize,
+        maxSize: 0.50,
+      );
     }
   }
 
@@ -202,6 +230,10 @@ class _ExpandableQueueSheetState extends State<ExpandableQueueSheet>
 
   void _collapse() {
     if (!mounted) return;
+    if (_animController.value <= 0.001) {
+      widget.sheetController.setProgress(0.0);
+      return;
+    }
     _animController
         .animateTo(
       0.0,

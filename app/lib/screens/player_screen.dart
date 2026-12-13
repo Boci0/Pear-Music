@@ -54,6 +54,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Color? _accentColor;
   String? _resolvedSongId;
   bool _handingOffToPane = false;
+  ModalRoute<void>? _queueModalRoute;
+  bool _handingOffQueueModal = false;
 
   /// Kept to stop the picture when this page closes: dispose cannot look it
   /// up, and a picture nobody is looking at would go on fetching.
@@ -132,19 +134,54 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   void _openQueueSheet(PlayerService player, Color accent) {
+    if (_queueModalRoute?.isActive ?? false) return;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       constraints: const BoxConstraints(maxWidth: 600),
-      builder: (sheetContext) => SizedBox(
-        height: MediaQuery.sizeOf(sheetContext).height * 0.9,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-          child: PlayerQueuePanel(player: player, accent: accent),
-        ),
-      ),
-    );
+      builder: (sheetContext) {
+        _queueModalRoute = ModalRoute.of(sheetContext);
+        final media = MediaQuery.of(sheetContext);
+        // Landscape phones are short, so the modal takes 90% of height; if the
+        // device rotates to portrait before the handoff closes this modal, keep
+        // it capped at portrait's 50% sheet height so it never jumps too high.
+        final fraction = media.orientation == Orientation.portrait ? 0.50 : 0.90;
+        return SizedBox(
+          height: media.size.height * fraction,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+            child: PlayerQueuePanel(player: player, accent: accent),
+          ),
+        );
+      },
+    ).whenComplete(() {
+      _queueModalRoute = null;
+      _handingOffQueueModal = false;
+    });
+  }
+
+  /// When the device rotates from landscape (where the queue was opened as a
+  /// modal bottom sheet) into portrait (where [ExpandableQueueSheet] owns the
+  /// queue), dismiss the landscape modal and seamlessly open the portrait sheet
+  /// at its standard 50% height.
+  void _handOffLandscapeQueueModalIfPortrait(bool showQueuePeek) {
+    if (!showQueuePeek || _handingOffQueueModal) return;
+    final route = _queueModalRoute;
+    if (route == null || !route.isActive) return;
+    _handingOffQueueModal = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _handingOffQueueModal = false;
+      if (!mounted) return;
+      final activeRoute = _queueModalRoute;
+      if (activeRoute != null && activeRoute.isActive) {
+        activeRoute.navigator?.removeRoute(activeRoute);
+        _queueModalRoute = null;
+        if (_sheetController.isAttached) {
+          _sheetController.jumpTo(_sheetController.expandedSize);
+        }
+      }
+    });
   }
 
   @override
@@ -181,6 +218,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     // The expandable queue peek stays available on wide desktop windows even
     // though they use the landscape body.
     final showQueuePeek = (!landscape || isDesktopPlatform) && !useQueuePanel;
+    _handOffLandscapeQueueModalIfPortrait(showQueuePeek);
     // A phone held sideways or a car screen or tablet (under 700 dp tall): the title and
     // song buttons go up into the top bar and the card takes the whole height.
     final compactLandscape =

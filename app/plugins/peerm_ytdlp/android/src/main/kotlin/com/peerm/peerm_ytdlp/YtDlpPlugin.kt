@@ -726,12 +726,20 @@ class YtDlpPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventChannel
             var inputDone = false
             var outputDone = false
             var chunk = ByteArray(0)
+            val writeBuf = ByteArray(64 * 1024)
+            var writePos = 0
+            fun flushWriteBuf() {
+                if (writePos > 0) {
+                    out.write(writeBuf, 0, writePos)
+                    writePos = 0
+                }
+            }
             val startedMs = System.currentTimeMillis()
             val deadline = startedMs + 120_000L
             while (!outputDone && System.currentTimeMillis() < deadline) {
-                // Pace the scan to about 20x real time. Flat out it floods the
+                // Pace the scan to about 12x real time. Flat out it floods the
                 // codec service that playback decodes through and the music
-                // stutters; paced, a 4 minute song still takes about 12 s.
+                // stutters; paced, a 4 minute song still takes about 20 s.
                 val aheadMs = extractor.sampleTime / 1000L / DECODE_SPEED - (System.currentTimeMillis() - startedMs)
                 if (aheadMs > 5) Thread.sleep(aheadMs)
                 if (!inputDone) {
@@ -763,7 +771,17 @@ class YtDlpPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventChannel
                         buf.limit(info.offset + info.size)
                         if (chunk.size < info.size) chunk = ByteArray(info.size)
                         buf.get(chunk, 0, info.size)
-                        out.write(chunk, 0, info.size)
+                        var srcPos = 0
+                        var rem = info.size
+                        while (rem > 0) {
+                            val space = writeBuf.size - writePos
+                            val copy = kotlin.math.min(space, rem)
+                            System.arraycopy(chunk, srcPos, writeBuf, writePos, copy)
+                            writePos += copy
+                            srcPos += copy
+                            rem -= copy
+                            if (writePos == writeBuf.size) flushWriteBuf()
+                        }
                         dataBytes += info.size
                     }
                     codec.releaseOutputBuffer(outIndex, false)
@@ -772,6 +790,7 @@ class YtDlpPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventChannel
                     }
                 }
             }
+            flushWriteBuf()
             if (!outputDone || dataBytes == 0L) return false
 
             val bits = if (isFloat) 32 else 16
@@ -969,7 +988,9 @@ class YtDlpPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventChannel
                     mainHandler.post { result.error("cancelled", "Superseded by newer audio download", null) }
                     return@execute
                 }
-                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT)
+                // Background priority keeps embedded Python/yt-dlp preloads
+                // behind ExoPlayer's audio thread so playback never stutters.
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
                 ensureInit(ctx)
                 // skipPlayerJs: take only formats that need no work from
                 // YouTube's player code. Solving its JavaScript challenges in
@@ -1205,7 +1226,7 @@ class YtDlpPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventChannel
         private const val TAG = "peerm_ytdlp"
 
         /// Loudness scans decode at most this many times faster than real time.
-        private const val DECODE_SPEED = 20L
+        private const val DECODE_SPEED = 12L
 
         // APK updater: resume, retry and wake lock tuning.
         private const val MAX_DOWNLOAD_ATTEMPTS = 4

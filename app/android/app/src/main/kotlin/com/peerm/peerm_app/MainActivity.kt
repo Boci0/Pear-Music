@@ -206,9 +206,10 @@ class MainActivity : AudioServiceActivity() {
                 }
 
                 val maxRate = Visualizer.getMaxCaptureRate()
-                // The bars render at display speed, so feeding them faster than
-                // 60 Hz only multiplies binder and main-thread work.
-                val rate = min(maxRate, 60000)
+                // Cap native FFT capture at 30 Hz; Flutter interpolates bars at
+                // display refresh rate, so higher capture rates only add
+                // AudioFlinger and main-thread binder overhead.
+                val rate = min(maxRate, 30000)
 
                 val lisRes = v.setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
                     override fun onWaveFormDataCapture(visualizer: Visualizer?, waveform: ByteArray?, samplingRate: Int) {}

@@ -71,6 +71,7 @@ class LoudnessService {
     _loading = null;
     _storeFile = null;
     _queue = Future.value();
+    debugSettleDelayOverride = null;
   }
 
   @visibleForTesting
@@ -341,6 +342,14 @@ class LoudnessService {
   /// Longer than the longest crossfade (12 s) plus the song's load.
   static const Duration _androidSettle = Duration(seconds: 14);
 
+  /// Lets track startup, crossfade handover, and initial video/stream buffering
+  /// settle before running the full-speed libmpv PCM decode on Windows.
+  static const Duration _windowsSettle = Duration(seconds: 5);
+
+  /// Test seam: overrides the post-start settle delay before decoding.
+  @visibleForTesting
+  static Duration? debugSettleDelayOverride;
+
   static Future<LoudnessAnalysis?> _measureFile(String path) async {
     if (!await File(path).exists()) return null;
     final tmpDir = await getTemporaryDirectory();
@@ -352,6 +361,10 @@ class LoudnessService {
       if (Platform.isWindows) {
         final dll = p.join(p.dirname(Platform.resolvedExecutable), 'libmpv-2.dll');
         if (!await File(dll).exists()) return null;
+        final settle = debugSettleDelayOverride ?? _windowsSettle;
+        if (settle > Duration.zero) {
+          await Future<void>.delayed(settle);
+        }
         return await Isolate.run(() {
           if (!_decodeWithMpv(dll, path, wav)) return null;
           return LoudnessMeter.analyzeWav(wav);
@@ -362,7 +375,10 @@ class LoudnessService {
       // a crossfade tail is still playing) made the handover stutter, so let
       // the transition settle first. The song meanwhile plays at the typical
       // level.
-      await Future<void>.delayed(_androidSettle);
+      final settle = debugSettleDelayOverride ?? _androidSettle;
+      if (settle > Duration.zero) {
+        await Future<void>.delayed(settle);
+      }
       final ok = await ytDlpChannel.invokeMethod<bool>('decodeToWav', {
         'input': path,
         'output': wav,
