@@ -15,7 +15,6 @@ import 'pear_network_artwork.dart';
 import 'player/equalizer_dialog.dart';
 import 'player/playback_speed_dialog.dart';
 import 'player/player_artwork.dart';
-import 'player/console_parts.dart';
 import 'player/lyric_sync_sheet.dart';
 import 'player/lyrics_view.dart';
 import 'player/player_controls.dart';
@@ -115,7 +114,7 @@ class NowPlayingPanel extends StatelessWidget {
       key: const ValueKey('now_playing_panel_expanded'),
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(6, 8, 8, 0),
+          padding: const EdgeInsets.fromLTRB(14, 12, 8, 0),
           child: Row(
             children: [
               const SizedBox(width: 10),
@@ -155,10 +154,10 @@ class NowPlayingPanel extends StatelessWidget {
               // The player block takes what it needs and the queue gets the
               // rest, so no empty band opens between the seek bar and volume.
               // The artwork is the part that flexes: it gives way first so
-              // the queue keeps room for about five rows (44 each plus its
+              // the queue keeps room for about four rows (44 each plus its
               // header), and never drops below three.
               final queueMin = showQueue ? 132.0 : 0.0;
-              final queueRoom = showQueue ? 262.0 : 0.0;
+              final queueRoom = showQueue ? 224.0 : 0.0;
               final artSize = math
                   .min(
                     constraints.maxWidth - 44,
@@ -169,7 +168,9 @@ class NowPlayingPanel extends StatelessWidget {
                     ),
                   )
                   .clamp(140.0, 520.0);
-              final lineWidth = showVideo ? constraints.maxWidth - 44 : artSize;
+              // Keep labels and controls aligned even on a short window
+              // where the cover shrinks to make room for the queue.
+              final lineWidth = constraints.maxWidth - 48;
               final block = ConstrainedBox(
                 constraints: BoxConstraints(
                   maxHeight: constraints.maxHeight - queueMin,
@@ -210,9 +211,7 @@ class NowPlayingPanel extends StatelessWidget {
                                       ),
                                     ),
                             ),
-                            const SizedBox(height: 14),
-                            // Title and seek line line up with the cover's
-                            // edges.
+                            const SizedBox(height: 16),
                             SizedBox(
                               width: lineWidth,
                               child: StageSongInfo(song: song, accent: accent),
@@ -240,7 +239,7 @@ class NowPlayingPanel extends StatelessWidget {
                     // heights it used to end up below the fold with no
                     // scrollbar cue, which read as a missing control.
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 2, 18, 12),
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
                       child: PlayerVolumeRow(accent: control),
                     ),
                   ],
@@ -252,7 +251,7 @@ class NowPlayingPanel extends StatelessWidget {
                   if (showQueue)
                     Expanded(
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                        padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
                         child: _UpNextOrLyrics(
                           player: player,
                           song: song,
@@ -304,7 +303,7 @@ class NowPlayingPanel extends StatelessWidget {
               width: 56,
               height: 56,
               decoration: BoxDecoration(
-                color: const Color(0xFF10131B),
+                color: PearGlassTokens.field,
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(
                   color: PearGlassTokens.hairlineTint.withValues(
@@ -315,7 +314,7 @@ class NowPlayingPanel extends StatelessWidget {
               child: Icon(
                 Icons.music_note_rounded,
                 size: 26,
-                color: Colors.white.withValues(alpha: 0.36),
+                color: theme.colorScheme.primary,
               ),
             ),
             const SizedBox(height: 16),
@@ -554,7 +553,13 @@ class NowPlayingStrip extends StatelessWidget {
               onPressed: () => controller.nextTrack(),
             ),
             const SizedBox(height: 12),
-            Flexible(child: _StripSeekLine(player: player, color: accent)),
+            Flexible(
+              child: _StripSeekLine(
+                key: ValueKey(player.currentSong?.id),
+                player: player,
+                color: accent,
+              ),
+            ),
             const SizedBox(height: 12),
           ],
         ],
@@ -570,7 +575,7 @@ class _StripSeekLine extends StatefulWidget {
   final PlayerService player;
   final Color color;
 
-  const _StripSeekLine({required this.player, required this.color});
+  const _StripSeekLine({super.key, required this.player, required this.color});
 
   @override
   State<_StripSeekLine> createState() => _StripSeekLineState();
@@ -606,6 +611,7 @@ class _StripSeekLineState extends State<_StripSeekLine> {
 
   @override
   Widget build(BuildContext context) {
+    final pending = context.select<PlayerService, Duration?>((p) => p.pendingSeek);
     return ConstrainedBox(
       constraints: const BoxConstraints(maxHeight: 160),
       child: LayoutBuilder(
@@ -613,7 +619,7 @@ class _StripSeekLineState extends State<_StripSeekLine> {
           final h = box.maxHeight;
           // Live streams have no length to seek in.
           final seekable = _totalMs > 0;
-          final thick = _hovered || _drag != null;
+          final thick = _hovered || _drag != null || pending != null;
           return MouseRegion(
             cursor: seekable ? SystemMouseCursors.click : MouseCursor.defer,
             onEnter: (_) => setState(() => _hovered = true),
@@ -642,7 +648,7 @@ class _StripSeekLineState extends State<_StripSeekLine> {
                     stream: widget.player.uiPositionStream,
                     initialData: widget.player.position ?? Duration.zero,
                     builder: (context, snapshot) {
-                      final at = snapshot.data?.inMilliseconds ?? 0;
+                      final at = (pending ?? snapshot.data)?.inMilliseconds ?? 0;
                       final fraction = _drag ??
                           (seekable ? (at / _totalMs).clamp(0.0, 1.0) : 0.0);
                       final width = thick ? 5.0 : 3.0;
@@ -741,18 +747,19 @@ class _ProgressLineState extends State<_ProgressLine> {
       );
     }
 
+    final pending = context.select<PlayerService, Duration?>((p) => p.pendingSeek);
     return StreamBuilder<Duration?>(
       stream: player.durationStream,
       initialData: player.duration,
       builder: (context, durSnapshot) {
-        final total = durSnapshot.data ?? player.duration ?? Duration.zero;
+        final total = player.duration ?? durSnapshot.data ?? Duration.zero;
         final totalMs = total.inMilliseconds.toDouble();
         return StreamBuilder<Duration>(
           stream: player.uiPositionStream,
           initialData: player.position ?? Duration.zero,
           builder: (context, posSnapshot) {
             final playing =
-                posSnapshot.data ?? player.position ?? Duration.zero;
+                pending ?? posSnapshot.data ?? player.position ?? Duration.zero;
             final pos = _dragMs != null
                 ? Duration(milliseconds: _dragMs!.round())
                 : playing;
@@ -999,9 +1006,10 @@ class _QueueContextListState extends State<_QueueContextList> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scrollController.hasClients) return;
       final position = _scrollController.position;
-      final target =
-          (index * _rowExtent - position.viewportDimension / 2 + _rowExtent / 2)
-              .clamp(0.0, position.maxScrollExtent);
+      // Keep a whole row at the top when following the playing song.
+      final rowsBefore = (position.viewportDimension / _rowExtent).floor() ~/ 2;
+      final target = ((index - rowsBefore) * _rowExtent)
+          .clamp(0.0, position.maxScrollExtent);
       if (animate) {
         _scrollController.animateTo(
           target,
@@ -1095,7 +1103,7 @@ class _QueueContextListState extends State<_QueueContextList> {
                       child: Row(
                         children: [
                           SizedBox(
-                            width: 20,
+                            width: queue.length >= 100 ? 32 : 22,
                             child: isCurrent
                                 ? Icon(
                                     Icons.graphic_eq_rounded,
@@ -1103,22 +1111,13 @@ class _QueueContextListState extends State<_QueueContextList> {
                                     color: control,
                                   )
                                 : Text(
-                                    PearConsole.on
-                                        ? '${i + 1}'.padLeft(2, '0')
-                                        : '${i + 1}',
-                                    style: PearConsole.on
-                                        ? PearConsole.readout(
-                                            size: 11,
-                                            color: Colors.white.withValues(
-                                              alpha: 0.4,
-                                            ),
-                                          )
-                                        : theme.textTheme.labelSmall?.copyWith(
-                                            fontSize: 11,
-                                            color: Colors.white.withValues(
-                                              alpha: 0.35,
-                                            ),
-                                          ),
+                                    '${i + 1}'.padLeft(2, '0'),
+                                    maxLines: 1,
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      fontSize: 11,
+                                      fontFeatures: const [FontFeature.tabularFigures()],
+                                      color: Colors.white.withValues(alpha: 0.48),
+                                    ),
                                   ),
                           ),
                           _QueueThumb(song: song),
@@ -1139,7 +1138,7 @@ class _QueueContextListState extends State<_QueueContextList> {
                                 color: isCurrent
                                     ? control
                                     : Colors.white.withValues(
-                                        alpha: isPlayed ? 0.38 : 0.85,
+                                        alpha: isPlayed ? 0.55 : 0.85,
                                       ),
                               ),
                             ),
@@ -1201,7 +1200,7 @@ class _QueueThumb extends StatelessWidget {
         videoId: song.id,
         width: _size,
         height: _size,
-        cacheWidth: 96,
+        cacheWidth: MediaQuery.devicePixelRatioOf(context) <= 1.5 ? 64 : 96,
         placeholder: placeholder,
       );
     } else {
@@ -1219,7 +1218,7 @@ class _QueueThumb extends StatelessWidget {
             bytes,
             width: _size,
             height: _size,
-            cacheWidth: 96,
+            cacheWidth: MediaQuery.devicePixelRatioOf(context) <= 1.5 ? 64 : 96,
             fit: BoxFit.cover,
             gaplessPlayback: true,
             errorBuilder: (_, _, _) => placeholder,

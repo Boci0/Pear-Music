@@ -19,14 +19,14 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Song _song() => Song(
-      id: 's1',
-      title: 'A rather long song title that needs to be cut off somewhere',
-      fileName: 'a.mp3',
-      size: 7 * 1024 * 1024,
-      checksum: 'chk',
-      durationMs: 3 * 60 * 1000,
-      addedAt: DateTime(2026, 1, 1),
-    );
+  id: 's1',
+  title: 'A rather long song title that needs to be cut off somewhere',
+  fileName: 'a.mp3',
+  size: 7 * 1024 * 1024,
+  checksum: 'chk',
+  durationMs: 3 * 60 * 1000,
+  addedAt: DateTime(2026, 1, 1),
+);
 
 /// Windows menus at 1440x900: the right-click menu, the app bar menu and the
 /// library sort popup use the Graphite look with New design on, and stay the
@@ -36,8 +36,8 @@ void main() {
     const channel = MethodChannel('plugins.flutter.io/path_provider');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
-      return Directory.systemTemp.path;
-    });
+          return Directory.systemTemp.path;
+        });
   });
 
   late AppController controller;
@@ -103,6 +103,53 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
   }
 
+  testWidgets(
+    'song popup aligns the cover, shortcuts and actions at phone width',
+    (tester) async {
+      final song = Song(
+        id: 'track',
+        title: 'Northbound - The Quiet Hours',
+        artist: 'The Quiet Hours',
+        fileName: 'track',
+        size: 0,
+        checksum: 'track',
+        sourceDeviceId: 'stream',
+        addedAt: DateTime(2026),
+      );
+      await pump(
+        tester,
+        width: 340,
+        open: (ctx) => SongTile.showMenuFor(ctx, song),
+      );
+      await open(tester);
+      expect(find.text('Northbound'), findsOneWidget);
+      expect(find.text('The Quiet Hours'), findsOneWidget);
+      final header = find.byType(PearSheetTitle);
+      final cover = tester.getRect(
+        find.descendant(of: header, matching: find.byType(ClipRRect)).first,
+      );
+      final panel = tester.getRect(find.byType(PearGlass));
+      // A wrapped title can be taller than the artwork, which stays centered.
+      final title = tester.getRect(find.text('Northbound'));
+      expect((title.top < cover.top ? title.top : cover.top) - panel.top, 20);
+      expect(cover.left - panel.left, 20);
+      expect(
+        tester.getRect(find.byType(PearSheetButton).first).left,
+        cover.left,
+      );
+      expect(
+        tester.getRect(find.byIcon(Icons.playlist_add_rounded)).left,
+        cover.left,
+      );
+      expect(
+        panel.bottom - tester.getRect(find.byType(PearSheetRow).last).bottom,
+        12,
+      );
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
   testWidgets('song right-click menu', (tester) async {
     String? copied;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -115,8 +162,10 @@ void main() {
       },
     );
     addTearDown(
-      () => tester.binding.defaultBinaryMessenger
-          .setMockMethodCallHandler(SystemChannels.platform, null),
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
     );
     await pump(
       tester,
@@ -155,7 +204,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(
-      tester.widget<PopupMenuButton<String>>(find.byType(PopupMenuButton<String>)).color,
+      tester
+          .widget<PopupMenuButton<String>>(find.byType(PopupMenuButton<String>))
+          .color,
       PearGlassTokens.angularPanel,
     );
     await tester.tap(find.text('Rename'));

@@ -91,13 +91,13 @@ class ExploreDiscoveryView extends StatelessWidget {
             ),
             SliverToBoxAdapter(
               child: Padding(
-                padding: EdgeInsets.fromLTRB(side, 14, side, 12),
+                padding: EdgeInsets.fromLTRB(side, 16, side, 12),
                 child: searchField,
               ),
             ),
             SliverToBoxAdapter(child: _chips(side)),
             ..._body(context, wide, side, constraints.maxWidth),
-            const SliverToBoxAdapter(child: SizedBox(height: 140)),
+            const SliverToBoxAdapter(child: SizedBox(height: 16)),
           ],
         );
       },
@@ -149,7 +149,7 @@ class ExploreDiscoveryView extends StatelessWidget {
   ) {
     Widget boxed(Widget child) => SliverToBoxAdapter(
           child: Padding(
-            padding: EdgeInsets.fromLTRB(side, 20, side, 0),
+            padding: EdgeInsets.fromLTRB(side, 16, side, 0),
             child: child,
           ),
         );
@@ -280,7 +280,7 @@ class ExploreDiscoveryView extends StatelessWidget {
     }
 
     return SliverPadding(
-      padding: EdgeInsets.fromLTRB(wide ? 16 : 0, 6, wide ? 16 : 0, 0),
+      padding: EdgeInsets.fromLTRB(wide ? 12 : 0, 6, wide ? 12 : 0, 0),
       sliver: SliverGrid.builder(
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
           crossAxisCount: wide ? 2 : 1,
@@ -358,7 +358,7 @@ class ExploreChip extends StatelessWidget {
     final accent = Theme.of(context).colorScheme.primary;
     final ink = selected
         ? (accent.computeLuminance() > 0.35
-            ? const Color(0xFF15161A)
+            ? PearGlassTokens.rail
             : Colors.white)
         : Colors.white70;
     final shape = RoundedRectangleBorder(
@@ -377,7 +377,7 @@ class ExploreChip extends StatelessWidget {
       child: Material(
         color: selected
             ? accent
-            : const Color(0xFF0C0E14).withValues(alpha: 0.90),
+            : PearGlassTokens.angularPanel,
         shape: shape,
         child: InkWell(
           mouseCursor: WidgetStateMouseCursor.clickable,

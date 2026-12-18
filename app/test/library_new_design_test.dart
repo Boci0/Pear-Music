@@ -129,6 +129,20 @@ void main() {
     });
   }
 
+  testWidgets('toolbar clears the list and shortcuts share a row when they fit', (tester) async {
+    await pump(tester);
+    final add = find.byKey(const ValueKey('add_music'));
+    expect(tester.getBottomLeft(add).dy,
+        lessThan(tester.getTopLeft(find.byType(TextField)).dy));
+    expect(tester.getCenter(find.text('New playlist')).dy,
+        tester.getCenter(find.text('Liked songs')).dy);
+    await tester.tap(find.text('New playlist'));
+    await tester.pumpAndSettle();
+    expect(find.text('Create'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('sideways, Add music moves into the header', (tester) async {
     await pump(tester, size: const Size(844, 390));
     expect(tester.takeException(), isNull);

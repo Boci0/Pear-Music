@@ -74,7 +74,7 @@ class SongTile extends StatelessWidget {
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      maxWidth: 340,
+      maxWidth: 376,
       anchor: anchor,
       anchorAlignRight: true,
       builder: (ctx) => _menu(ctx, isFav),
@@ -92,9 +92,8 @@ class SongTile extends StatelessWidget {
   Widget _menu(BuildContext ctx, bool isFav) {
     final scheme = Theme.of(ctx).colorScheme;
     void pick(String a) => Navigator.pop(ctx, a);
-    Widget quick(String label, IconData icon, String id) => Expanded(
-          child: PearSheetButton(label: label, icon: icon, onTap: () => pick(id)),
-        );
+    PearSheetButton quick(String label, IconData icon, String id) =>
+        PearSheetButton(label: label, icon: icon, stacked: true, onTap: () => pick(id));
     return SafeArea(
       child: SingleChildScrollView(
         child: Column(
@@ -102,7 +101,7 @@ class SongTile extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             PearSheetTitle(
-              song.title,
+              song.titleOnly,
               leading: _Artwork(song: song, isCurrent: false),
               subtitle: [
                 if (song.artist?.isNotEmpty ?? false) song.artist!,
@@ -117,17 +116,12 @@ class SongTile extends StatelessWidget {
                 onPressed: () => pick('favorite'),
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-              child: Row(
-                children: [
-                  quick('Next', Icons.playlist_play_rounded, 'play_next'),
-                  const SizedBox(width: 8),
-                  quick('Queue', Icons.queue_music_rounded, 'add_to_queue'),
-                  const SizedBox(width: 8),
-                  quick('Radio', Icons.sensors_rounded, 'radio'),
-                ],
-              ),
+            PearSheetActions(
+              children: [
+                quick('Next', Icons.playlist_play_rounded, 'play_next'),
+                quick('Queue', Icons.queue_music_rounded, 'add_to_queue'),
+                quick('Radio', Icons.sensors_rounded, 'radio'),
+              ],
             ),
             PearSheetRow(
               label: 'Add to playlist',
@@ -153,7 +147,7 @@ class SongTile extends StatelessWidget {
                 danger: true,
                 onTap: () => pick('remove'),
               ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 12),
           ],
         ),
       ),
@@ -292,6 +286,7 @@ class SongTile extends StatelessWidget {
         ? baseMeta
         : '$baseMeta · $effectiveSuffix';
     // The wide column shows the length, which says more than the file size.
+    final artist = song.artist?.trim() ?? '';
     final length = song.durationLabel;
     final wideMeta = length == null
         ? metaLabel
@@ -304,7 +299,7 @@ class SongTile extends StatelessWidget {
         numbered: number != null,
         child: Padding(
         padding: const EdgeInsets.symmetric(
-          horizontal: 10,
+          horizontal: PearRowLook.rowInset,
           vertical: PearRow.gap,
         ),
         child: Material(
@@ -371,7 +366,7 @@ class SongTile extends StatelessWidget {
                     children: [
                       PearRowLook.accentBar(context, current: isCurrent),
                       Padding(
-                        padding: const EdgeInsets.only(left: 14, right: 12),
+                        padding: const EdgeInsets.only(left: PearRowLook.contentInset, right: 12),
                         child: LayoutBuilder(
                           builder: (context, constraints) {
                             // Wide rows (desktop) move the meta line into a
@@ -427,7 +422,7 @@ class SongTile extends StatelessWidget {
                                           ],
                                           Expanded(
                                             child: Text(
-                                              song.title,
+                                              artist.isEmpty ? song.title : song.titleOnly,
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: theme.textTheme.titleMedium
@@ -446,7 +441,17 @@ class SongTile extends StatelessWidget {
                                           ),
                                         ],
                                       ),
-                                      const SizedBox(height: 3),
+                                      if (!wideRow || artist.isNotEmpty)
+                                        const SizedBox(height: 2),
+                                      if (wideRow && artist.isNotEmpty)
+                                        Text(
+                                          artist,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: PearText.of(context).meta.copyWith(
+                                            color: theme.colorScheme.onSurfaceVariant,
+                                          ),
+                                        ),
                                       if (!wideRow)
                                         Row(
                                           children: [
@@ -470,7 +475,9 @@ class SongTile extends StatelessWidget {
                                             ],
                                             Expanded(
                                               child: Text(
-                                                metaLabel,
+                                                artist.isEmpty
+                                                    ? metaLabel
+                                                    : '$artist · $wideMeta',
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
                                                 style: theme.textTheme.bodySmall
@@ -491,7 +498,7 @@ class SongTile extends StatelessWidget {
                                 const SizedBox(width: 8),
                                 if (wideRow) ...[
                                   SizedBox(
-                                    width: 196,
+                                    width: length == null || effectiveSuffix != null ? 196 : 72,
                                     child: Row(
                                       mainAxisAlignment: MainAxisAlignment.end,
                                       children: [
@@ -620,6 +627,9 @@ class _Artwork extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final initialBytes = ArtworkPalette.cachedBytes(song);
+    final decodeWidth = PearRow.dense && MediaQuery.devicePixelRatioOf(context) <= 1.5
+        ? 64
+        : 96;
     // Async decode: base64-decoding artwork on the UI thread for every tile
     // that scrolls into view janks scrolling on large libraries. The result
     // is cached per song, so this future resolves instantly after first load.
@@ -634,7 +644,7 @@ class _Artwork extends StatelessWidget {
           videoId: song.id,
           width: PearRow.cover,
           height: PearRow.cover,
-          cacheWidth: 96,
+          cacheWidth: decodeWidth,
           placeholder: _placeholder(scheme),
         ),
       );
@@ -646,7 +656,7 @@ class _Artwork extends StatelessWidget {
           key: ValueKey('tile_mem_${song.id}'),
           width: PearRow.cover,
           height: PearRow.cover,
-          cacheWidth: 96,
+          cacheWidth: decodeWidth,
           fit: BoxFit.cover,
           gaplessPlayback: true,
           errorBuilder: (_, _, _) => _placeholder(scheme),
@@ -667,7 +677,7 @@ class _Artwork extends StatelessWidget {
               key: ValueKey('tile_mem_${song.id}'),
               width: PearRow.cover,
               height: PearRow.cover,
-              cacheWidth: 96,
+              cacheWidth: decodeWidth,
               fit: BoxFit.cover,
               gaplessPlayback: true,
               errorBuilder: (_, _, _) => _placeholder(scheme),

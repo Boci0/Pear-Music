@@ -256,7 +256,7 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
           return ReorderableListView.builder(
             header: header,
             footer: emptyFooter,
-            padding: EdgeInsets.fromLTRB(wide ? 14 : 0, 0, wide ? 14 : 0, 140),
+            padding: EdgeInsets.fromLTRB(wide ? 14 : 0, 0, wide ? 14 : 0, 16),
             itemExtent: PearRow.extent,
             buildDefaultDragHandles: false,
             itemCount: shown.length,

@@ -28,6 +28,8 @@ class ArtworkPalette {
 
   // Bounded LRU caches tuned for snappy scrolling with minimal resident RAM.
   static const int _maxBytesEntries = 32;
+  static const int _maxEncodedBytes = 2 * 1024 * 1024;
+  static int _cachedByteCount = 0;
   static const int _maxColorEntries = 64;
   static const int _maxHalftoneEntries = 8;
   static const int halftoneGridSize = 48;
@@ -55,6 +57,7 @@ class ArtworkPalette {
   /// Aggressively compacts in-memory decoded byte caches during backgrounding.
   static void compactMemory() {
     _bytesCache.clear();
+    _cachedByteCount = 0;
     _asyncBytesInFlight.clear();
     _cache.clear();
     _halftoneCache.clear();
@@ -171,33 +174,38 @@ class ArtworkPalette {
     return future;
   }
 
-  /// Decoded (base64 -> bytes) artwork for [song], cached in a bounded LRU.
-  /// Returns null when the song has no artwork.
-  static Uint8List? bytes(Song song) {
-    final art = song.artwork;
-    if (art == null || art.isEmpty) return null;
-    final id = song.id;
-    final cached = _bytesCache.remove(id);
-    if (cached != null) {
-      _bytesCache[id] = cached; // re-insert -> move to most-recently-used end.
-      return cached;
-    }
-    final decoded = _decodeArtwork(art);
-    if (decoded == null) return null;
-    _bytesCache[id] = decoded;
-    _trim(_bytesCache, _maxBytesEntries);
-    return decoded;
+  // Key by the actual embedded cover. MemoryImage compares byte lists by
+  // identity, so the same album can now share Flutter's decoded image too.
+  static Uint8List? _lookup(String art) {
+    final bytes = _bytesCache.remove(art);
+    if (bytes != null) _bytesCache[art] = bytes;
+    return bytes;
   }
 
-  /// Returns synchronous cached decoded bytes if present, or null.
-  static Uint8List? cachedBytes(Song song) {
-    final id = song.id;
-    final cached = _bytesCache.remove(id);
-    if (cached != null) {
-      _bytesCache[id] = cached;
-      return cached;
+  static Uint8List? _store(String art, Uint8List? bytes) {
+    if (bytes == null) return null;
+    final existing = _lookup(art);
+    if (existing != null) return existing;
+    if (bytes.length > _maxEncodedBytes) return bytes;
+    final shared = bytes.asUnmodifiableView();
+    _bytesCache[art] = shared;
+    _cachedByteCount += shared.length;
+    while (_bytesCache.length > _maxBytesEntries ||
+        _cachedByteCount > _maxEncodedBytes) {
+      _cachedByteCount -= _bytesCache.remove(_bytesCache.keys.first)!.length;
     }
-    return null;
+    return shared;
+  }
+
+  static Uint8List? bytes(Song song) {
+    final art = song.artwork;
+    if (art == null || art.isEmpty || art.startsWith('http')) return null;
+    return _lookup(art) ?? _store(art, _decodeArtwork(art));
+  }
+
+  static Uint8List? cachedBytes(Song song) {
+    final art = song.artwork;
+    return art == null ? null : _lookup(art);
   }
 
   static Uint8List? _decodeArtwork(String base64Art) {
@@ -208,43 +216,28 @@ class ArtworkPalette {
     }
   }
 
-  /// Asynchronously decodes artwork for [song] with caching.
-  ///
-  /// Small thumbnails (< 64KB) decode in < 0.1ms synchronously, avoiding the
-  /// heavy 10-20ms isolate spawn penalty of `compute`. Larger artworks decode
-  /// in background isolates. Results are cached by song id in a bounded LRU.
+  /// Keep small covers synchronous and share larger decodes across rows.
   static Future<Uint8List?> bytesAsync(Song song) {
     final art = song.artwork;
-    if (art == null || art.isEmpty) return Future.value(null);
-    final id = song.id;
-    final syncCached = _bytesCache.remove(id);
-    if (syncCached != null) {
-      _bytesCache[id] = syncCached;
-      return Future.value(syncCached);
+    if (art == null || art.isEmpty || art.startsWith('http')) {
+      return Future.value(null);
     }
-    final inFlight = _asyncBytesInFlight[id];
-    if (inFlight != null) {
-      return inFlight;
-    }
-    if (art.length < 65536) {
-      final decoded = _decodeArtwork(art);
-      if (decoded != null) {
-        _bytesCache[id] = decoded;
-        _trim(_bytesCache, _maxBytesEntries);
-      }
-      return Future.value(decoded);
-    }
-    final future = compute(_decodeArtwork, art).then((decoded) {
-      if (decoded != null) {
-        _bytesCache.remove(id);
-        _bytesCache[id] = decoded;
-        _trim(_bytesCache, _maxBytesEntries);
-      }
-      return decoded;
+    if (art.length < 65536) return Future.value(bytes(song));
+    final cached = _lookup(art);
+    if (cached != null) return Future.value(cached);
+    final pending = _asyncBytesInFlight[art];
+    if (pending != null) return pending;
+    late final Future<Uint8List?> future;
+    future = compute(_decodeArtwork, art).then((decoded) {
+      // Clearing caches during a decode must not revive evicted entries.
+      if (!identical(_asyncBytesInFlight[art], future)) return decoded;
+      return _store(art, decoded);
     }).whenComplete(() {
-      _asyncBytesInFlight.remove(id);
+      if (identical(_asyncBytesInFlight[art], future)) {
+        _asyncBytesInFlight.remove(art);
+      }
     });
-    _asyncBytesInFlight[id] = future;
+    _asyncBytesInFlight[art] = future;
     return future;
   }
 
@@ -254,6 +247,7 @@ class ArtworkPalette {
   /// Called when the app is backgrounded to reclaim RAM.
   static void clearMemoryCaches() {
     _bytesCache.clear();
+    _cachedByteCount = 0;
     _asyncBytesInFlight.clear();
   }
 

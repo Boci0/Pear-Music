@@ -58,35 +58,36 @@ Widget _sheet(BuildContext context, PlayerService player) {
             subtitle: !active
                 ? null
                 : player.sleepTimerEndOfSong
-                    ? 'Stopping playback at the end of this song'
-                    : player.sleepTimerEndOfQueue
-                        ? 'Stopping playback at the end of the queue'
-                        : 'Stopping playback in $minutes minutes',
+                ? 'Stopping playback at the end of this song'
+                : player.sleepTimerEndOfQueue
+                ? 'Stopping playback at the end of the queue'
+                : 'Stopping playback in $minutes minutes',
           ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                chip('Off', player.cancelSleepTimer, selected: !active),
-                for (final m in const [15, 30, 45])
-                  chip('$m min', () => player.setSleepTimer(Duration(minutes: m))),
-                chip('1 hour', () => player.setSleepTimer(const Duration(hours: 1))),
+          PearSheetChoices(
+            timer: true,
+            children: [
+              chip('Off', player.cancelSleepTimer, selected: !active),
+              for (final m in const [15, 30, 45])
                 chip(
-                  'End of song',
-                  () => player.setSleepTimer(null, endOfSong: true),
-                  selected: player.sleepTimerEndOfSong,
+                  '$m min',
+                  () => player.setSleepTimer(Duration(minutes: m)),
                 ),
-                chip(
-                  'End of queue',
-                  () => player.setSleepTimer(null, endOfQueue: true),
-                  selected: player.sleepTimerEndOfQueue,
-                ),
-              ],
-            ),
+              chip(
+                '1 hour',
+                () => player.setSleepTimer(const Duration(hours: 1)),
+              ),
+              chip(
+                'End of song',
+                () => player.setSleepTimer(null, endOfSong: true),
+                selected: player.sleepTimerEndOfSong,
+              ),
+              chip(
+                'End of queue',
+                () => player.setSleepTimer(null, endOfQueue: true),
+                selected: player.sleepTimerEndOfQueue,
+              ),
+            ],
           ),
-          const SizedBox(height: 16),
         ],
       ),
     ),
@@ -152,7 +153,8 @@ class _SleepTimerButtonState extends State<SleepTimerButton> {
       } else if (remaining != null) {
         final m = remaining.inMinutes;
         final s = remaining.inSeconds % 60;
-        label = '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+        label =
+            '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
       }
     }
 

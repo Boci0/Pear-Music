@@ -168,7 +168,7 @@ class _TheaterViewState extends State<TheaterView> {
         Container(
           padding: const EdgeInsets.fromLTRB(16, 6, 24, 6),
           decoration: BoxDecoration(
-            color: const Color(0xFF111114),
+            color: Theme.of(context).colorScheme.surfaceContainerLow,
             border: Border(
               top: BorderSide(color: Colors.white.withValues(alpha: 0.10)),
             ),

@@ -3,9 +3,7 @@ import 'package:flutter/material.dart';
 import '../theme/glass.dart';
 import 'tactile_button.dart';
 
-/// Rounded filter/toggle pill shared by the Library filters and the Explore
-/// genres: a faint glass fill at rest, a brighter one on hover, and the
-/// accent tint (with a soft accent glow) when selected.
+/// Shared filters for the library, settings and discovery.
 class FilterPill extends StatefulWidget {
   final String? label;
   final IconData? icon;
@@ -35,19 +33,15 @@ class _FilterPillState extends State<FilterPill> {
     final primary = theme.colorScheme.primary;
 
     final bgColor = widget.isSelected
-        ? primary.withValues(alpha: _isHovered ? 0.22 : 0.16)
-        : (_isHovered
-              ? const Color(0xFF141822).withValues(alpha: 0.94)
-              : const Color(0xFF0C0E14).withValues(alpha: 0.90));
+        ? primary.withValues(alpha: _isHovered ? 0.88 : 1.0)
+        : (_isHovered ? PearGlassTokens.raised : PearGlassTokens.angularPanel);
 
     final borderColor = widget.isSelected
-        ? primary.withValues(alpha: 0.42)
-        : PearGlassTokens.hairlineTint.withValues(
-            alpha: _isHovered ? 0.15 : PearGlassTokens.edge,
-          );
+        ? Colors.transparent
+        : PearGlassTokens.hairlineTint.withValues(alpha: _isHovered ? 0.12 : 0);
 
     final textColor = widget.isSelected
-        ? primary
+        ? Colors.black
         : theme.colorScheme.onSurfaceVariant.withValues(
             alpha: _isHovered ? 1.0 : 0.9,
           );
@@ -71,7 +65,7 @@ class _FilterPillState extends State<FilterPill> {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           decoration: BoxDecoration(
             color: bgColor,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(30),
             border: Border.all(color: borderColor),
           ),
           child: Row(

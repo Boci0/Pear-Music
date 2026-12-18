@@ -12,6 +12,36 @@ import 'package:peerm_app/services/player_theme.dart';
 /// t=0.5, snapping the colour on desktop — fixed by lerping only the scheme
 /// via [PlayerTheme.buildFromScheme].
 void main() {
+  test('blue and warm covers keep the chrome neutral and controls distinct', () {
+    final blue = buildTheme(const Color(0xFF162454));
+    final warm = buildTheme(const Color(0xFFFF7530));
+    expect(blue.colorScheme.primary, isNot(warm.colorScheme.primary));
+    for (final theme in [blue, warm]) {
+      final scheme = theme.colorScheme;
+      final levels = [
+        scheme.surface,
+        scheme.surfaceContainerLow,
+        scheme.surfaceContainer,
+        scheme.surfaceContainerHigh,
+        scheme.surfaceContainerHighest,
+      ];
+      for (final colour in [
+        ...levels,
+        scheme.onSurface,
+        scheme.onSurfaceVariant,
+        theme.navigationBarTheme.backgroundColor!,
+        theme.iconTheme.color!,
+        theme.hoverColor,
+      ]) {
+        expect(colour.r, colour.g);
+        expect(colour.g, colour.b);
+      }
+      for (var i = 1; i < levels.length; i++) {
+        expect(levels[i].r, greaterThan(levels[i - 1].r));
+      }
+    }
+  });
+
   test('colour transition is continuous and cheap (copyWith + ColorScheme.lerp)',
       () {
     final a = buildTheme(ArtworkPalette.fallback);

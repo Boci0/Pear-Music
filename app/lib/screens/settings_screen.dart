@@ -336,7 +336,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   leading: Icon(Icons.queue_music_rounded),
                   title: Text('Recommendation batch size'),
                   subtitle: Text(
-                    'Tracks autoplay and radio add per batch (capped at 10)',
+                    'Maximum new tracks per autoplay or radio batch. Existing queues stay unchanged.',
                   ),
                 ),
                 Padding(
@@ -718,7 +718,11 @@ class _NewSettingsState extends State<_NewSettings>
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) => _buildSettings(context, constraints.maxWidth),
+  );
+
+  Widget _buildSettings(BuildContext context, double width) {
     final sections = widget.sections;
     if (_keys.length != sections.length) {
       _keys = [for (final _ in sections) GlobalKey()];
@@ -726,7 +730,7 @@ class _NewSettingsState extends State<_NewSettings>
     }
     final short = pearShortScreen(context);
     // Sideways the section list beside the panels saves scrolling.
-    final wide = MediaQuery.sizeOf(context).width >= (short ? 640 : 900);
+    final wide = width >= (short ? 640 : 760);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     // The audio engine card sits flat inside its panel, not as a second card.
@@ -741,7 +745,7 @@ class _NewSettingsState extends State<_NewSettings>
 
     final panels = SingleChildScrollView(
       controller: _scroll,
-      padding: EdgeInsets.fromLTRB(16, short ? 8 : (wide ? 28 : 12), 16, 140),
+      padding: EdgeInsets.fromLTRB(16, short ? 8 : 16, 16, 16),
       child: Align(
         alignment: Alignment.topLeft,
         child: ConstrainedBox(
@@ -828,7 +832,7 @@ class _NewSettingsState extends State<_NewSettings>
                   SizedBox(
                     width: 220,
                     child: ListView(
-                      padding: EdgeInsets.fromLTRB(16, short ? 8 : 28, 8, 24),
+                      padding: EdgeInsets.fromLTRB(16, short ? 8 : 16, 8, 24),
                       children: [
                         const _SettingsHeading(),
                         SizedBox(height: short ? 12 : 24),
@@ -891,32 +895,29 @@ class _SettingsHeading extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.only(left: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'SETTINGS',
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 2,
-              color: theme.colorScheme.primary,
-            ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'SETTINGS',
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 2,
+            color: theme.colorScheme.primary,
           ),
-          const SizedBox(height: 4),
-          Text(
-            'Preferences',
-            style: (pearShortScreen(context)
-                    ? theme.textTheme.titleLarge
-                    : theme.textTheme.headlineSmall)
-                ?.copyWith(
-              fontWeight: FontWeight.w700,
-            ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Preferences',
+          style: (pearShortScreen(context)
+                  ? theme.textTheme.titleLarge
+                  : theme.textTheme.headlineSmall)
+              ?.copyWith(
+            fontWeight: FontWeight.w700,
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
@@ -939,26 +940,23 @@ class _NewSectionTitle extends StatelessWidget {
   Widget build(BuildContext context) {
     const style = TextStyle(fontSize: 18, fontWeight: FontWeight.w700);
     final accent = Theme.of(context).colorScheme.primary;
-    return Padding(
-      padding: const EdgeInsets.only(left: 4),
-      child: Text.rich(
-        TextSpan(
-          children: [
-            TextSpan(
-              text: number.toString().padLeft(2, '0'),
-              style: style.copyWith(
-                color: accent,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
+    return Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(
+            text: number.toString().padLeft(2, '0'),
+            style: style.copyWith(
+              color: accent,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
-            TextSpan(
-              text: '   $title',
-              style: style.copyWith(
-                color: active ? accent : Colors.white.withValues(alpha: 0.92),
-              ),
+          ),
+          TextSpan(
+            text: '   $title',
+            style: style.copyWith(
+              color: active ? accent : Colors.white.withValues(alpha: 0.92),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

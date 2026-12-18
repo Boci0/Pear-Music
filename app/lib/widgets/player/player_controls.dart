@@ -11,7 +11,6 @@ import '../../theme/glass.dart';
 import '../../theme/tokens.dart';
 import '../live_seek_bar.dart';
 import '../tactile_button.dart';
-import 'console_parts.dart';
 
 /// Previous / play-pause / next transport buttons, flanked by shuffle and
 /// repeat controls.
@@ -44,13 +43,13 @@ class PlayerTransport extends StatelessWidget {
           LoopSetting.off => 'No repeat',
         };
         final playbackError = player.playbackError;
-        final String? stateLabel = playbackError != null
-            ? playbackError.label
-            : player.isLoadingRecommendations
-                ? 'Finding next tracks...'
-                : player.isBuffering
-                    ? 'Buffering track...'
-                    : null;
+        final stateLabel = switch (player.pendingSeek) {
+          _ when playbackError != null => playbackError.label,
+          final target? => 'Seeking to ${_formatTime(target)}…',
+          _ when player.isBuffering => 'Buffering track...',
+          _ when player.isLoadingRecommendations => 'Finding next tracks...',
+          _ => null,
+        };
 
         return Column(
           mainAxisSize: MainAxisSize.min,
@@ -307,6 +306,13 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
   late Stream<Duration> _positions = _visible(widget.player);
   double _trackWidth = 300;
   (int, int)? _shown;
+  String? _trackId;
+
+  @override
+  void initState() {
+    super.initState();
+    _trackId = widget.player.currentSong?.id;
+  }
 
   Stream<Duration> _visible(PlayerService player) =>
       player.positionStream.where((p) {
@@ -323,6 +329,13 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
   @override
   void didUpdateWidget(covariant PlayerSeekBar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final id = widget.player.currentSong?.id;
+    if (_trackId != id || oldWidget.player != widget.player) {
+      _trackId = id;
+      _dragNotifier.value = null;
+      _shown = null;
+    }
+    if (oldWidget.duration != widget.duration) _shown = null;
     if (oldWidget.player != widget.player) {
       _positions = _visible(widget.player);
     }
@@ -354,12 +367,14 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
       );
     }
     final totalMs = widget.duration.inMilliseconds.toDouble();
+    final pending = context.select<PlayerService?, Duration?>((p) => p?.pendingSeek);
 
     return StreamBuilder<Duration>(
+      key: ValueKey(_trackId),
       stream: _positions,
       initialData: widget.player.position ?? Duration.zero,
       builder: (context, snapshot) {
-        final pos = snapshot.data ?? Duration.zero;
+        final pos = pending ?? snapshot.data ?? Duration.zero;
         final maxMs = totalMs > 0 ? totalMs : 1.0;
         final baseMs = pos.inMilliseconds.toDouble().clamp(0.0, maxMs);
 
@@ -378,7 +393,7 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
               final timeStyle = theme.textTheme.labelSmall?.copyWith(
                 fontFeatures: const [FontFeature.tabularFigures()],
                 fontWeight: FontWeight.w500,
-                color: dragMs != null
+                color: dragMs != null || pending != null
                     ? effectiveAccent
                     : colorScheme.onSurfaceVariant,
               );
@@ -399,24 +414,31 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
                       }
 
                       void release(double ms) {
-                        widget.player.seek(Duration(milliseconds: ms.round()));
+                        if (totalMs > 0) {
+                          widget.player.seek(Duration(milliseconds: ms.round()));
+                        }
                         _dragNotifier.value = null;
                         widget.player.setScrubbingPosition(null);
                       }
 
                       return MouseRegion(
-                        cursor: SystemMouseCursors.click,
+                        cursor: totalMs > 0 ? SystemMouseCursors.click : MouseCursor.defer,
                         onEnter: (_) => setState(() => _isHovered = true),
                         onExit: (_) => setState(() => _isHovered = false),
                         child: GestureDetector(
                           behavior: HitTestBehavior.opaque,
-                          onTapDown: (d) => release(msAt(d.localPosition.dx)),
-                          onHorizontalDragStart: (d) =>
-                              scrub(d.localPosition.dx),
-                          onHorizontalDragUpdate: (d) =>
-                              scrub(d.localPosition.dx),
-                          onHorizontalDragEnd: (_) =>
-                              release(_dragNotifier.value ?? currentVal),
+                          onTapUp: totalMs > 0
+                              ? (d) => release(msAt(d.localPosition.dx))
+                              : null,
+                          onHorizontalDragStart: totalMs > 0
+                              ? (d) => scrub(d.localPosition.dx)
+                              : null,
+                          onHorizontalDragUpdate: totalMs > 0
+                              ? (d) => scrub(d.localPosition.dx)
+                              : null,
+                          onHorizontalDragEnd: totalMs > 0
+                              ? (_) => release(_dragNotifier.value ?? currentVal)
+                              : null,
                           onHorizontalDragCancel: () {
                             _dragNotifier.value = null;
                             widget.player.setScrubbingPosition(null);
@@ -429,7 +451,7 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
                                 progress: progress,
                                 accent: effectiveAccent,
                                 idle: Colors.white.withValues(alpha: 0.24),
-                                dot: _isHovered || dragMs != null,
+                                dot: totalMs > 0 && (_isHovered || dragMs != null || pending != null),
                               ),
                             ),
                           ),
@@ -440,15 +462,15 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(_fmt(current), style: timeStyle),
+                      Text(_formatTime(current), style: timeStyle),
                       GestureDetector(
                         onTap: () =>
                             setState(() => _showRemaining = !_showRemaining),
                         behavior: HitTestBehavior.opaque,
                         child: Text(
                           _showRemaining
-                              ? '-${_fmt(remaining)}'
-                              : _fmt(widget.duration),
+                              ? '-${_formatTime(remaining)}'
+                              : _formatTime(widget.duration),
                           style: timeStyle,
                         ),
                       ),
@@ -462,16 +484,16 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
       },
     );
   }
+}
 
-  String _fmt(Duration d) {
-    final s = (d.inSeconds % 60).toString().padLeft(2, '0');
-    final h = d.inHours;
-    if (h > 0) {
-      final m = (d.inMinutes % 60).toString().padLeft(2, '0');
-      return '$h:$m:$s';
-    }
-    return '${d.inMinutes.toString().padLeft(2, '0')}:$s';
+String _formatTime(Duration d) {
+  final s = (d.inSeconds % 60).toString().padLeft(2, '0');
+  final h = d.inHours;
+  if (h > 0) {
+    final m = (d.inMinutes % 60).toString().padLeft(2, '0');
+    return '$h:$m:$s';
   }
+  return '${d.inMinutes.toString().padLeft(2, '0')}:$s';
 }
 
 /// The seek track: a 3 px rounded line, the played part in the accent, and a
@@ -639,18 +661,13 @@ class _PlayerVolumeSliderState extends State<PlayerVolumeSlider> {
                 message: value > 0 ? 'Mute' : 'Unmute',
                 child: Padding(
                   padding: const EdgeInsets.only(left: 2, right: 10, top: 4, bottom: 4),
-                  child: PearConsole.on
-                      ? Text(
-                          value == 0 ? 'MUTE' : 'VOL',
-                          style: PearConsole.label(),
-                        )
-                      : Icon(
-                          volumeIcon,
-                          size: 19,
-                          color: value == 0
-                              ? scheme.onSurfaceVariant.withValues(alpha: 0.45)
-                              : scheme.onSurfaceVariant,
-                        ),
+                  child: Icon(
+                    volumeIcon,
+                    size: 19,
+                    color: value == 0
+                        ? scheme.onSurfaceVariant.withValues(alpha: 0.45)
+                        : scheme.onSurfaceVariant,
+                  ),
                 ),
               ),
             ),
@@ -759,13 +776,11 @@ class _PlayerVolumeSliderState extends State<PlayerVolumeSlider> {
             child: SizedBox(
               width: 42,
               child: Text(
-                PearConsole.on ? '${(value * 100).round()}' : pctText,
+                pctText,
                 maxLines: 1,
                 softWrap: false,
                 textAlign: TextAlign.right,
-                style: PearConsole.on
-                    ? PearConsole.readout(color: scheme.onSurfaceVariant)
-                    : theme.textTheme.labelSmall?.copyWith(
+                style: theme.textTheme.labelSmall?.copyWith(
                   fontWeight: FontWeight.w600,
                   fontSize: 12,
                   fontFeatures: const [FontFeature.tabularFigures()],
@@ -780,8 +795,7 @@ class _PlayerVolumeSliderState extends State<PlayerVolumeSlider> {
   }
 }
 
-/// Small bead knob for the volume thread: flat accent, single soft glow, no
-/// playback effects.
+/// The volume knob scales on hover or drag.
 class _VolumeKnob extends StatelessWidget {
   final Color accent;
   final bool active;
@@ -803,14 +817,8 @@ class _VolumeKnob extends StatelessWidget {
         width: size,
         height: size,
         decoration: BoxDecoration(
-          shape: BoxShape.rectangle,
+          shape: BoxShape.circle,
           color: accent,
-          boxShadow: [
-            BoxShadow(
-              color: accent.withValues(alpha: active ? 0.45 : 0.28),
-              blurRadius: active ? 9 : 6,
-            ),
-          ],
         ),
       ),
     );

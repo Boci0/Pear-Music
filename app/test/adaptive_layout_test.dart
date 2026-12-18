@@ -313,6 +313,25 @@ void main() {
     expect(find.byKey(const ValueKey('pear_status_bar')), findsNothing);
   });
 
+  testWidgets(
+    'the phone dock reserves its space even in narrow Windows windows',
+    (tester) async {
+      setViewport(tester, const Size(360, 740));
+      await tester.pumpWidget(await buildShell(
+        queue: [_song('compact', 'Compact song')],
+        playIndex: 0,
+      ));
+      await tester.pumpAndSettle();
+      final tabs = tester.getRect(find.byType(IndexedStack).first);
+      final mini = tester.getRect(find.byType(PlayerBar));
+      expect(mini.top - tabs.bottom, 8);
+      expect(mini.left, 16);
+      expect(mini.right, 344);
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.android, TargetPlatform.windows}),
+  );
+
   testWidgets('phone widths keep the bottom navigation shell', (tester) async {
     setViewport(tester, const Size(360, 720));
     await tester.pumpWidget(await buildShell());

@@ -19,6 +19,36 @@ String _solidImage(Color color, {int size = 64}) {
 }
 
 void main() {
+  Song track(String id, String cover) => Song(
+    id: id, fileName: '$id.mp3', title: id, artwork: cover, size: 0,
+    checksum: id, addedAt: DateTime(2026),
+  );
+
+  test('album thumbnails share immutable bytes and updated art gets a fresh decode', () async {
+    addTearDown(ArtworkPalette.clearMemoryCaches);
+    final first = track('a', 'AQID');
+    final second = track('b', 'AQID');
+    final decoded = ArtworkPalette.bytes(first)!;
+    expect(await ArtworkPalette.bytesAsync(second), same(decoded));
+    expect(() => decoded[0] = 42, throwsUnsupportedError);
+    final replaced = track('a', 'BAUG');
+    expect(ArtworkPalette.cachedBytes(replaced), isNull);
+    expect(ArtworkPalette.bytes(replaced), [4, 5, 6]);
+    expect(ArtworkPalette.cachedBytes(second), same(decoded));
+  });
+
+  test('large covers share an in-flight decode and obey the byte budget', () async {
+    addTearDown(ArtworkPalette.clearMemoryCaches);
+    final a = track('art-a', 'AAAA' * 400000);
+    final b = track('art-b', 'AAAA' * 400000);
+    final shared = ArtworkPalette.bytesAsync(a);
+    expect(ArtworkPalette.bytesAsync(b), same(shared));
+    expect(await shared, same(ArtworkPalette.cachedBytes(b)));
+    final other = track('art-c', 'AQID' * 400000);
+    expect(ArtworkPalette.bytes(other), hasLength(1200000));
+    expect(ArtworkPalette.cachedBytes(a), isNull);
+  });
+
   test('solid image yields its colour (quantised), not the fallback', () {
     // A vivid red: 0xFFD01828 -> quantised to 16-step buckets (208, 16, 40).
     final c = ArtworkPalette.computeDominant(_solidImage(const Color(0xFFD01828)));

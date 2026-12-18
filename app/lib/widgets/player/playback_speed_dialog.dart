@@ -43,24 +43,19 @@ Future<void> showPlaybackSpeedDialog(
                       )
                     : null,
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final s in speeds)
-                      PearSheetChip(
-                        label: '${s}x',
-                        selected: (currentSpeed - s).abs() < 0.01,
-                        onTap: () {
-                          TactileFeedback.selection();
-                          player.setSpeed(s);
-                          Navigator.pop(context);
-                        },
-                      ),
-                  ],
-                ),
+              PearSheetChoices(
+                children: [
+                  for (final s in speeds)
+                    PearSheetChip(
+                      label: '${s}x',
+                      selected: (currentSpeed - s).abs() < 0.01,
+                      onTap: () {
+                        TactileFeedback.selection();
+                        player.setSpeed(s);
+                        Navigator.pop(context);
+                      },
+                    ),
+                ],
               ),
             ],
           ),
@@ -86,10 +81,15 @@ class PlaybackSpeedButton extends StatelessWidget {
         final scheme = Theme.of(context).colorScheme;
 
         return TactileIconButton(
-          tooltip: isCustomSpeed ? 'Playback speed: ${speed}x' : 'Playback speed',
+          tooltip: isCustomSpeed
+              ? 'Playback speed: ${speed}x'
+              : 'Playback speed',
           icon: isCustomSpeed
               ? Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5,
+                    vertical: 2,
+                  ),
                   decoration: BoxDecoration(
                     color: scheme.primaryContainer,
                     borderRadius: BorderRadius.circular(PearGlassTokens.r(8)),

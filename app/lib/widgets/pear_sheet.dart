@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme/glass.dart';
+import 'pear_popup.dart';
 
 /// The Graphite dialog every confirmation, prompt and notice shares: an
 /// angular panel with a spaced-capitals title. Takes the same arguments as an
@@ -57,20 +58,22 @@ class PearSheetTitle extends StatelessWidget {
     this.subtitle,
     this.leading,
     this.trailing,
-    this.padding = const EdgeInsets.fromLTRB(20, 6, 20, 10),
+    this.padding,
   });
 
   final String title;
   final String? subtitle;
   final Widget? leading;
   final Widget? trailing;
-  final EdgeInsetsGeometry padding;
+  final EdgeInsetsGeometry? padding;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Padding(
-      padding: padding,
+      padding:
+          padding ??
+          EdgeInsets.fromLTRB(20, isDesktopPopupPlatform ? 20 : 8, 20, 16),
       child: Row(
         children: [
           if (leading != null) ...[
@@ -78,7 +81,7 @@ class PearSheetTitle extends StatelessWidget {
               borderRadius: BorderRadius.circular(8),
               child: SizedBox(width: 48, height: 48, child: leading),
             ),
-            const SizedBox(width: 14),
+            const SizedBox(width: 12),
           ],
           Expanded(
             child: Column(
@@ -86,14 +89,14 @@ class PearSheetTitle extends StatelessWidget {
               children: [
                 Text(
                   title,
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w700,
                   ),
                 ),
-                if (subtitle != null) ...[
-                  const SizedBox(height: 2),
+                if (subtitle?.isNotEmpty ?? false) ...[
+                  const SizedBox(height: 4),
                   Text(
                     subtitle!,
                     maxLines: 1,
@@ -106,7 +109,7 @@ class PearSheetTitle extends StatelessWidget {
               ],
             ),
           ),
-          ?trailing,
+          if (trailing != null) ...[const SizedBox(width: 8), trailing!],
         ],
       ),
     );
@@ -115,26 +118,28 @@ class PearSheetTitle extends StatelessWidget {
 
 /// A section label in spaced capitals.
 class PearSheetLabel extends StatelessWidget {
-  const PearSheetLabel(this.text, {super.key});
+  const PearSheetLabel(this.text, {super.key, this.first = false});
+
+  final bool first;
 
   final String text;
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 14, 20, 4),
-        child: Text(
-          text.toUpperCase(),
-          style: TextStyle(
-            fontSize: 10.5,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 1.6,
-            color: Theme.of(context).colorScheme.primary,
-          ),
-        ),
-      );
+    padding: EdgeInsets.fromLTRB(20, first ? 0 : 16, 20, 4),
+    child: Text(
+      text.toUpperCase(),
+      style: TextStyle(
+        fontSize: 10.5,
+        fontWeight: FontWeight.w700,
+        letterSpacing: 1.6,
+        color: Theme.of(context).colorScheme.primary,
+      ),
+    ),
+  );
 }
 
-/// A flat menu row with a hairline under it: an optional icon, a label, and
+/// A menu row with an inset hover target: an optional icon, a label, and
 /// on the right an optional hint and a chevron for a row that opens more.
 class PearSheetRow extends StatelessWidget {
   const PearSheetRow({
@@ -147,6 +152,7 @@ class PearSheetRow extends StatelessWidget {
     this.danger = false,
     this.selected = false,
     this.chevron = false,
+    this.trailingIcon,
   });
 
   final String label;
@@ -154,6 +160,7 @@ class PearSheetRow extends StatelessWidget {
 
   /// A chevron at the right edge: the row opens another list.
   final bool chevron;
+  final IconData? trailingIcon;
 
   /// A smaller line under the label saying what the row does.
   final String? detail;
@@ -168,24 +175,23 @@ class PearSheetRow extends StatelessWidget {
     final color = danger
         ? scheme.error
         : selected
-            ? scheme.primary
-            : scheme.onSurface;
+        ? scheme.primary
+        : scheme.onSurface;
     return Opacity(
       opacity: onTap == null ? 0.45 : 1,
-      child: InkWell(
-      mouseCursor: WidgetStateMouseCursor.clickable,
-      onTap: onTap,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            constraints: const BoxConstraints(minHeight: 52),
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onTap,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 48),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             child: Row(
               children: [
                 if (icon != null) ...[
                   Icon(icon, size: 20, color: color),
-                  const SizedBox(width: 14),
+                  const SizedBox(width: 12),
                 ],
                 Expanded(
                   child: Column(
@@ -196,10 +202,13 @@ class PearSheetRow extends StatelessWidget {
                         style: TextStyle(
                           fontSize: 15,
                           color: color,
-                          fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
+                          fontWeight: selected
+                              ? FontWeight.w700
+                              : FontWeight.w400,
                         ),
                       ),
-                      if (detail != null)
+                      if (detail != null) ...[
+                        const SizedBox(height: 4),
                         Text(
                           detail!,
                           maxLines: 2,
@@ -209,6 +218,7 @@ class PearSheetRow extends StatelessWidget {
                             color: scheme.onSurfaceVariant,
                           ),
                         ),
+                      ],
                     ],
                   ),
                 ),
@@ -229,6 +239,8 @@ class PearSheetRow extends StatelessWidget {
                     ),
                   ),
                 ],
+                if (trailingIcon != null)
+                  Icon(trailingIcon, size: 20, color: color),
                 if (chevron) ...[
                   const SizedBox(width: 6),
                   Icon(
@@ -240,17 +252,26 @@ class PearSheetRow extends StatelessWidget {
               ],
             ),
           ),
-          Divider(
-            height: 1,
-            thickness: 1,
-            indent: 16,
-            endIndent: 16,
-            color: PearGlassTokens.hairlineTint.withValues(alpha: 0.08),
-          ),
-        ],
+        ),
       ),
-    ));
+    );
   }
+}
+
+/// Give each shortcut an equal share of the same inset as the cover and rows.
+class PearSheetActions extends StatelessWidget {
+  const PearSheetActions({super.key, required this.children});
+
+  final List<PearSheetButton> children;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+    child: Row(
+      spacing: 8,
+      children: [for (final button in children) Expanded(child: button)],
+    ),
+  );
 }
 
 /// A soft rounded button for sheets: a quiet tonal fill with the icon in the
@@ -264,6 +285,7 @@ class PearSheetButton extends StatelessWidget {
     this.filled = false,
     this.danger = false,
     this.height = 48,
+    this.stacked = false,
   });
 
   final String label;
@@ -272,15 +294,14 @@ class PearSheetButton extends StatelessWidget {
   final bool filled;
   final bool danger;
   final double height;
+  final bool stacked;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final tone = danger ? scheme.error : scheme.primary;
     final fg = filled
-        ? (tone.computeLuminance() > 0.35
-            ? const Color(0xFF15161A)
-            : Colors.white)
+        ? (tone.computeLuminance() > 0.35 ? PearGlassTokens.rail : Colors.white)
         : danger
         ? tone
         : scheme.onSurface;
@@ -289,46 +310,92 @@ class PearSheetButton extends StatelessWidget {
       opacity: enabled ? 1 : 0.45,
       child: Material(
         color: filled ? tone : Colors.white.withValues(alpha: 0.07),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           mouseCursor: WidgetStateMouseCursor.clickable,
           onTap: onTap,
-          child: SizedBox(
-            height: height,
-            child: Center(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (icon != null) ...[
-                      Icon(icon, size: 18, color: filled ? fg : tone),
-                      const SizedBox(width: 8),
-                    ],
-                    Flexible(
-                      child: Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: fg,
-                        ),
-                      ),
+          child: Container(
+            constraints: BoxConstraints(minHeight: stacked ? 64 : height),
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+            child: Flex(
+              direction: stacked ? Axis.vertical : Axis.horizontal,
+              mainAxisSize: MainAxisSize.min,
+              spacing: stacked ? 4 : 8,
+              children: [
+                if (icon != null)
+                  Icon(
+                    icon,
+                    size: stacked ? 21 : 18,
+                    color: filled ? fg : tone,
+                  ),
+                Flexible(
+                  child: Text(
+                    label,
+                    textAlign: TextAlign.center,
+                    maxLines: stacked ? 2 : 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: fg,
                     ),
-                  ],
+                  ),
                 ),
-              ),
+              ],
             ),
           ),
         ),
       ),
     );
   }
+}
+
+/// Balanced rows for playback presets. The timer keeps its two end conditions
+/// together and the speed picker keeps normal speed in the first row.
+class PearSheetChoices extends StatelessWidget {
+  const PearSheetChoices({
+    super.key,
+    required this.children,
+    this.timer = false,
+  });
+
+  final List<Widget> children;
+  final bool timer;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+    child: LayoutBuilder(
+      builder: (context, box) {
+        final width =
+            box.maxWidth * 13 / MediaQuery.textScalerOf(context).scale(13);
+        final columns = switch (width) {
+          >= 340 when timer => 5,
+          >= 236 when !timer => 4,
+          >= 204 => 3,
+          _ => 2,
+        };
+        final split = timer ? children.length - 2 : children.length;
+        assert(split > 0);
+        final rows = (split / columns).ceil();
+        final perRow = (split / rows).ceil();
+        Widget row(Iterable<Widget> chips) => Row(
+          spacing: 8,
+          children: [for (final chip in chips) Expanded(child: chip)],
+        );
+        return Column(
+          spacing: 8,
+          children: [
+            for (int i = 0; i < split; i += perRow)
+              row(children.take(split).skip(i).take(perRow)),
+            if (timer) row(children.skip(split)),
+          ],
+        );
+      },
+    ),
+  );
 }
 
 /// A choice chip for timers and speeds: the selected one is filled.
@@ -362,16 +429,17 @@ class PearSheetChip extends StatelessWidget {
         mouseCursor: WidgetStateMouseCursor.clickable,
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
           child: Text(
             label,
+            textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,
               color: selected
                   ? (scheme.primary.computeLuminance() > 0.35
-                      ? const Color(0xFF15161A)
-                      : Colors.white)
+                        ? PearGlassTokens.rail
+                        : Colors.white)
                   : scheme.onSurface,
             ),
           ),

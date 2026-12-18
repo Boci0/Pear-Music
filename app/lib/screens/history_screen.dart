@@ -179,15 +179,15 @@ class _GroupedHistory extends StatelessWidget {
         bottom: false,
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final inset = constraints.maxWidth >= 900 ? 14.0 : 8.0;
+            final inset = constraints.maxWidth >= 900 ? 12.0 : 0.0;
             return CustomScrollView(
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
                 SliverPadding(
                   padding: EdgeInsets.fromLTRB(
-                    inset + 14,
-                    pearShortScreen(context) ? 8 : 20,
-                    inset,
+                    inset + 16,
+                    pearShortScreen(context) ? 8 : 16,
+                    inset + 8,
                     8,
                   ),
                   sliver: SliverToBoxAdapter(
@@ -240,7 +240,7 @@ class _GroupedHistory extends StatelessWidget {
                   )
                 else
                   SliverPadding(
-                    padding: EdgeInsets.fromLTRB(inset, 0, inset, 140),
+                    padding: EdgeInsets.fromLTRB(inset, 0, inset, 16),
                     sliver: SliverList.builder(
                       itemCount: items.length,
                       itemBuilder: (context, i) {

@@ -474,7 +474,8 @@ class _ExploreScreenState extends State<ExploreScreen> {
   }
 
   Future<void> _playQuickMix(PlayerService player) async {
-    final queue = _recommendedResults.map((r) => r.toSong()).toList();
+    final queue = PlayerService.quickMixBatch(_recommendedResults.map((r) => r.toSong()));
+    if (queue.isEmpty) return;
     await player.playSong(
       queue.first,
       queue: queue,
@@ -517,7 +518,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
                 ),
         ),
         filled: true,
-        fillColor: PearGlassTokens.angularPanel,
+        fillColor: PearGlassTokens.field,
         border: OutlineInputBorder(
           borderRadius: fieldRadius,
           borderSide: const BorderSide(color: PearGlassTokens.cardRim),

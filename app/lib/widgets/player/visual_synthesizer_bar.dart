@@ -130,7 +130,11 @@ class _ArtworkVisualizerState extends State<ArtworkVisualizer>
     final listener = ImageStreamListener(
       (info, _) {
         if (mounted) {
-          _setCover(info.clone());
+          // The stream already transfers a dedicated handle to this listener.
+          // Keep it until the next frame or disposal instead of cloning it.
+          _setCover(info);
+        } else {
+          info.dispose();
         }
       },
       onError: (_, _) {
@@ -182,7 +186,8 @@ class _ArtworkVisualizerState extends State<ArtworkVisualizer>
   }
 
   void _syncTicker() {
-    if ((widget.player.playing || _physics.activity > 0.0) && _feed.renderActive) {
+    final moving = widget.player.playing && !_feed.nativeSilent;
+    if ((moving || _physics.activity > 0.0) && _feed.renderActive) {
       if (!_driverRunning) {
         _physics.resetClock();
         _startDriver();
@@ -195,7 +200,7 @@ class _ArtworkVisualizerState extends State<ArtworkVisualizer>
 
   void _onTick() {
     if (!mounted) return;
-    final playing = widget.player.playing && _feed.renderActive;
+    final playing = widget.player.playing && _feed.renderActive && !_feed.nativeSilent;
     _feed.refresh();
     final settled = _physics.step(
       playing: playing,

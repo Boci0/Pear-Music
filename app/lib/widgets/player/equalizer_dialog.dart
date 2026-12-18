@@ -95,22 +95,22 @@ class _EqualizerSheetState extends State<_EqualizerSheet> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    SizedBox(
-                      width: 74,
-                      height: 34,
-                      child: isFlat
-                          ? null
-                          : PearSheetButton(
-                              key: const ValueKey('eq_reset_button'),
-                              label: 'Reset',
-                              height: 34,
-                              onTap: () {
-                                TactileFeedback.selection();
-                                player.resetEqualizer();
-                              },
-                            ),
-                    ),
-                    const SizedBox(width: 8),
+                    if (!isFlat) ...[
+                      SizedBox(
+                        width: 74,
+                        height: 34,
+                        child: PearSheetButton(
+                          key: const ValueKey('eq_reset_button'),
+                          label: 'Reset',
+                          height: 34,
+                          onTap: () {
+                            TactileFeedback.selection();
+                            player.resetEqualizer();
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
                     PearToggle(
                       key: const ValueKey('eq_enable_switch'),
                       value: enabled,

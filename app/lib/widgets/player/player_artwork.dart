@@ -150,7 +150,7 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final radius = BorderRadius.circular(10);
+    final radius = BorderRadius.circular(16);
     final size = widget.size;
     final song = widget.song;
     final networkUrl = widget.networkUrl;
@@ -386,13 +386,6 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
                 color: Colors.white.withValues(alpha: 0.18),
                 width: 1.0,
               ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.30),
-                  blurRadius: 16.0,
-                  offset: const Offset(0, 8),
-                ),
-              ],
             ),
             child: ClipRRect(
               borderRadius: radius,

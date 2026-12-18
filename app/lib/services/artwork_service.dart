@@ -345,9 +345,17 @@ class ArtworkService {
     }
 
     final picture = recorder.endRecording();
-    final image = await picture.toImage(_size, _size);
-    final data = await image.toByteData(format: ui.ImageByteFormat.png);
-    return data!.buffer.asUint8List();
+    try {
+      final image = await picture.toImage(_size, _size);
+      try {
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        return data!.buffer.asUint8List();
+      } finally {
+        image.dispose();
+      }
+    } finally {
+      picture.dispose();
+    }
   }
 
   // --- Pear geometry (mirrors tool/gen_icons.dart) -------------------------

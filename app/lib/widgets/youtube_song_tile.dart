@@ -180,7 +180,7 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
                 Clipboard.setData(ClipboardData(text: widget.result.title));
               }),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 12),
           ],
         ),
       ),
@@ -369,7 +369,7 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
     return RepaintBoundary(
       child: PearRowRule(child: Padding(
         padding: const EdgeInsets.symmetric(
-          horizontal: 10,
+          horizontal: PearRowLook.rowInset,
           vertical: PearRow.gap,
         ),
         child: Material(
@@ -406,7 +406,7 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
                     children: [
                       PearRowLook.accentBar(context, current: widget.isCurrent),
                       Padding(
-                        padding: const EdgeInsets.only(left: 14, right: 8),
+                        padding: const EdgeInsets.only(left: PearRowLook.contentInset, right: 8),
                         child: LayoutBuilder(
                           builder: (context, constraints) {
                             // Wide rows (desktop) move the meta line into a

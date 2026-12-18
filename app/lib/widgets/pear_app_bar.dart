@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../theme/glass.dart';
 
-/// The pear mark shown at the start of every tab header.
+/// The pear mark used in branding.
 class PearMark extends StatelessWidget {
   final double size;
   const PearMark({super.key, this.size = 28});
@@ -18,21 +18,18 @@ class PearMark extends StatelessWidget {
   }
 }
 
-/// The default [PearAppBar] title: the tab's name in spaced capitals, a
-/// short stripe block and a faint tag, like a label on equipment.
+/// One heading scale with an optional secondary count.
 class PearTabTitle extends StatelessWidget {
   final String label;
 
-  /// A short status read-out ("14 TRACKS") beside the title, like a menu's
-  /// code tag.
+  /// An optional short count beside the title.
   final String? tag;
   const PearTabTitle(this.label, {super.key, this.tag});
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    // On narrow bars the tag gives way first, then the title shortens; the
-    // stripe mark stays.
+    // On narrow bars the tag gives way before the title.
     return Row(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -45,8 +42,9 @@ class PearTabTitle extends StatelessWidget {
             softWrap: false,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.titleMedium?.copyWith(
+              fontSize: 20,
               fontWeight: FontWeight.w700,
-              letterSpacing: 2.4,
+              letterSpacing: 0.45,
             ),
           ),
         ),
@@ -164,8 +162,8 @@ class _WholeOrNothing extends StatelessWidget {
   static final TextStyle _style = TextStyle(
     fontSize: 10.5,
     fontWeight: FontWeight.w600,
-    letterSpacing: 1.4,
-    color: Colors.white.withValues(alpha: 0.38),
+    letterSpacing: 0.7,
+    color: Colors.white.withValues(alpha: 0.62),
   );
 
   @override

@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../controllers/app_controller.dart';
@@ -372,7 +373,7 @@ class _HomeScreenState extends State<HomeScreen>
     required String sourceId,
     required String sourceTitle,
   }) {
-    return RepaintBoundary(
+    return KeyedSubtree(
       // The row's identity has to sit on the widget the list builds, or the
       // list's findChildIndexCallback never sees a key.
       key: ValueKey(song.id),
@@ -421,7 +422,7 @@ class _HomeScreenState extends State<HomeScreen>
     return SliverLayoutBuilder(
       builder: (context, constraints) {
         final columns = (constraints.crossAxisExtent / 460).floor().clamp(1, 3);
-        final indexById = <String, int>{
+        late final indexById = <String, int>{
           for (var i = 0; i < songs.length; i++) songs[i].id: i,
         };
 
@@ -433,6 +434,7 @@ class _HomeScreenState extends State<HomeScreen>
 
         if (columns <= 1) {
           return SliverFixedExtentList.builder(
+            addRepaintBoundaries: false, // SongTile owns its boundary.
             itemExtent: PearRow.extent,
             itemCount: songs.length,
             findChildIndexCallback: findIndex,
@@ -448,6 +450,7 @@ class _HomeScreenState extends State<HomeScreen>
         }
 
         return SliverGrid.builder(
+          addRepaintBoundaries: false,
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: columns,
             mainAxisExtent: PearRow.extent,
@@ -506,7 +509,7 @@ class _HomeScreenState extends State<HomeScreen>
             vertical: 0,
           ),
           filled: true,
-          fillColor: Colors.white.withValues(alpha: 0.06),
+          fillColor: PearGlassTokens.field,
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(PearGlassTokens.r(14)),
             borderSide: BorderSide.none,
@@ -652,17 +655,13 @@ class _HomeScreenState extends State<HomeScreen>
         ),
       ];
     } else {
-      // The search field sits in the list, always in view; Add music is the
-      // floating button.
-      headerContent = PearTabTitle(
+      // Keep Add music in the toolbar so it never covers a song's menu.
+      headerContent = const PearTabTitle(
         'Library',
-        tag: '${songs.length} TRACKS',
-        key: const ValueKey('header_default'),
+        key: ValueKey('header_default'),
       );
       headerActions = [
-        // Wide desktop and sideways phones keep Add music in the header so a
-        // floating button never covers song rows or three-dot menus.
-        if (!tall || wide)
+        if (!tall || wide || !_keyboardUp)
           Padding(
             padding: const EdgeInsets.only(right: 4),
             child: wide
@@ -674,6 +673,7 @@ class _HomeScreenState extends State<HomeScreen>
                     onTap: () => controller.addFilesFromPicker(),
                   )
                 : TactileIconButton(
+                    key: tall ? const ValueKey('add_music') : null,
                     tooltip: 'Add music',
                     icon: const Icon(Icons.add),
                     onPressed: () => controller.addFilesFromPicker(),
@@ -760,22 +760,6 @@ class _HomeScreenState extends State<HomeScreen>
           actions: headerActions,
         ),
         body: body,
-        // Hidden while typing so it does not sit over the search results,
-        // and moved into the header toolbar on wide desktop.
-        floatingActionButton: !_isSelecting && tall && !wide && !_keyboardUp
-            ? Padding(
-                // The shell's dock overlays this tab; lift the button over it.
-                padding: EdgeInsets.only(
-                  bottom: MediaQuery.paddingOf(context).bottom,
-                ),
-                child: FloatingActionButton.extended(
-                  key: const ValueKey('add_music'),
-                  onPressed: () => controller.addFilesFromPicker(),
-                  icon: const Icon(Icons.add_rounded),
-                  label: const Text('Add music'),
-                ),
-              )
-            : null,
       ),
     );
   }
@@ -799,8 +783,9 @@ class _HomeScreenState extends State<HomeScreen>
     final showSongs =
         _view == _LibraryView.all || _view == _LibraryView.downloads;
     final playlists = [
-      for (final p in controller.playlists)
-        if (p.name.toLowerCase().contains(lower)) p,
+      if (showPlaylists)
+        for (final p in controller.playlists)
+          if (p.name.toLowerCase().contains(lower)) p,
     ];
     final history = _view != _LibraryView.history
         ? const <Song>[]
@@ -810,13 +795,14 @@ class _HomeScreenState extends State<HomeScreen>
                   s.lowerArtist.contains(lower))
                 s,
           ];
-    // Room for the Add music button above the dock at the end of the list.
-    final listEnd = EdgeInsets.only(
-      // Sideways the landscape rail has no dock to clear and no button here.
-      bottom: MediaQuery.sizeOf(context).height < 500 ? 16 : 210,
-    );
+    const listEnd = EdgeInsets.only(bottom: 16);
 
     return CustomScrollView(
+      // Wide grids build up to three covers per row. Keep two extra rows
+      // ready on desktop without decoding a second screen of thumbnails.
+      scrollCacheExtent: PearRow.dense
+          ? ScrollCacheExtent.pixels(PearRow.extent * 2)
+          : null,
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
         // Sideways there is no height for two rows: search and chips share one.
@@ -878,7 +864,7 @@ class _HomeScreenState extends State<HomeScreen>
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               clipBehavior: Clip.none,
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
               child: Row(
                 children: [
                   for (final v in _LibraryView.values) ...[
@@ -902,7 +888,7 @@ class _HomeScreenState extends State<HomeScreen>
           ),
         ),
         ],
-        const SliverToBoxAdapter(child: PearSpecRule()),
+        const SliverToBoxAdapter(child: SizedBox(height: 4)),
         if (query.isNotEmpty)
           SliverToBoxAdapter(
             child: ListTile(
@@ -917,27 +903,21 @@ class _HomeScreenState extends State<HomeScreen>
           ),
         if (showPlaylists)
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(6, 8, 6, 8),
+            padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
             sliver: SliverList.list(
               children: [
-                if (query.isEmpty)
-                  SizedBox(
-                    height: 72,
-                    child: PlaylistsScreen.newPlaylistTile(context, controller),
-                  ),
-                if ('liked songs'.contains(lower))
-                  ListTile(
-                    key: const ValueKey('library_liked'),
-                    leading: Icon(
-                      Icons.favorite_rounded,
-                      color: theme.colorScheme.primary,
-                    ),
-                    title: const Text('Liked songs'),
-                    subtitle: Text('${controller.favoriteSongs.length} songs'),
-                    onTap: () => Navigator.of(
+                if ('liked songs'.contains(lower)) ...[
+                  _LibraryShortcuts(
+                    create: query.isEmpty
+                        ? () => PlaylistsScreen.createPlaylist(context, controller)
+                        : null,
+                    openLiked: () => Navigator.of(
                       context,
                     ).push(PearPageRoute(builder: (_) => const LikedPage())),
+                    likedCount: controller.favoriteSongs.length,
                   ),
+                  const SizedBox(height: 4),
+                ],
                 for (final p in playlists)
                   SizedBox(
                     height: 72,
@@ -1043,7 +1023,7 @@ class _HomeScreenState extends State<HomeScreen>
               ),
             ),
         if (_view == _LibraryView.playlists)
-          const SliverToBoxAdapter(child: SizedBox(height: 140)),
+          const SliverToBoxAdapter(child: SizedBox(height: 16)),
       ],
     );
   }
@@ -1071,30 +1051,32 @@ void showLibrarySortSheet(
     maxWidth: 360,
     anchor: anchor,
     builder: (ctx) => SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const PearSheetTitle('SORT LIBRARY'),
-          for (final (option, label) in [
-            (SortOption.dateAdded, 'Date added'),
-            (SortOption.size, 'File size'),
-            (SortOption.title, 'Title (A-Z)'),
-          ])
-            PearSheetRow(
-              label: label,
-              selected: controller.sortOption == option,
-              icon: controller.sortOption == option
-                  ? Icons.check_rounded
-                  : null,
-              onTap: () {
-                TactileFeedback.selection();
-                controller.setSortOption(option);
-                Navigator.pop(ctx);
-              },
-            ),
-          const SizedBox(height: 8),
-        ],
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const PearSheetTitle('Sort library'),
+            for (final (option, label) in [
+              (SortOption.dateAdded, 'Date added'),
+              (SortOption.size, 'File size'),
+              (SortOption.title, 'Title (A-Z)'),
+            ])
+              PearSheetRow(
+                label: label,
+                selected: controller.sortOption == option,
+                trailingIcon: controller.sortOption == option
+                    ? Icons.check_rounded
+                    : null,
+                onTap: () {
+                  TactileFeedback.selection();
+                  controller.setSortOption(option);
+                  Navigator.pop(ctx);
+                },
+              ),
+            const SizedBox(height: 12),
+          ],
+        ),
       ),
     ),
   );
@@ -1108,6 +1090,71 @@ String _sortLabel(SortOption option) {
       return 'Title';
     case SortOption.size:
       return 'Size';
+  }
+}
+
+class _LibraryShortcuts extends StatelessWidget {
+  const _LibraryShortcuts({
+    required this.create,
+    required this.openLiked,
+    required this.likedCount,
+  });
+
+  final VoidCallback? create;
+  final VoidCallback openLiked;
+  final int likedCount;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = Theme.of(context).colorScheme.primary;
+    Widget action(IconData icon, String label, VoidCallback onTap, {bool liked = false}) {
+      return Material(
+        color: PearGlassTokens.angularPanel,
+        borderRadius: BorderRadius.circular(PearRadius.field),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: liked ? const ValueKey('library_liked') : null,
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+            child: Row(
+              children: [
+                Icon(icon, size: 20, color: accent),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(label, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                ),
+                if (liked && likedCount > 0) ...[
+                  const SizedBox(width: 4),
+                  Text('$likedCount', style: Theme.of(context).textTheme.bodySmall),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    final liked = action(Icons.favorite_rounded, 'Liked songs', openLiked, liked: true);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          if (create == null) return liked;
+          final add = action(Icons.add_rounded, 'New playlist', create!);
+          final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+          final minWidth = 312 * textScale + (likedCount > 999 ? 32 : 0);
+          if (box.maxWidth < minWidth) {
+            return Column(children: [add, const SizedBox(height: 8), liked]);
+          }
+          return Row(children: [
+            Expanded(child: add),
+            const SizedBox(width: 8),
+            Expanded(child: liked),
+          ]);
+        },
+      ),
+    );
   }
 }
 

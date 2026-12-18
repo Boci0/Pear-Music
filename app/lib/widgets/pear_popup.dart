@@ -92,10 +92,13 @@ Future<T?> showPearPopup<T>({
         // The dialog surface is a graphite card. Some content (the
         // Info pane) paints its own card, so it gets no surface at all.
         return Dialog(
+          insetPadding: const EdgeInsets.all(16),
           backgroundColor: Colors.transparent,
           elevation: 0,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(Radius.circular(PearGlassTokens.r(24))),
+            borderRadius: BorderRadius.all(
+              Radius.circular(PearGlassTokens.r(24)),
+            ),
           ),
           child: useDialogSurface
               ? PearGlass(
@@ -113,11 +116,11 @@ Future<T?> showPearPopup<T>({
   final mobileCap = mobileMaxHeightFactor;
   if (mobileCap != null) {
     effectiveBuilder = (ctx) => ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(ctx).height * mobileCap,
-          ),
-          child: builder(ctx),
-        );
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(ctx).height * mobileCap,
+      ),
+      child: builder(ctx),
+    );
   }
   // The phone sheet is a graphite panel rising from the bottom edge.
   final sheetBuilder = effectiveBuilder;
@@ -187,35 +190,21 @@ Future<T?> _showAnchoredPopup<T>({
     barrierLabel: 'Dismiss menu',
     barrierColor: Colors.black.withValues(alpha: 0.10),
     transitionDuration: const Duration(milliseconds: 165),
-    // Crisp easeOutCubic entrance from the anchor corner with no overshoot
+    // Crisp easeOutCubic entrance with no overshoot
     // shimmer on 1 px hairline rims, and a fast reverse fade so picking an
     // item never feels like waiting on the menu.
     transitionBuilder: (ctx, animation, secondaryAnimation, child) =>
         FadeTransition(
-      opacity: animation.drive(
-        CurveTween(
-          curve: animation.status == AnimationStatus.reverse
-              ? const Interval(0.55, 1, curve: Curves.easeIn)
-              : const Interval(0, 0.65, curve: Curves.easeOut),
+          opacity: animation.drive(
+            CurveTween(
+              curve: animation.status == AnimationStatus.reverse
+                  ? const Interval(0.55, 1, curve: Curves.easeIn)
+                  : const Interval(0, 0.65, curve: Curves.easeOut),
+            ),
+          ),
+          child: child,
         ),
-      ),
-      child: child,
-    ),
     pageBuilder: (ctx, animation, secondaryAnimation) {
-      final screen = MediaQuery.sizeOf(ctx);
-      const margin = 8.0;
-      final cardWidth = maxWidth <= screen.width - margin * 2
-          ? maxWidth
-          : screen.width - margin * 2;
-      var left = alignRight ? anchor.dx - cardWidth : anchor.dx;
-      left = left.clamp(margin, screen.width - cardWidth - margin);
-      final belowTop = anchor.dy + 6;
-      final spaceBelow = screen.height - belowTop - margin;
-      final spaceAbove = anchor.dy - 6 - margin;
-      final openAbove = spaceBelow < 240 && spaceAbove > spaceBelow;
-      final maxHeight =
-          (openAbove ? spaceAbove : spaceBelow).clamp(120.0, screen.height * 0.9);
-
       final scale = animation.drive(
         Tween<double>(begin: 0.95, end: 1).chain(
           CurveTween(
@@ -225,42 +214,54 @@ Future<T?> _showAnchoredPopup<T>({
           ),
         ),
       );
-      final card = PearGlass(
-        child: Material(
-          type: MaterialType.transparency,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: maxHeight),
-            child: builder(ctx),
+      return Padding(
+        padding: const EdgeInsets.all(_MenuLayout.margin),
+        child: CustomSingleChildLayout(
+          delegate: _MenuLayout(anchor, alignRight, maxWidth),
+          child: ScaleTransition(
+            scale: scale,
+            child: PearGlass(child: builder(ctx)),
           ),
         ),
       );
-      // Pops from the corner nearest the control that opened it.
-      final popping = ScaleTransition(
-        scale: scale,
-        alignment: Alignment(alignRight ? 1 : -1, openAbove ? 1 : -1),
-        child: card,
-      );
-
-      return Stack(
-        children: [
-          if (openAbove)
-            Positioned(
-              left: left,
-              bottom: screen.height - (anchor.dy - 6),
-              width: cardWidth,
-              child: popping,
-            )
-          else
-            Positioned(
-              left: left,
-              top: belowTop,
-              width: cardWidth,
-              child: popping,
-            ),
-        ],
-      );
     },
   );
+}
+
+/// Measure the entire menu before choosing a side. When neither side fits,
+/// shift it into the window and scroll only if it exceeds the window itself.
+class _MenuLayout extends SingleChildLayoutDelegate {
+  const _MenuLayout(this.anchor, this.alignRight, this.maxWidth);
+
+  static const margin = 12.0;
+  final Offset anchor;
+  final bool alignRight;
+  final double maxWidth;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
+      constraints.loosen().tighten(width: maxWidth);
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    final point = anchor - const Offset(margin, margin);
+    final left = alignRight ? point.dx - childSize.width : point.dx;
+    final below = point.dy + 8;
+    final above = point.dy - 8;
+    final flip =
+        below + childSize.height > size.height && above > size.height - below;
+    final top = flip ? above - childSize.height : below;
+    return Offset(
+      left.clamp(0.0, size.width - childSize.width),
+      top.clamp(0.0, size.height - childSize.height),
+    );
+  }
+
+  @override
+  bool shouldRelayout(_MenuLayout oldDelegate) =>
+      anchor != oldDelegate.anchor ||
+      alignRight != oldDelegate.alignRight ||
+      maxWidth != oldDelegate.maxWidth;
 }
 
 /// Global bottom-right corner of [context]'s render box, used to anchor a

@@ -61,7 +61,7 @@ class _ImportExportSheet extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             const PearSheetTitle('Import and export'),
-            const PearSheetLabel('Backup'),
+            const PearSheetLabel('Backup', first: true),
             PearSheetRow(
               key: const ValueKey('import_export_export_library'),
               label: 'Export backup',
@@ -111,7 +111,7 @@ class _ImportExportSheet extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
               child: Text(
-                'To export a playlist, open its ⋮ menu in the Playlists tab.',
+                'To export a playlist, open its menu in the Playlists tab.',
                 style: theme.textTheme.bodySmall?.copyWith(color: muted),
               ),
             ),

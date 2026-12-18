@@ -187,6 +187,20 @@ void main() {
     });
   });
 
+  testWidgets('the collection shortcut opens the library and keeps Add music clear of rows', (tester) async {
+    await onWindows(tester, const Size(1440, 900), () async {
+      await tester.pumpWidget(await buildShell(playing: false));
+      await settle(tester);
+      await tester.tap(find.byKey(const ValueKey('home_feature')));
+      await settle(tester);
+      expect(find.byType(HomeScreen), findsOneWidget);
+      final add = tester.getRect(find.byKey(const ValueKey('add_music')));
+      final search = tester.getRect(find.text('Search your music or online'));
+      expect(add.bottom, lessThan(search.top));
+      expect(tester.takeException(), isNull);
+    });
+  });
+
   testWidgets('the panel folds to a strip and back', (tester) async {
     await onWindows(tester, const Size(1440, 900), () async {
       await tester.pumpWidget(await buildShell());

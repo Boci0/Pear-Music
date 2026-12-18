@@ -11,6 +11,7 @@ import '../widgets/pear_page_route.dart';
 import '../widgets/song_tile.dart';
 import '../widgets/tactile_button.dart';
 import 'home_shell.dart';
+import 'playlists_screen.dart';
 
 /// Home tab: where you left off, shortcuts to your own
 /// music and what you played last. The other tabs stay where they are;
@@ -31,32 +32,27 @@ class HomeFeedScreen extends StatelessWidget {
 
     final sideways = MediaQuery.sizeOf(context).height < 500;
 
-    // The dock already shows a loaded song, so this only fills in before
-    // anything is loaded.
-    final Widget? continueCard = currentId == null && history.isNotEmpty
-        ? Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const _Header('Continue listening'),
-              Padding(
-                padding: _gutter,
-                child: PearGlass(
-                  hero: true,
-                  child: PearRowLook(
-                    divided: false,
-                    child: SongTile(
-                      song: history.first,
-                      queue: history,
-                      sourceId: 'history',
-                      sourceTitle: 'History',
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 20),
-            ],
-          )
-        : null;
+    final resume = currentId == null ? history.firstOrNull : null;
+    final featured = Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+      child: _FeaturedRecord(
+        resume: resume,
+        cover: resume ?? controller.songs.firstOrNull,
+        songCount: controller.songs.length,
+        onTap: () {
+          if (resume != null) {
+            controller.playSong(
+              resume,
+              queue: history,
+              sourceId: 'history',
+              sourceTitle: 'History',
+            );
+          } else {
+            onOpenTab(controller.songs.isEmpty ? 2 : 0);
+          }
+        },
+      ),
+    );
     // Sideways the tiles stack in a narrow column of one-line rows, so the
     // recent plays get the width.
     final tiles = [
@@ -181,18 +177,18 @@ class HomeFeedScreen extends StatelessWidget {
                 Expanded(
                   child: ListView(
                     padding: const EdgeInsets.only(top: 4, bottom: 12),
-                    children: [?continueCard, ...recent],
+                    children: [if (resume != null) featured, ...recent],
                   ),
                 ),
               ],
             )
           : ListView(
               // Song rows bring their own side padding, like the History list.
-              padding: const EdgeInsets.only(top: 8, bottom: 140),
+              padding: const EdgeInsets.only(top: 8, bottom: 16),
               children: [
-                ?continueCard,
+                featured,
                 shortcuts,
-                const SizedBox(height: 20),
+                const SizedBox(height: 16),
                 ...recent,
               ],
             ),
@@ -219,7 +215,208 @@ class _Header extends StatelessWidget {
   }
 }
 
-/// An angular tile with an icon, a label and how many songs or lists it holds.
+/// The sleeve and record are drawn at the available size. No background
+/// bitmaps, blur filters or continuously running animations.
+class _FeaturedRecord extends StatelessWidget {
+  const _FeaturedRecord({
+    required this.resume,
+    required this.cover,
+    required this.songCount,
+    required this.onTap,
+  });
+
+  final Song? resume;
+  final Song? cover;
+  final int songCount;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = Theme.of(context).colorScheme.primary;
+    final empty = songCount == 0;
+    final title =
+        resume?.titleOnly ?? (empty ? 'Discover music' : 'Your collection');
+    final subtitle = resume?.artist ?? '';
+    final action = resume != null
+        ? 'Play'
+        : empty
+        ? 'Explore'
+        : 'Open library';
+
+    return LayoutBuilder(
+      builder: (context, box) {
+        final compact = box.maxWidth < 480;
+        // Leave room for the title and button when the shell is phone-sized.
+        final size = compact
+            ? ((box.maxWidth - 192) / 1.46).clamp(60.0, 88.0)
+            : 132.0;
+        final inset = compact ? 16.0 : 24.0;
+        return Material(
+          color: PearGlassTokens.angularPanel,
+          borderRadius: BorderRadius.circular(PearGlassTokens.panelRadius),
+          clipBehavior: Clip.antiAlias,
+          child: Ink(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [
+                  accent.withValues(alpha: 0.045),
+                  accent.withValues(alpha: 0.22),
+                ],
+              ),
+            ),
+            child: InkWell(
+              key: const ValueKey('home_feature'),
+              onTap: onTap,
+              child: Padding(
+                padding: EdgeInsets.all(inset),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            resume != null
+                                ? 'Continue listening'
+                                : empty
+                                ? 'Pear Music'
+                                : '$songCount ${songCount == 1 ? 'song' : 'songs'}',
+                            style: TextStyle(
+                              color: accent,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: compact ? 21 : 28,
+                              height: 1.12,
+                              letterSpacing: -0.6,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (subtitle.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: Colors.white70),
+                            ),
+                          ],
+                          const SizedBox(height: 16),
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: accent,
+                              borderRadius: PearRadius.pillAll,
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 8,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    resume != null
+                                        ? Icons.play_arrow_rounded
+                                        : Icons.arrow_forward_rounded,
+                                    size: 18,
+                                    color: Colors.black,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
+                                      action,
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                        color: Colors.black,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (box.maxWidth >= 280) ...[
+                      SizedBox(width: inset),
+                      SizedBox(
+                        height: size,
+                        width: size * 1.46,
+                        child: Stack(
+                          alignment: Alignment.centerRight,
+                          children: [
+                            CustomPaint(
+                              size: Size.square(size),
+                              painter: _Vinyl(accent),
+                            ),
+                            if (cover != null)
+                              Align(
+                                alignment: Alignment.centerLeft,
+                                child: PlaylistArtwork(
+                                  firstSong: cover,
+                                  size: size,
+                                  radius: 10,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _Vinyl extends CustomPainter {
+  const _Vinyl(this.accent);
+  final Color accent;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final radius = size.width / 2;
+    final paint = Paint()..color = PearGlassTokens.canvas;
+    canvas.drawCircle(center, radius, paint);
+    paint
+      ..color = const Color(0xFF404040)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.8;
+    for (var i = 0; i < 9; i++) {
+      canvas.drawCircle(center, radius * (0.95 - 0.065 * i), paint);
+    }
+    paint
+      ..style = PaintingStyle.fill
+      ..color = accent;
+    canvas.drawCircle(center, radius * 0.34, paint);
+    canvas.drawCircle(
+      center,
+      radius * 0.06,
+      paint..color = PearGlassTokens.canvas,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_Vinyl oldDelegate) => oldDelegate.accent != accent;
+}
+
+/// Home shortcut with a compact horizontal layout on short screens.
 class _Shortcut extends StatelessWidget {
   const _Shortcut({
     super.key,
@@ -255,11 +452,11 @@ class _Shortcut extends StatelessWidget {
     final countText = Text(
       '$count',
       style: TextStyle(
-        fontSize: row ? 12 : 20,
+        fontSize: row ? 12 : 16,
         fontWeight: row ? FontWeight.w600 : FontWeight.w700,
         height: 1.0,
         fontFeatures: const [FontFeature.tabularFigures()],
-        color: Colors.white.withValues(alpha: row ? 0.54 : 0.92),
+        color: Colors.white.withValues(alpha: 0.65),
       ),
     );
     return Material(
@@ -288,7 +485,7 @@ class _Shortcut extends StatelessWidget {
                 ),
               )
             : Padding(
-                padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
+                padding: const EdgeInsets.all(12),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -304,8 +501,16 @@ class _Shortcut extends StatelessWidget {
                           ),
                           child: Icon(icon, size: 16, color: accent),
                         ),
-                        const Spacer(),
-                        countText,
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: countText,
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 12),
@@ -337,7 +542,7 @@ class LikedPage extends StatelessWidget {
               message: 'Tap the heart on any song to keep it here.',
             )
           : ListView.builder(
-              padding: const EdgeInsets.only(top: 8, bottom: 140),
+              padding: const EdgeInsets.only(top: 8, bottom: 16),
               itemExtent: PearRow.extent,
               itemCount: songs.length,
               itemBuilder: (context, i) => SongTile(

@@ -142,9 +142,7 @@ class _HomeShellState extends State<HomeShell>
   );
   String? _railPlaylist;
 
-  /// Quick fade-in when the selected tab changes. The IndexedStack itself is
-  /// untouched (state is preserved); this only softens the hard cut between
-  /// tabs on every platform.
+  /// Phone tabs fade and rise together. The desktop uses the slide alone.
   late final AnimationController _tabFade = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 260),
@@ -396,7 +394,6 @@ class _HomeShellState extends State<HomeShell>
         }
       },
       child: Scaffold(
-        extendBody: true,
         body: landscapeRail
             ? Row(
                 children: [
@@ -483,14 +480,11 @@ class _HomeShellState extends State<HomeShell>
                                     child: Stack(
                                       children: [
                                         Positioned.fill(
-                                          child: FadeTransition(
-                                            opacity: _tabFadeCurve,
-                                            child: SlideTransition(
-                                              position: _tabRise,
-                                              child: IndexedStack(
-                                                index: _index,
-                                                children: _screens,
-                                              ),
+                                          child: SlideTransition(
+                                            position: _tabRise,
+                                            child: IndexedStack(
+                                              index: _index,
+                                              children: _screens,
                                             ),
                                           ),
                                         ),
@@ -582,45 +576,28 @@ class _HomeShellState extends State<HomeShell>
               ),
         bottomNavigationBar: isWide || landscapeRail
             ? null
-            : SafeArea(top: false, child: _dock(context, currentSong)),
+            : SafeArea(top: false, child: _dock(currentSong)),
       ),
     );
   }
 
-  /// The phone's floating navigation: the mini player as its own rounded
-  /// card just above the tab capsule, both clear of the bottom edge. The
-  /// Scaffold's extendBody lets the tabs scroll under it, and adds its height
-  /// to their bottom padding so lists still end above it.
-  Widget _dock(BuildContext context, Song? song) {
-    final hMargin = MediaQuery.sizeOf(context).width < 380 ? 12.0 : 16.0;
-    return DecoratedBox(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            Color(0x0006070B),
-            Color(0xD806070B),
-            Color(0xFF06070B),
+  /// Reserve the dock's actual height so list rows never show through the
+  /// gap between the mini player and the navigation, even with a safe inset.
+  Widget _dock(Song? song) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (song != null) ...[
+            const _NavSurface(
+              radius: _FloatingNavBar.miniRadius,
+              child: PlayerBar(embedded: true),
+            ),
+            const SizedBox(height: 8),
           ],
-          stops: [0.0, 0.38, 1.0],
-        ),
-      ),
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(hMargin, 10, hMargin, 10),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (song != null) ...[
-              const _NavSurface(
-                radius: _FloatingNavBar.miniRadius,
-                child: PlayerBar(embedded: true),
-              ),
-              const SizedBox(height: 6),
-            ],
-            _navBar(),
-          ],
-        ),
+          _navBar(),
+        ],
       ),
     );
   }
@@ -670,9 +647,9 @@ class _HomeShellState extends State<HomeShell>
     if (i == 1 && _index == 1) {
       _playlistsNavKey.currentState?.popUntil((route) => route.isFirst);
     }
-    // Fade the body in on every destination tap: switching tabs (or re-tapping
-    // the current one) reads as a deliberate transition instead of a hard cut.
-    _tabFade.forward(from: 0);
+    // Fading a whole desktop viewport needs an offscreen render target.
+    // Keep the slide, but reserve the fade for the smaller phone shell.
+    if (_index != i) _tabFade.forward(from: 0);
     setState(() => _index = i);
   }
 }

@@ -93,7 +93,7 @@ class _MiniVisualizerState extends State<MiniVisualizer>
 
   void _syncTimer() {
     if (!mounted) return;
-    final want = ((widget.player.playing && _feed.hasNativeFft) ||
+    final want = ((widget.player.playing && _feed.hasNativeFft && !_feed.nativeSilent) ||
             _physics.activity > 0.0) &&
         _feed.renderActive &&
         _visible;
@@ -124,7 +124,7 @@ class _MiniVisualizerState extends State<MiniVisualizer>
     // pattern when there is no capture; behind the mini player that would be
     // bars dancing to nothing, so without a capture they simply fade away.
     final playing =
-        widget.player.playing && _feed.renderActive && _feed.hasNativeFft;
+        widget.player.playing && _feed.renderActive && _feed.hasNativeFft && !_feed.nativeSilent;
     _feed.refresh();
     final settled = _physics.step(
       playing: playing,

@@ -1,13 +1,9 @@
-/// The Graphite material: opaque graphite panels with a thin light edge,
-/// square corners and one cut corner, the app's only look.
-///
-/// Floating chrome (side rail, nav bar, mini player, Now Playing pane, menu
-/// and status strips) is built from [PearGlass] so every panel shares one
-/// fill and one edge.
+/// Shared surfaces, list rows and section headings for Pear Music.
 library;
 
 import 'package:flutter/material.dart';
 
+import 'tokens.dart';
 
 /// Values shared by every panel.
 class PearGlassTokens {
@@ -16,14 +12,14 @@ class PearGlassTokens {
   /// Whisper-quiet hairline alpha of panels and rules.
   static const double edge = 0.08;
 
-  /// Cool moonlight tint for subtle midnight hairlines (never stark grey-white).
-  static const Color hairlineTint = Color(0xFFD8E4FF);
+  /// Neutral edges keep the panel colours independent of the cover.
+  static const Color hairlineTint = Color(0xFFE8E8E8);
 
   /// Resting fill for cards and rows that sit on the page.
   static const double cardFill = 0.04;
 
   /// Hairline edge of tiles and cards.
-  static const Color cardRim = Color.fromRGBO(216, 228, 255, 0.08);
+  static const Color cardRim = Color.fromRGBO(232, 232, 232, edge);
 
   /// Corner radius of floating chrome: side rail, nav bar, mini player.
   static const double floatingRadius = 20;
@@ -33,60 +29,46 @@ class PearGlassTokens {
   static const double dockInset = 10;
   static const double dockInnerRadius = floatingRadius - dockInset;
 
-  /// Architectural corner scale: softens harsh square edges to a disciplined
-  /// hardware radius (capped at 12 px) so panels, rows, fields and covers
-  /// share one cohesive geometry.
+  /// Thumbnails, controls and full panels share a stepped radius scale.
   static double r(double radius) {
     if (radius <= 0) return 0;
     if (radius >= 900) return 999;
-    if (radius >= 18) return 12;
-    if (radius >= 12) return 8;
-    return 6;
+    if (radius >= 18) return panelRadius;
+    if (radius >= 12) return PearRadius.field;
+    return radius.clamp(4, 8).toDouble();
   }
 
-  /// Panel corner radius shared by floating Graphite cards and dialogs.
-  static const double panelRadius = 10;
+  static const double panelRadius = 16;
+  static const Color canvas = Color(0xFF101010);
+  static const Color rail = Color(0xFF161616);
+  static const Color angularPanel = Color(0xFF1E1E1E);
+  static const Color field = Color(0xFF262626);
+  static const Color raised = Color(0xFF303030);
 
-  /// The one corner a hero panel cuts off (bottom right), and its midnight fill.
-  static const double cut = 10;
-  static const Color angularPanel = Color(0xFF0B0D12);
-
-  /// A panel's outline: crisp architectural corners with a quiet midnight hairline.
   static ShapeBorder angularShape() => RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(panelRadius),
-        side: BorderSide(color: hairlineTint.withValues(alpha: edge)),
-      );
-
-  /// The outline of the few hero surfaces (player cover frame, Continue
-  /// listening card): architectural card with one signature cut corner.
-  static ShapeBorder heroShape() => BeveledRectangleBorder(
-        borderRadius: const BorderRadius.only(
-          bottomRight: Radius.circular(cut),
-        ),
-        side: BorderSide(color: hairlineTint.withValues(alpha: edge)),
-      );
+    borderRadius: BorderRadius.circular(panelRadius),
+    side: const BorderSide(color: cardRim),
+  );
 
   /// Navigation (phone bar, sideways rail) capsule indicator: the accent tint
   /// ([navTint]) for the selected destination. Never animate its size.
-  static BoxDecoration navPill(Color color) => BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(999),
-      );
+  static BoxDecoration navPill(Color color) =>
+      BoxDecoration(color: color, borderRadius: BorderRadius.circular(999));
   static Color navTint(ColorScheme scheme) =>
       scheme.primary.withValues(alpha: 0.14);
 
   /// The selected section in Settings' section list: a refined tinted bar
   /// with the accent as a crisp edge along its foot.
   static BoxDecoration selectionPill(ColorScheme scheme) => BoxDecoration(
-        color: scheme.primary.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(6),
-        border: Border(bottom: BorderSide(color: scheme.primary, width: 2)),
-      );
+    color: scheme.primary.withValues(alpha: 0.10),
+    borderRadius: BorderRadius.circular(6),
+    border: Border(bottom: BorderSide(color: scheme.primary, width: 2)),
+  );
 }
 
 /// Which edges of a [PearGlass] panel draw the hairline rim.
 enum PearGlassEdge {
-  /// Floating panel: a full edge, square with one cut corner.
+  /// Floating panel with a full rim.
   all,
 
   /// Window-wide strip at the top: only the bottom edge, facing the content.
@@ -96,9 +78,7 @@ enum PearGlassEdge {
   top,
 }
 
-/// A Graphite panel: opaque graphite with a thin light edge. A floating
-/// panel is square; a [hero] panel has one cut corner whose bevel carries the
-/// accent. A window-wide strip keeps only its inner edge.
+/// A rounded panel or a window-wide strip with just its inner edge.
 class PearGlass extends StatelessWidget {
   final Widget child;
   final PearGlassEdge edge;
@@ -107,15 +87,11 @@ class PearGlass extends StatelessWidget {
   /// (the phone dock) and must not paint a second surface.
   final bool surface;
 
-  /// True gives the cut corner and its accent stroke (hero surfaces only).
-  final bool hero;
-
   const PearGlass({
     super.key,
     required this.child,
     this.edge = PearGlassEdge.all,
     this.surface = true,
-    this.hero = false,
   });
 
   @override
@@ -140,23 +116,18 @@ class PearGlass extends StatelessWidget {
         child: inked,
       );
     }
-    final shape =
-        hero ? PearGlassTokens.heroShape() : PearGlassTokens.angularShape();
-    return CustomPaint(
-      // The cut corner carries the accent: a short stroke along the bevel.
-      foregroundPainter: hero
-          ? _CutStrokePainter(Theme.of(context).colorScheme.primary)
-          : null,
-      child: DecoratedBox(
-        decoration: ShapeDecoration(
-          color: PearGlassTokens.angularPanel,
-          shape: shape,
-        ),
-        child: ClipPath(
-          clipper: ShapeBorderClipper(shape: shape),
-          child: inked,
+    const corners = BorderRadius.all(
+      Radius.circular(PearGlassTokens.panelRadius),
+    );
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        color: PearGlassTokens.angularPanel,
+        borderRadius: corners,
+        border: Border.fromBorderSide(
+          BorderSide(color: PearGlassTokens.cardRim),
         ),
       ),
+      child: ClipRRect(borderRadius: corners, child: inked),
     );
   }
 }
@@ -176,6 +147,10 @@ class PearRowLook extends InheritedWidget {
   /// Width of the index column ("01") before the cover.
   static const double numberWidth = 28;
 
+  // Together with the one-pixel card border these put the cover at 16.
+  static const double rowInset = 6;
+  static const double contentInset = 9;
+
   /// Corner radius of a row (its body and its hover fill).
   static double radius() => PearGlassTokens.r(14);
 
@@ -192,13 +167,13 @@ class PearRowLook extends InheritedWidget {
     return BoxDecoration(
       borderRadius: BorderRadius.circular(radius()),
       color: current
-          ? scheme.primary.withValues(alpha: 0.085)
+          ? scheme.primary.withValues(alpha: 0.11)
           : selected
           ? scheme.primaryContainer.withValues(alpha: 0.22)
           : null,
       border: Border.all(
         color: current
-            ? scheme.primary.withValues(alpha: 0.16)
+            ? scheme.primary.withValues(alpha: 0.12)
             : Colors.transparent,
       ),
     );
@@ -208,17 +183,15 @@ class PearRowLook extends InheritedWidget {
   /// stack.
   static Widget accentBar(BuildContext context, {required bool current}) =>
       current
-          ? Positioned(
-              left: 0,
-              top: 0,
-              bottom: 0,
-              child: Center(
-                child: PearRowNotch(
-                  color: Theme.of(context).colorScheme.primary,
-                ),
-              ),
-            )
-          : const SizedBox.shrink();
+      ? Positioned(
+          left: 0,
+          top: 0,
+          bottom: 0,
+          child: Center(
+            child: PearRowNotch(color: Theme.of(context).colorScheme.primary),
+          ),
+        )
+      : const SizedBox.shrink();
 
   @override
   bool updateShouldNotify(PearRowLook oldWidget) =>
@@ -229,11 +202,7 @@ class PearRowLook extends InheritedWidget {
 /// title's start to the row's end, over the row's own gap so the row keeps
 /// its height ([PearRow.extent]).
 class PearRowRule extends StatelessWidget {
-  const PearRowRule({
-    super.key,
-    this.numbered = false,
-    required this.child,
-  });
+  const PearRowRule({super.key, this.numbered = false, required this.child});
 
   final bool numbered;
   final Widget child;
@@ -242,8 +211,9 @@ class PearRowRule extends StatelessWidget {
   Widget build(BuildContext context) => PearRowLook.dividedOf(context)
       ? CustomPaint(
           foregroundPainter: _RowRulePainter(
-            0.06,
-            indent: _RowRulePainter.baseIndent +
+            0.045,
+            indent:
+                _RowRulePainter.baseIndent +
                 (numbered ? PearRowLook.numberWidth : 0),
           ),
           child: child,
@@ -258,7 +228,7 @@ class _RowRulePainter extends CustomPainter {
   final double indent;
 
   /// Where the title starts: row inset, content padding and the cover.
-  static const double baseIndent = 80;
+  static double get baseIndent => PearRowLook.rowInset + PearRowLook.contentInset + 1 + PearRow.cover + 12;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -307,7 +277,7 @@ class PearSectionHeader extends StatelessWidget {
           Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Flexible(
+              Expanded(
                 child: Text(
                   label.toUpperCase(),
                   maxLines: 1,
@@ -315,19 +285,13 @@ class PearSectionHeader extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
-                    letterSpacing: 1.8,
-                    color: Colors.white.withValues(alpha: 0.72),
+                    letterSpacing: 1.25,
+                    color: Colors.white.withValues(alpha: 0.78),
                   ),
                 ),
               ),
-              if (badge != null) ...[
-                const SizedBox(width: 8),
-                badge!,
-              ],
-              if (trailing != null) ...[
-                const Spacer(),
-                trailing!,
-              ],
+              if (badge != null) ...[const SizedBox(width: 8), badge!],
+              if (trailing != null) ...[const SizedBox(width: 8), trailing!],
             ],
           ),
           const SizedBox(height: 6),
@@ -363,10 +327,10 @@ class PearRowNotch extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SizedBox(
-        width: 7,
-        height: 12,
-        child: CustomPaint(painter: _NotchPainter(color)),
-      );
+    width: 7,
+    height: 12,
+    child: CustomPaint(painter: _NotchPainter(color)),
+  );
 }
 
 class _NotchPainter extends CustomPainter {
@@ -388,43 +352,6 @@ class _NotchPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _NotchPainter old) => old.color != color;
-}
-
-class _CutStrokePainter extends CustomPainter {
-  const _CutStrokePainter(this.color);
-
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    // A small registration plus inside the opposite (top-left) corner.
-    if (size.width > 60 && size.height > 30) {
-      const at = Offset(7, 7);
-      canvas.drawPath(
-        Path()
-          ..moveTo(at.dx - 3, at.dy)
-          ..lineTo(at.dx + 3, at.dy)
-          ..moveTo(at.dx, at.dy - 3)
-          ..lineTo(at.dx, at.dy + 3),
-        Paint()
-          ..color = Colors.white.withValues(alpha: 0.30)
-          ..strokeWidth = 1
-          ..style = PaintingStyle.stroke,
-      );
-    }
-    const c = PearGlassTokens.cut;
-    canvas.drawLine(
-      Offset(size.width - c, size.height),
-      Offset(size.width, size.height - c),
-      Paint()
-        ..color = color
-        ..strokeWidth = 2
-        ..strokeCap = StrokeCap.square,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _CutStrokePainter old) => old.color != color;
 }
 
 /// A spec-sheet rule: a hairline with an accent tick at its
@@ -458,10 +385,15 @@ class PearSpecRule extends StatelessWidget {
   }
 }
 
-/// A small count badge ("14", "12 / 14"): a solid accent tag with crisp
-/// architectural corners and tabular numerals.
+/// A small count badge ("14", "12 / 14"): a quiet accent tint with
+/// tabular numerals.
 class PearCountChip extends StatelessWidget {
-  const PearCountChip(this.text, {super.key, required this.color, this.fontSize = 10.5});
+  const PearCountChip(
+    this.text, {
+    super.key,
+    required this.color,
+    this.fontSize = 10.5,
+  });
 
   final String text;
   final Color color;
@@ -472,21 +404,17 @@ class PearCountChip extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
       decoration: ShapeDecoration(
-        color: color,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(4),
-        ),
+        color: color.withValues(alpha: 0.13),
+        shape: RoundedRectangleBorder(borderRadius: PearRadius.pillAll),
       ),
       child: Text(
         text,
         style: TextStyle(
           fontSize: fontSize,
-          fontWeight: FontWeight.w800,
+          fontWeight: FontWeight.w600,
           letterSpacing: 0.6,
           fontFeatures: const [FontFeature.tabularFigures()],
-          color: color.computeLuminance() > 0.35
-              ? const Color(0xFF15161A)
-              : Colors.white,
+          color: color,
         ),
       ),
     );

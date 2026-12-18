@@ -53,9 +53,10 @@ class PlayerStageBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final gutter = MediaQuery.sizeOf(context).width >= 420 ? 24.0 : 20.0;
     return RepaintBoundary(
       child: Padding(
-        padding: EdgeInsets.fromLTRB(24, 0, 24, 62.0 + bottomInset + 12),
+        padding: EdgeInsets.fromLTRB(gutter, 0, gutter, 62.0 + bottomInset + 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -63,12 +64,13 @@ class PlayerStageBody extends StatelessWidget {
             // and tools stay put.
             Expanded(child: _buildView(context)),
             PlayerSeekBar(player: player, duration: duration, accent: accent),
+            const SizedBox(height: 12),
             PlayerTransport(
               player: player,
               controller: controller,
               accent: accent,
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 4),
             StageToolsRow(
               player: player,
               controller: controller,
@@ -114,43 +116,38 @@ class PlayerStageBody extends StatelessWidget {
     );
   }
 
-  /// The cover or the video as large as the space allows, the title right
-  /// under it, the pair centred in the space.
+  /// Keep the title aligned with the seek bar. Let the artwork absorb changes
+  /// in window height and extra lines of text without moving the controls.
   Widget _buildPicture({required bool video}) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        // Room for the title block (two title lines and the artist).
-        final below = constraints.maxHeight - 96;
-        final artSize = math.max(80.0, math.min(constraints.maxWidth, below));
-        return Center(
-          child: SizedBox(
-            width: video ? constraints.maxWidth : artSize,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (video)
-                  PlayerVideoView(
-                    accent: accent,
-                    maxWidth: constraints.maxWidth,
-                    maxHeight: math.max(below, 120),
-                  )
-                else
-                  PlayerArtworkHero(
-                    song: song,
-                    size: artSize,
-                    artwork: ArtworkPalette.cachedBytes(song),
-                    accent: accent,
-                    videoEnabled: true,
-                    viewButtons: false,
-                  ),
-                const SizedBox(height: 16),
-                StageSongInfo(song: song, accent: accent),
-              ],
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: LayoutBuilder(
+              builder: (context, box) => Center(
+                child: video
+                    ? PlayerVideoView(
+                        accent: accent,
+                        maxWidth: box.maxWidth,
+                        maxHeight: box.maxHeight,
+                      )
+                    : PlayerArtworkHero(
+                        song: song,
+                        size: math.min(box.maxWidth, box.maxHeight),
+                        artwork: ArtworkPalette.cachedBytes(song),
+                        accent: accent,
+                        videoEnabled: true,
+                        viewButtons: false,
+                      ),
+              ),
             ),
           ),
-        );
-      },
+        ),
+        StageSongInfo(song: song, accent: accent),
+        const SizedBox(height: 12),
+      ],
     );
   }
 }
@@ -539,7 +536,7 @@ class StageSongInfo extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  song.title,
+                  compact ? song.title : song.titleOnly,
                   maxLines: compact ? 1 : 2,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.headlineSmall?.copyWith(

@@ -19,18 +19,14 @@ Future<void> showAddToPlaylistSheet(
     builder: (_) => _PlaylistPickerSheet(controller: controller, song: song),
   );
   if (result == null || !context.mounted) return;
-  ScaffoldMessenger.of(context)
-      .showSnackBar(SnackBar(content: Text(result)));
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(result)));
 }
 
 class _PlaylistPickerSheet extends StatefulWidget {
   final AppController controller;
   final Song song;
 
-  const _PlaylistPickerSheet({
-    required this.controller,
-    required this.song,
-  });
+  const _PlaylistPickerSheet({required this.controller, required this.song});
 
   @override
   State<_PlaylistPickerSheet> createState() => _PlaylistPickerSheetState();
@@ -74,46 +70,45 @@ class _PlaylistPickerSheetState extends State<_PlaylistPickerSheet> {
 
     final playlist = await widget.controller.createPlaylist(name);
     if (!mounted) return;
-    final added = await widget.controller
-        .addSongToPlaylist(playlist.id, widget.song.id, song: widget.song);
+    final added = await widget.controller.addSongToPlaylist(
+      playlist.id,
+      widget.song.id,
+      song: widget.song,
+    );
     if (!mounted) return;
     Navigator.pop(
       context,
-      added ? 'Added "${widget.song.title}" to "${playlist.name}"' : 'Already in "${playlist.name}"',
+      added
+          ? 'Added "${widget.song.title}" to "${playlist.name}"'
+          : 'Already in "${playlist.name}"',
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final playlists = widget.controller.playlists;
-    final theme = Theme.of(context);
     return SafeArea(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-            child: Text(
-              'Add "${widget.song.title}" to…',
-              style: theme.textTheme.titleMedium
-                  ?.copyWith(fontWeight: FontWeight.w600),
-            ),
-          ),
+          PearSheetTitle('Add to playlist', subtitle: widget.song.titleOnly),
           Flexible(
             child: ListView(
               shrinkWrap: true,
               children: [
                 for (final pl in playlists)
-                  ListTile(
-                    leading: const Icon(Icons.queue_music),
-                    title: Text(pl.name),
-                    subtitle: Text(
-                      '${pl.songIds.length} song${pl.songIds.length == 1 ? '' : 's'}',
-                    ),
+                  PearSheetRow(
+                    icon: Icons.queue_music_rounded,
+                    label: pl.name,
+                    detail:
+                        '${pl.songIds.length} song${pl.songIds.length == 1 ? '' : 's'}',
                     onTap: () async {
-                      final added = await widget.controller
-                          .addSongToPlaylist(pl.id, widget.song.id, song: widget.song);
+                      final added = await widget.controller.addSongToPlaylist(
+                        pl.id,
+                        widget.song.id,
+                        song: widget.song,
+                      );
                       if (!context.mounted) return;
                       Navigator.pop(
                         context,
@@ -123,12 +118,12 @@ class _PlaylistPickerSheetState extends State<_PlaylistPickerSheet> {
                       );
                     },
                   ),
-                ListTile(
-                  leading: const Icon(Icons.add),
-                  title: const Text('New playlist'),
+                PearSheetRow(
+                  icon: Icons.add_rounded,
+                  label: 'New playlist',
                   onTap: _promptNewPlaylistName,
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 12),
               ],
             ),
           ),

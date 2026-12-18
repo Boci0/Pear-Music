@@ -69,18 +69,18 @@ class PlaylistsScreen extends StatelessWidget {
 
                 if (columns <= 1) {
                   return ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 140),
+                    padding: const EdgeInsets.fromLTRB(6, 4, 6, 16),
                     itemExtent: 72.0,
                     itemCount: playlists.length + 1,
                     itemBuilder: (context, i) => itemAt(i),
                   );
                 }
                 return GridView.builder(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 140),
+                  padding: const EdgeInsets.fromLTRB(6, 4, 6, 16),
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: columns,
                     mainAxisExtent: 72,
-                    crossAxisSpacing: 4,
+                    crossAxisSpacing: 0,
                   ),
                   itemCount: playlists.length + 1,
                   itemBuilder: (context, i) => itemAt(i),
@@ -131,40 +131,43 @@ class PlaylistsScreen extends StatelessWidget {
     BuildContext context,
     AppController controller,
   ) async {
-    final nameController = TextEditingController();
-    try {
-      final name = await showDialog<String>(
-        context: context,
-        useRootNavigator: true,
-        builder: (ctx) => PearAlertDialog(
-          title: const Text('New playlist'),
-          content: TextField(
-            controller: nameController,
-            autofocus: true,
-            textCapitalization: TextCapitalization.sentences,
-            decoration: const InputDecoration(
-              hintText: 'Playlist name',
-              border: OutlineInputBorder(),
-            ),
-            onSubmitted: (v) => Navigator.pop(ctx, v),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, nameController.text),
-              child: const Text('Create'),
-            ),
-          ],
+    final name = await _askPlaylistName(context);
+    if (name == null || name.trim().isEmpty) return;
+    await controller.createPlaylist(name);
+  }
+
+  static Future<String?> _askPlaylistName(
+    BuildContext context, {
+    String? initialName,
+  }) {
+    // The dialog route remains mounted during its exit animation. Let the
+    // field own its controller until the route actually leaves the tree.
+    var draft = initialName ?? '';
+    return showDialog<String>(
+      context: context,
+      useRootNavigator: true,
+      builder: (ctx) => PearAlertDialog(
+        title: Text(initialName == null ? 'New playlist' : 'Rename playlist'),
+        content: TextFormField(
+          initialValue: initialName,
+          autofocus: true,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: const InputDecoration(hintText: 'Playlist name'),
+          onChanged: (value) => draft = value,
+          onFieldSubmitted: (value) => Navigator.pop(ctx, value),
         ),
-      );
-      if (name == null || name.trim().isEmpty) return;
-      await controller.createPlaylist(name);
-    } finally {
-      nameController.dispose();
-    }
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, draft),
+            child: Text(initialName == null ? 'Create' : 'Rename'),
+          ),
+        ],
+      ),
+    );
   }
 
   static Future<void> _confirmDelete(
@@ -206,40 +209,9 @@ class PlaylistsScreen extends StatelessWidget {
     AppController controller,
     Playlist playlist,
   ) async {
-    final nameController = TextEditingController(text: playlist.name);
-    try {
-      final name = await showDialog<String>(
-        context: context,
-        useRootNavigator: true,
-        builder: (ctx) => PearAlertDialog(
-          title: const Text('Rename playlist'),
-          content: TextField(
-            controller: nameController,
-            autofocus: true,
-            textCapitalization: TextCapitalization.sentences,
-            decoration: const InputDecoration(
-              hintText: 'Playlist name',
-              border: OutlineInputBorder(),
-            ),
-            onSubmitted: (v) => Navigator.pop(ctx, v),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, nameController.text),
-              child: const Text('Rename'),
-            ),
-          ],
-        ),
-      );
-      if (name == null || name.trim().isEmpty) return;
-      await controller.renamePlaylist(playlist.id, name.trim());
-    } finally {
-      nameController.dispose();
-    }
+    final name = await _askPlaylistName(context, initialName: playlist.name);
+    if (name == null || name.trim().isEmpty) return;
+    await controller.renamePlaylist(playlist.id, name.trim());
   }
 }
 
@@ -253,7 +225,7 @@ class _NewPlaylistTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 1.5),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       child: Material(
         color: Colors.transparent,
         borderRadius: BorderRadius.circular(PearGlassTokens.r(16)),
@@ -468,7 +440,7 @@ class _PlaylistTile extends StatelessWidget {
       context: context,
       useRootNavigator: true,
       showDragHandle: true,
-      maxWidth: 360,
+      maxWidth: 376,
       anchor: anchor,
       anchorAlignRight: true,
       builder: (ctx) => SafeArea(
@@ -477,50 +449,47 @@ class _PlaylistTile extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // shortcut: no cover, total time or Keep offline switch on the
-              // board's header; playlists have none of that yet.
               PearSheetTitle(
                 playlist.name,
+                leading: PlaylistArtwork(
+                  firstSong: PlaylistArtwork.firstSongOf(controller, playlist),
+                  size: 48,
+                ),
                 subtitle:
                     '${playlist.songIds.length} track${playlist.songIds.length == 1 ? '' : 's'}',
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: PearSheetButton(
-                        label: 'Play all',
-                        icon: Icons.play_arrow_rounded,
-                        filled: true,
-                        onTap: () => Navigator.pop(ctx, 'play'),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: PearSheetButton(
-                        label: 'Shuffle',
-                        icon: Icons.shuffle_rounded,
-                        onTap: () => Navigator.pop(ctx, 'shuffle'),
-                      ),
-                    ),
-                  ],
-                ),
+              PearSheetActions(
+                children: [
+                  PearSheetButton(
+                    label: 'Play all',
+                    icon: Icons.play_arrow_rounded,
+                    filled: true,
+                    onTap: () => Navigator.pop(ctx, 'play'),
+                  ),
+                  PearSheetButton(
+                    label: 'Shuffle',
+                    icon: Icons.shuffle_rounded,
+                    onTap: () => Navigator.pop(ctx, 'shuffle'),
+                  ),
+                ],
               ),
               PearSheetRow(
                 label: 'Rename',
+                icon: Icons.edit_outlined,
                 onTap: () => Navigator.pop(ctx, 'rename'),
               ),
               PearSheetRow(
                 label: 'Export as .m3u8',
+                icon: Icons.file_upload_outlined,
                 onTap: () => Navigator.pop(ctx, 'export'),
               ),
               PearSheetRow(
                 label: 'Delete playlist',
+                icon: Icons.delete_outline_rounded,
                 danger: true,
                 onTap: () => Navigator.pop(ctx, 'delete'),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 12),
             ],
           ),
         ),

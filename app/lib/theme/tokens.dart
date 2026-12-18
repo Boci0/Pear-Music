@@ -53,13 +53,13 @@ class PearRadius {
   static double get row => 8;
 
   /// Search fields and filter pills.
-  static double get field => 10;
+  static double get field => 12;
 
   /// Content cards (settings, home panels).
-  static double get card => 10;
+  static double get card => 16;
 
   /// Dialogs, bottom sheets, the Now Playing pane.
-  static double get sheet => 12;
+  static double get sheet => 16;
 
   /// Fully rounded (capsule): accent bars, pills, the nav indicator.
   static double get pill => 999;
@@ -164,10 +164,10 @@ class PearRow {
   };
 
   /// Card height, rim included.
-  static double get card => dense ? 48 : 64;
+  static double get card => dense ? 52 : 64;
 
   /// Cover size inside a row.
-  static double get cover => dense ? 36 : 44;
+  static double get cover => dense ? 40 : 44;
 
   /// Card rim width (the 1 px `Border.all` on the card decoration), which
   /// the decoration adds as padding around the content.
