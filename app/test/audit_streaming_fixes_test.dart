@@ -358,15 +358,12 @@ void main() {
 
       final result = await fetch.timeout(const Duration(seconds: 10));
       final ram = StreamCacheManager.getRamCachedBuffer('auditpreserve2');
-      if (Platform.isWindows) {
-        expect(ram, isNull);
-        expect(result, isNotNull);
-        expect(await result!.length(), 90000);
-        expect((await StreamCacheManager.getCachedFile('auditpreserve2'))?.path,
-            result.path);
-      } else {
-        expect(ram?.length, 90000);
-      }
+      expect(ram, isNull);
+      expect(result, isNotNull);
+      expect(await result!.length(), 90000);
+      StreamCacheManager.compactRamCache();
+      final replay = await StreamCacheManager.ensureStreamCached('auditpreserve2');
+      expect(replay?.path, result.path);
       expect(StreamCacheManager.isStreamCachedSync('auditpreserve2'), isTrue,
           reason: 'the stale preload sequence must not abort a preserved fetch');
       expect(lookups, 1);
