@@ -56,6 +56,7 @@ mixin _PlayerRecommendations on ChangeNotifier {
     queueTitle = 'Radio (${seedSong.title})';
 
     final isAlreadyPlayingSeed = currentSong?.id == seedSong.id &&
+        !_isLoadingTrack && !_isBufferingNext &&
         (_player.playing || _player.processingState != ProcessingState.idle);
 
     _queue = [seedSong];
@@ -185,14 +186,12 @@ mixin _PlayerRecommendations on ChangeNotifier {
       // Offline / Empty fallback: pull from local library
       // Library songs are matched by their own ids, which the video-id
       // normalisation above may have rewritten.
-      final offlineSongs = RecommendationService.getOfflineRecommendations(
+      final boundedOffline = RecommendationService.getOfflineRecommendations(
         seed,
         library.songs,
         excludeSongIds: {...excludeIds, ..._queue.map((s) => s.id)},
+        limit: PlayerService.effectiveRecommendationBatchSize,
       );
-      final boundedOffline = offlineSongs
-          .take(PlayerService.effectiveRecommendationBatchSize)
-          .toList();
       if (boundedOffline.isNotEmpty) {
         if (token != _playRequestToken || currentSong?.id != seedId) {
           completer.complete(false);
@@ -244,9 +243,9 @@ mixin _PlayerRecommendations on ChangeNotifier {
       final lockedUpcoming = upcoming.where((s) => _lockedSongIds.contains(s.id)).toList();
       final unlockedUpcomingCount = upcoming.length - lockedUpcoming.length;
       final batchCap = PlayerService.effectiveRecommendationBatchSize;
-      final targetCount = maxCount ??
-          (unlockedUpcomingCount > 0 ? unlockedUpcomingCount : batchCap)
-              .clamp(1, batchCap);
+      final requested = maxCount ??
+          (unlockedUpcomingCount > 0 ? unlockedUpcomingCount : batchCap);
+      final targetCount = requested.clamp(0, batchCap);
 
       // Reset continuation token so we query fresh recommendations
       _continuationToken = null;
@@ -308,8 +307,9 @@ mixin _PlayerRecommendations on ChangeNotifier {
           seed,
           library.songs,
           excludeSongIds: offlineExcludeIds,
+          limit: targetCount,
         );
-        freshSongs.addAll(offline.take(targetCount));
+        freshSongs.addAll(offline);
       }
 
       if (token != _playRequestToken || currentSong?.id != seedId) {
@@ -440,6 +440,7 @@ mixin _PlayerRecommendations on ChangeNotifier {
           seed,
           library.songs,
           excludeSongIds: offlineExcludeIds,
+          limit: 1,
         );
         if (offline.isNotEmpty) {
           nextSong = offline.first;

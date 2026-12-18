@@ -435,6 +435,12 @@ void main() {
 
       // The input order must not change the result.
       final shuffled = <Song>[...library]..shuffle();
+      for (final cap in [0, 1, 5, 8, 10, 99]) {
+        final batch = RecommendationService.getOfflineRecommendations(
+          seed, shuffled, limit: cap,
+        );
+        expect(batch, orderedEquals(first.take(cap)));
+      }
       final second =
           RecommendationService.getOfflineRecommendations(seed, shuffled);
       expect(

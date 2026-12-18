@@ -4,6 +4,7 @@ mixin _PlayerCrossfade on ChangeNotifier, _PlayerEqualizer {
   // What the crossfade needs from the player it is mixed into.
   @override
   AudioPlayer get _player;
+  Duration? get duration;
   AudioPlayer Function() get _tailPlayerFactory;
   bool get _hasInjectedTailFactory;
   @override
@@ -97,7 +98,7 @@ mixin _PlayerCrossfade on ChangeNotifier, _PlayerEqualizer {
     if (_engineLoopMode != LoopMode.one || _isLoadingTrack || _isAdvancing) {
       return;
     }
-    final duration = _player.duration;
+    final duration = this.duration;
     if (duration == null ||
         previous < duration - const Duration(seconds: 3) ||
         position > const Duration(seconds: 2)) {
@@ -118,7 +119,7 @@ mixin _PlayerCrossfade on ChangeNotifier, _PlayerEqualizer {
     if (!_player.playing || _isAdvancing || _isLoadingTrack || _isManuallyPaused) {
       return;
     }
-    final duration = _player.duration;
+    final duration = this.duration;
     final fade = Duration(seconds: _crossfadeSeconds);
     // Very short clips just play out.
     if (duration == null || duration < fade * 3) return;
@@ -204,7 +205,7 @@ mixin _PlayerCrossfade on ChangeNotifier, _PlayerEqualizer {
 
   Duration? _silentOutroStart() {
     final song = currentSong;
-    final duration = _player.duration;
+    final duration = this.duration;
     if (song == null || duration == null) return null;
     if (identical(song, _outroSong) && _outroDuration == duration) {
       return _outroStart;

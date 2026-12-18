@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -104,6 +105,8 @@ class PlayerService extends ChangeNotifier with
   @override
   late final AudioPlayer _player;
   @override
+  final StreamPlaybackResolver _streamResolver;
+  @override
   late final AndroidEqualizer? _androidEqualizer;
   @override
   late final bool _hasInjectedPlayer;
@@ -123,6 +126,11 @@ class PlayerService extends ChangeNotifier with
   static int get effectiveRecommendationBatchSize =>
       recommendationBatchSize.clamp(1, maxRecommendationsPerAppend);
 
+  /// Quick Mix starts directly from the recommendations shown in Explore.
+  /// Unlike seeded radio, its first track is itself a recommendation.
+  static List<Song> quickMixBatch(Iterable<Song> recommendations) =>
+      recommendations.take(effectiveRecommendationBatchSize).toList();
+
   List<Song> _queueSongs = [];
 
   /// Unmodifiable view kept in step with [_queueSongs]: the queue is always
@@ -136,7 +144,7 @@ class PlayerService extends ChangeNotifier with
   @override
   set _queue(List<Song> value) {
     _queueSongs = value;
-    _queueView = List<Song>.unmodifiable(value);
+    _queueView = UnmodifiableListView<Song>(value);
   }
 
   @override
@@ -253,6 +261,7 @@ class PlayerService extends ChangeNotifier with
       {this.identity,
       this.audioHandler,
       AudioPlayer? player,
+      this._streamResolver = const StreamPlaybackResolver(),
       this.history,
       AudioPlayer Function()? tailPlayerFactory})
       : _hasInjectedPlayer = player != null,
@@ -356,8 +365,29 @@ class PlayerService extends ChangeNotifier with
   }
 
   Song? get song => currentSong;
-  Duration? get position => _player.position;
-  Duration? get duration => _player.duration;
+  Duration? get position => _isLoadingTrack && _loadedSongId == null
+      ? Duration.zero
+      : _player.position;
+  @override
+  Duration? get duration => _timelineDuration(_player.duration);
+
+  Duration? _timelineDuration(Duration? native) {
+    final song = currentSong;
+    if (song == null || song.sourceDeviceId != 'stream' || _isLive) {
+      return native;
+    }
+    // A fragmented stream can report just the part parsed so far. Keep
+    // the queue, seek targets, media controls and crossfade on one clock.
+    final opening = _isLoadingTrack && _loadedSongId != song.id;
+    if (opening || _needsSeekableCopy || native == null || native <= Duration.zero) {
+      final ms = song.durationMs ?? 0;
+      if (ms > 0) return Duration(milliseconds: ms);
+      if (opening) return null;
+      return _ramSource?.buffer.manifestDuration ?? native;
+    }
+    return native;
+  }
+
   @override
   bool get playing =>
       !_isManuallyPaused && _player.playing && _player.processingState != ProcessingState.completed;
@@ -406,6 +436,7 @@ class PlayerService extends ChangeNotifier with
       ValueNotifier<Duration?>(null);
   Duration? get scrubbingPosition => scrubbingPositionNotifier.value;
 
+  @override
   void setScrubbingPosition(Duration? position) {
     if (scrubbingPositionNotifier.value != position) {
       scrubbingPositionNotifier.value = position;
@@ -419,7 +450,7 @@ class PlayerService extends ChangeNotifier with
   bool get isBufferingNext => _isBufferingNext;
   bool get isLoadingRecommendations => _isLoadingRecommendations;
   bool get isBuffering =>
-      _isLoadingTrack || _isBufferingNext || _engineStarved;
+      _isLoadingTrack || _isBufferingNext || _engineStarved || pendingSeek != null;
   String? get bufferingVideoId => _bufferingVideoId;
 
   @visibleForTesting
@@ -760,7 +791,12 @@ class PlayerService extends ChangeNotifier with
       final file = loaded ??
           await pendingDownload?.catchError((Object _) => null);
       if (file == null) return;
-      final lufs = await LoudnessService.measure(song, file.path);
+      final lufs = await LoudnessService.measure(
+        song,
+        file.path,
+        stillWanted: () => !_disposed &&
+            token == _playRequestToken && currentSong?.id == song.id,
+      );
       if (lufs == null ||
           token != _playRequestToken ||
           currentSong?.id != song.id) {
@@ -813,7 +849,13 @@ class PlayerService extends ChangeNotifier with
       } else if (library.hasSongFile(next)) {
         file = library.songFile(next);
       }
-      if (file != null) await LoudnessService.measure(next, file.path);
+      if (file == null) return;
+      await LoudnessService.measure(
+        next,
+        file.path,
+        stillWanted: () => !_disposed && (currentSong?.id == next.id ||
+            (hasNextTrack && _queue[_queueIndex + 1].id == next.id)),
+      );
     }());
   }
 
@@ -823,7 +865,7 @@ class PlayerService extends ChangeNotifier with
 
     // Pre-render the default album art (if it isn't cached yet) so the first
     // play starts instantly and the notification already has artwork.
-    ArtworkService.warmUp();
+    if (audioHandler != null) ArtworkService.warmUp();
     unawaited(StreamCacheManager.warmUp());
     unawaited(_requestNotificationPermissionIfNeeded());
 
@@ -843,7 +885,7 @@ class PlayerService extends ChangeNotifier with
     // [positionStream] directly with a StreamBuilder instead (see PlayerScreen
     // seek bar). We still notify on everything that changes rarely: duration,
     // play/pause state and processing state.
-    _subs.add(_player.durationStream.listen((duration) {
+    _subs.add(durationStream.listen((duration) {
       final song = currentSong;
       if (song != null) audioHandler?.updateSongDuration(song.id, duration);
       // A whole file on disk reports its true length; a stream may still be
@@ -1013,8 +1055,8 @@ class PlayerService extends ChangeNotifier with
   late final Stream<Duration> uiPositionStream =
       positionSeconds(positionStream);
 
-  /// Live duration stream from underlying audio player.
-  Stream<Duration?> get durationStream => _player.durationStream;
+  late final Stream<Duration?> durationStream =
+      _player.durationStream.map(_timelineDuration).distinct();
 
   @override
   int _playRequestToken = 0;
@@ -1039,6 +1081,7 @@ class PlayerService extends ChangeNotifier with
     _preloadDebounceTimer?.cancel();
     StreamCacheManager.cancelPreload();
     if (_isLoadingTrack || _isBufferingNext) {
+      _pendingSeek = null;
       StreamCacheManager.cancelActiveDownload();
     }
     _isLoadingTrack = false;
@@ -1052,6 +1095,7 @@ class PlayerService extends ChangeNotifier with
   Future<void> stop() async {
     _silenceTail();
     _playRequestToken++;
+    _resetStreamSeek();
     _preloadDebounceTimer?.cancel();
     _autoRerollDebounceTimer?.cancel();
     _autoRerollDebounceTimer = null;
@@ -1115,6 +1159,7 @@ class PlayerService extends ChangeNotifier with
     unawaited(_tailPlayer?.dispose());
     _tailPlayer = null;
     _playRequestToken++;
+    _resetStreamSeek();
     unawaited(_growingSource?.close());
     _growingSource = null;
     _ramSource?.close();

@@ -308,11 +308,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(find.text('5 tracks'));
-      await tester.tap(find.text('5 tracks'));
-      await tester.pumpAndSettle();
-      expect(identity.recommendationBatchSize, 5);
-      expect(PlayerService.effectiveRecommendationBatchSize, 5);
+      for (final n in [5, 8, 10, 5]) {
+        await tester.ensureVisible(find.text('$n tracks'));
+        await tester.tap(find.text('$n tracks'));
+        await tester.pumpAndSettle();
+        expect(identity.recommendationBatchSize, n);
+        expect(PlayerService.effectiveRecommendationBatchSize, n);
+      }
 
       await tester.ensureVisible(find.text('External audio sources'));
       await tester.tap(find.text('External audio sources'));
@@ -817,6 +819,12 @@ https://cdn.example/data001.m4s
       m3u8,
       Uri.parse('https://playback.soundcloud.cloud/abc/playlist.m3u8'),
     );
+    expect(parsed.duration, const Duration(seconds: 20));
+    final untimed = ExternalSourceService.parseHlsVodSegments(
+      m3u8.replaceFirst('#EXTINF:10.0,', ''),
+      Uri.parse('https://example.com/test.m3u8'),
+    );
+    expect(untimed.duration, isNull);
     expect(parsed.initUrl, 'https://playback.soundcloud.cloud/abc/init.mp4?tok=1');
     expect(parsed.segmentUrls, [
       'https://playback.soundcloud.cloud/abc/data000.m4s?tok=1',

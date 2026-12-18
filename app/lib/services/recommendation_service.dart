@@ -998,8 +998,10 @@ class RecommendationService {
     Song seedSong,
     List<Song> librarySongs, {
     Set<String>? excludeSongIds,
+    int limit = 10,
   }) {
-    if (librarySongs.isEmpty) return const [];
+    final cap = limit.clamp(0, 10);
+    if (librarySongs.isEmpty || cap == 0) return const [];
 
     final seedTokens = seedSong.title
         .toLowerCase()
@@ -1008,8 +1010,8 @@ class RecommendationService {
         .where((t) => t.length > 2)
         .toSet();
 
-    // Score every candidate once, then sort the precomputed records: the
-    // comparator must not re-lowercase titles or rescan the seed tokens.
+    // Keep only the best batch, even in a library of thousands of songs.
+    // Ties are resolved by title, then ID, independently of library order.
     final ranked = <({int score, String title, Song song})>[];
     for (final song in librarySongs) {
       if (song.id == seedSong.id ||
@@ -1021,20 +1023,20 @@ class RecommendationService {
       for (final token in seedTokens) {
         if (title.contains(token)) score += 2;
       }
-      ranked.add((score: score, title: title, song: song));
+      if (ranked.length == cap && score < ranked.last.score) continue;
+      final position = ranked.indexWhere((other) {
+        if (score != other.score) return score > other.score;
+        final byTitle = title.compareTo(other.title);
+        if (byTitle != 0) return byTitle < 0;
+        return song.id.compareTo(other.song.id) < 0;
+      });
+      if (position < 0 && ranked.length == cap) continue;
+      if (ranked.length == cap) ranked.removeLast();
+      ranked.insert(
+        position < 0 ? ranked.length : position,
+        (score: score, title: title, song: song),
+      );
     }
-    if (ranked.isEmpty) return const [];
-
-    ranked.sort((a, b) {
-      final byScore = b.score.compareTo(a.score);
-      if (byScore != 0) return byScore;
-      // Deterministic tiebreak, so two equally good picks do not depend on
-      // the sort implementation.
-      final byTitle = a.title.compareTo(b.title);
-      if (byTitle != 0) return byTitle;
-      return a.song.id.compareTo(b.song.id);
-    });
-
-    return [for (final entry in ranked.take(10)) entry.song];
+    return [for (final entry in ranked) entry.song];
   }
 }

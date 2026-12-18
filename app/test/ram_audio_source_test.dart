@@ -245,8 +245,10 @@ void main() {
 
     test('writeToDisk: true writes once atomically without .tmp. scrap',
         () async {
+      var readableBytes = 0;
       final result = await BackupAudioEngine.fetch(
         'diskvid1',
+        onReadableFile: (file, _) => readableBytes = file.lengthSync(),
         dir: dir,
         preferAac: false,
         writeToDisk: true,
@@ -256,12 +258,35 @@ void main() {
       expect(result.buffer, isNull);
       expect(result.file, isNotNull);
       expect(result.file!.lengthSync(), 120000);
+      expect(readableBytes, greaterThan(0));
       final files = dir.listSync().map((e) => p.basename(e.path)).toList();
       expect(files, ['diskvid1.webm']);
     });
   });
 
   group('StreamCacheManager RAM cache, LRU eviction & atomic flush', () {
+    test('Windows lookahead streams to disk and a subsequent play hits the file', () async {
+      StreamCacheManager.debugAllowFastEngineInTests = true;
+      const id = 'preload0001';
+      const size = 2 * 1024 * 1024;
+      var fetches = 0;
+      InnerTubeAudioEngine.debugPlayerOverride = (_, _) async => _playerOk(size: size);
+      InnerTubeAudioEngine.debugOpenOverride = (_, bytes) {
+        fetches++;
+        return Stream.value(Uint8List(bytes));
+      };
+      ResolvedStream? early;
+      final cached = await StreamCacheManager.ensureStreamCached(
+        id, isPreload: true, onStreamUrl: (s) => early = s,
+      );
+      expect(early?.localPath, isNotNull);
+      expect(early?.ramBuffer, isNull);
+      expect(StreamCacheManager.getRamCachedBuffer(id), isNull);
+      expect(await cached!.length(), size);
+      expect((await StreamCacheManager.ensureStreamCached(id))?.path, cached.path);
+      expect(fetches, 1);
+    }, skip: !Platform.isWindows);
+
     test('RAM cache hit, LRU eviction by track count, flushRamToDisk & clearCache',
         () async {
       StreamCacheManager.debugAllowFastEngineInTests = true;
@@ -277,7 +302,7 @@ void main() {
       // Fill maxRamCacheTracks + 1 tracks. Touch 'ram_0' via
       // getRamCachedBuffer before adding 'ram_extra' so 'ram_1' becomes the LRU victim.
       for (var i = 0; i < StreamCacheManager.maxRamCacheTracks; i++) {
-        await StreamCacheManager.ensureStreamCached('ram_$i', isPreload: true);
+        await StreamCacheManager.ensureStreamCached('ram_$i');
       }
       expect(dir.listSync().whereType<File>(), isEmpty);
 
@@ -285,7 +310,7 @@ void main() {
       expect(StreamCacheManager.getRamCachedBuffer('ram_0'), isNotNull);
       expect(StreamCacheManager.isStreamCachedSync('ram_0'), isTrue);
 
-      await StreamCacheManager.ensureStreamCached('ram_extra', isPreload: true);
+      await StreamCacheManager.ensureStreamCached('ram_extra');
       expect(StreamCacheManager.getRamCachedBuffer('ram_1'), isNull);
       expect(StreamCacheManager.getRamCachedBuffer('ram_0'), isNotNull);
       expect(StreamCacheManager.getRamCachedBuffer('ram_extra'), isNotNull);
@@ -314,10 +339,10 @@ void main() {
       InnerTubeAudioEngine.debugOpenOverride =
           (url, bytes) => Stream.value(List.filled(bytes, 1));
 
-      await StreamCacheManager.ensureStreamCached('big_0', isPreload: true);
+      await StreamCacheManager.ensureStreamCached('big_0');
       expect(StreamCacheManager.getRamCachedBuffer('big_0'), isNotNull);
 
-      await StreamCacheManager.ensureStreamCached('big_1', isPreload: true);
+      await StreamCacheManager.ensureStreamCached('big_1');
       // 14 MB > 12 MB cap -> big_0 evicted even though track count is 2 <= maxRamCacheTracks.
       expect(StreamCacheManager.getRamCachedBuffer('big_0'), isNull);
       expect(StreamCacheManager.getRamCachedBuffer('big_1'), isNotNull);
@@ -330,8 +355,8 @@ void main() {
       InnerTubeAudioEngine.debugOpenOverride =
           (url, bytes) => Stream.value(List.filled(bytes, 5));
 
-      await StreamCacheManager.ensureStreamCached('keep_me', isPreload: true);
-      await StreamCacheManager.ensureStreamCached('drop_me', isPreload: true);
+      await StreamCacheManager.ensureStreamCached('keep_me');
+      await StreamCacheManager.ensureStreamCached('drop_me');
       StreamCacheManager.compactRamCache(keepVideoId: 'keep_me');
 
       expect(StreamCacheManager.getRamCachedBuffer('keep_me'), isNotNull);
@@ -347,7 +372,7 @@ void main() {
       InnerTubeAudioEngine.debugOpenOverride =
           (url, bytes) => Stream.value(List.filled(bytes, 3));
       const id = 'ramPlayed01';
-      await StreamCacheManager.ensureStreamCached(id, isPreload: true);
+      await StreamCacheManager.ensureStreamCached(id);
       expect(await StreamCacheManager.getCachedFile(id), isNull);
 
       final song = Song(
@@ -421,6 +446,32 @@ void main() {
       final idle = await fetch(playing: false);
       expect(idle.error, 'took too long',
           reason: 'a fetch nobody listens to still has a limit');
+    });
+
+    test('a misreported length stops the transfer before another chunk', () async {
+      var readPastLimit = false;
+      Stream<List<int>> tooLarge() async* {
+        yield List.filled(60000, 1);
+        yield List.filled(60000, 2);
+        readPastLimit = true;
+        yield List.filled(60000, 3);
+      }
+
+      RamAudioBuffer? partial;
+      final result = await BackupAudioEngine.fetch(
+        'misreported',
+        dir: dir,
+        preferAac: false,
+        shouldAbort: () => false,
+        writeToDisk: false,
+        load: (_) async => [song(100000)],
+        open: (_) => tooLarge(),
+        onReadableBuffer: (buffer, _) => partial = buffer,
+      );
+      expect(result.error, contains('larger than expected'));
+      expect(readPastLimit, isFalse);
+      expect(partial?.isFinished, isTrue);
+      expect(partial?.length, 0);
     });
 
     test('a song too long for RAM starts from the file being written',

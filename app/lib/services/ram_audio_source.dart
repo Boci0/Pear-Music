@@ -22,11 +22,13 @@ class RamAudioBuffer {
     required this.videoId,
     required this.ext,
     this.expectedLength,
+    this.manifestDuration,
   });
 
   final String videoId;
   final String ext;
   final int? expectedLength;
+  final Duration? manifestDuration;
 
   final List<Uint8List> _chunks = [];
   final List<int> _chunkOffsets = [];
@@ -177,6 +179,11 @@ class RamAudioSource extends StreamAudioSource {
   final String contentType;
   final Duration stallTimeout;
 
+  // An open response cannot acquire byte-range support retroactively when
+  // the last segment arrives. A later seek needs a fresh source in this case.
+  bool _openedWithoutRanges = false;
+  bool get openedWithoutRanges => _openedWithoutRanges;
+
   bool _closed = false;
   final Completer<void> _closedSignal = Completer<void>();
 
@@ -190,6 +197,7 @@ class RamAudioSource extends StreamAudioSource {
   Future<StreamAudioResponse> request([int? start, int? end]) async {
     if (_closed) throw StateError('source closed');
     final total = buffer.isComplete ? buffer.length : buffer.expectedLength;
+    if (total == null) _openedWithoutRanges = true;
     final from = start ?? 0;
     final rawTo = end ?? total;
     final to = (rawTo != null && total != null && rawTo > total)

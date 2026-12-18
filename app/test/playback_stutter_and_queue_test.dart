@@ -110,6 +110,61 @@ void main() {
     expect(await out.readAsBytes(), equals(expected));
   });
 
+  for (final cap in [5, 8, 10]) {
+    test('saved $cap limit applies to radio, autoplay, reroll and Quick Mix', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final identity = IdentityService(prefs);
+      await identity.setRecommendationBatchSize(cap);
+      PlayerService.recommendationBatchSize = 1;
+      final restored = IdentityService(prefs);
+      expect(restored.recommendationBatchSize, cap);
+
+      RecommendationService.clearSessionHistory();
+      const seedId = 'seed0000001';
+      final seed = Song(
+        id: 'stream_$seedId', title: 'Seed', fileName: 'seed.m4a',
+        sourceDeviceId: 'stream', size: 0, checksum: seedId,
+        addedAt: DateTime(2026),
+      );
+      final choices = List.generate(35, (i) => RecommendationItem(
+        videoId: 'candidate${i.toString().padLeft(2, '0')}',
+        title: 'Choice $i',
+        artist: 'Artist $i',
+      ));
+      RecommendationService.setRadioBatchForTesting(
+        seedId, RecommendationBatch(items: choices),
+      );
+      final player = PlayerService(
+        LibraryService(), player: _NoopPlayer(isPlaying: true), identity: restored,
+      );
+      addTearDown(player.dispose);
+      player.currentSong = seed;
+      await player.startRadio(seed);
+      // Join the same pending fetch instead of sleeping or hitting a provider.
+      if (player.isLoadingRecommendations) {
+        await player.fetchAndAppendRecommendations();
+      }
+      expect(player.queue.length, 1 + cap);
+      final first = player.queue;
+      expect(first.first, seed);
+      expect(await player.fetchAndAppendRecommendations(), isTrue);
+      expect(player.queue.length, 1 + 2 * cap);
+      expect(first.length, 1 + cap);
+      expect(player.queue.map((s) => s.id).toSet().length, player.queue.length);
+      expect(await player.rerollUpcomingQueue(maxCount: 30), isTrue);
+      expect(player.queue.length, 1 + cap);
+
+      final mix = PlayerService.quickMixBatch(choices.map((e) => e.toSong()));
+      expect(mix.length, cap);
+      expect(PlayerService.quickMixBatch(mix.take(3)), hasLength(3));
+      await restored.setRecommendationBatchSize(cap == 5 ? 8 : 5);
+      expect(player.queue, hasLength(1 + cap));
+      expect(await player.fetchAndAppendRecommendations(), isTrue);
+      expect(player.queue, hasLength(1 + cap + (cap == 5 ? 8 : 5)));
+    });
+  }
+
   test('startRadio appends strictly one bounded recommendation batch instead of doubling', () async {
     final library = LibraryService();
     const seedVideoId = 'seedvid0001';

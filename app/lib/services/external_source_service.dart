@@ -17,6 +17,13 @@ import 'recommendation_service.dart';
 import 'youtube_search_service.dart';
 import 'youtube_service.dart';
 
+typedef _HlsManifest = ({
+  String initUrl,
+  List<String> segmentUrls,
+  Duration? duration,
+  DateTime fetchedAt,
+});
+
 /// Supported non-default audio discovery and link sources.
 enum ExternalSourceKind {
   bilibili('bili', 'Bilibili'),
@@ -235,15 +242,7 @@ class ExternalSourceService {
   static const int _maxBiliPlayInfoEntries = 32;
   static const Duration _biliPlayInfoTtl = Duration(minutes: 10);
 
-  static final LinkedHashMap<
-    String,
-    ({String initUrl, List<String> segmentUrls, DateTime fetchedAt})
-  >
-  _hlsManifestCache =
-      LinkedHashMap<
-        String,
-        ({String initUrl, List<String> segmentUrls, DateTime fetchedAt})
-      >();
+  static final _hlsManifestCache = <String, _HlsManifest>{};
   static const int _maxHlsManifestEntries = 32;
   static const Duration _hlsManifestTtl = Duration(minutes: 5);
   static const int _maxHlsSegments = 240;
@@ -1395,17 +1394,24 @@ class ExternalSourceService {
 
   /// Parses an HLS VOD fMP4 playlist (`#EXT-X-MAP:URI="..."` + segment URIs).
   @visibleForTesting
-  static ({String? initUrl, List<String> segmentUrls}) parseHlsVodSegments(
+  static ({String? initUrl, List<String> segmentUrls, Duration? duration})
+  parseHlsVodSegments(
     String m3u8Text,
     Uri baseUri,
   ) {
     String? initUrl;
     final segments = <String>[];
+    double? segmentSeconds;
+    double totalSeconds = 0;
+    var allTimed = true;
     final mapRe = RegExp(r'#EXT-X-MAP:[^\r\n]*URI="([^"]+)"');
     for (final rawLine in LineSplitter.split(m3u8Text)) {
       final line = rawLine.trim();
       if (line.isEmpty) continue;
       if (line.startsWith('#')) {
+        if (line.startsWith('#EXTINF:')) {
+          segmentSeconds = double.tryParse(line.substring(8).split(',').first);
+        }
         if (initUrl == null) {
           final m = mapRe.firstMatch(line);
           if (m != null) {
@@ -1415,14 +1421,25 @@ class ExternalSourceService {
         continue;
       }
       segments.add(baseUri.resolve(line).toString());
+      if (segmentSeconds != null && segmentSeconds.isFinite && segmentSeconds > 0) {
+        totalSeconds += segmentSeconds;
+      } else {
+        allTimed = false;
+      }
+      segmentSeconds = null;
     }
-    return (initUrl: initUrl, segmentUrls: segments);
+    // A partial sum is just as misleading as the player's buffered duration.
+    final ms = totalSeconds * 1000;
+    return (
+      initUrl: initUrl,
+      segmentUrls: segments,
+      duration: allTimed && ms.isFinite && ms > 0
+          ? Duration(milliseconds: ms.round())
+          : null,
+    );
   }
 
-  static Future<
-    ({String initUrl, List<String> segmentUrls, DateTime fetchedAt})?
-  >
-  _fetchHlsManifest(
+  static Future<_HlsManifest?> _fetchHlsManifest(
     String videoId,
     String m3u8Url, {
     Map<String, String> headers = const {},
@@ -1445,6 +1462,7 @@ class ExternalSourceService {
     final entry = (
       initUrl: parsed.initUrl!,
       segmentUrls: parsed.segmentUrls,
+      duration: parsed.duration,
       fetchedAt: DateTime.now(),
     );
     _hlsManifestCache[videoId] = entry;
@@ -1531,6 +1549,7 @@ class ExternalSourceService {
       final buffer = RamAudioBuffer(
         videoId: videoId,
         ext: ext,
+        manifestDuration: manifest.duration,
       );
       buffer.append(initBytes);
       buffer.append(seg0Bytes);

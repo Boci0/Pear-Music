@@ -148,7 +148,29 @@ mixin _PlayerPlayback
     log.record(song);
   }
 
-  static const StreamPlaybackResolver _streamResolver = StreamPlaybackResolver();
+  StreamPlaybackResolver get _streamResolver;
+
+  // A pause cancels a pending play request, but an already open stream must
+  // keep receiving its segments. Only replacing or closing it ends its life.
+  int _sourceGeneration = 0;
+  Future<File?>? _seekableCopy;
+  Duration? _pendingSeek;
+  Duration? get pendingSeek => _pendingSeek;
+  bool _reopeningForSeek = false;
+
+  bool get _needsSeekableCopy =>
+      _ramSource?.openedWithoutRanges == true ||
+      (_growingSource != null && _growingSource!.expectedLength == null);
+
+  void setScrubbingPosition(Duration? position);
+
+  void _resetStreamSeek() {
+    setScrubbingPosition(null);
+    _sourceGeneration++;
+    _seekableCopy = null;
+    _pendingSeek = null;
+    _reopeningForSeek = false;
+  }
 
   /// Play [song], optionally in the context of [queue] (e.g. a playlist).
   @override
@@ -173,6 +195,8 @@ mixin _PlayerPlayback
       unawaited(identity!.cacheFavoriteSongMetadata(song));
     }
     final token = requestToken ?? ++_playRequestToken;
+    _resetStreamSeek();
+    final generation = _sourceGeneration;
     _isManuallyPaused = false;
     _pendingNaturalAdvance = false;
     clearPlaybackError(notify: false);
@@ -209,8 +233,8 @@ mixin _PlayerPlayback
       if (!identical(queue, _queue)) {
         _autoAddedSongIds.clear();
         _shufflePlayedSongIds.clear();
+        _queue = List<Song>.of(queue);
       }
-      _queue = List<Song>.from(queue);
     } else if (_queue.isEmpty) {
       _queue = library.songs.isNotEmpty ? List<Song>.from(library.songs) : [song];
     }
@@ -237,6 +261,7 @@ mixin _PlayerPlayback
     if (_shuffle) {
       _shufflePlayedSongIds.add(song.id);
     }
+    _loadedSongId = null;
     currentSong = song;
     _pendingNaturalAdvance = false;
     _lastTrackLoadMs = -1;
@@ -249,23 +274,19 @@ mixin _PlayerPlayback
     );
     notifyListeners();
 
-    // Synchronously parse network artwork for streams or resolve local artwork with fast timeout
-    final Uri effectiveArtUri;
-    if (song.artwork != null && song.artwork!.startsWith('http')) {
-      final optimized = ArtworkService.optimizeArtworkUrl(song.artwork!);
-      effectiveArtUri = Uri.tryParse(optimized) ??
-          Uri.tryParse(song.artwork!) ??
-          await ArtworkService.defaultArtworkUri();
-    } else {
-      effectiveArtUri = await ArtworkService.songArtworkUri(song).timeout(
+    // Only the Android notification needs a file URI. The Windows media
+    // session uses the shared cover bytes, so avoid a second disk lookup
+    // and thumbnail write on the critical path of every track change.
+    if (token != _playRequestToken) return;
+    final handler = audioHandler;
+    if (handler != null) {
+      final artUri = await ArtworkService.songArtworkUri(song).timeout(
         const Duration(milliseconds: 150),
         onTimeout: () => ArtworkService.defaultArtworkUri(),
       );
+      if (token != _playRequestToken) return;
+      handler.updateSongMediaItem(song, artUri: artUri);
     }
-    if (token != _playRequestToken) return;
-    // The player still holds the previous song here, so its length is not
-    // passed on: the new song's arrives once it has loaded.
-    audioHandler?.updateSongMediaItem(song, artUri: effectiveArtUri);
 
     final stopwatch = Stopwatch()..start();
     _isLive = false;
@@ -276,7 +297,6 @@ mixin _PlayerPlayback
     final previousRam = _ramSource;
     _ramSource = null;
     previousRam?.close();
-    _loadedSongId = null;
     try {
       await _player.setLoopMode(_engineLoopMode);
       if (token != _playRequestToken) return;
@@ -285,12 +305,14 @@ mixin _PlayerPlayback
         final videoId =
             RecommendationService.extractVideoId(song.id) ??
             song.id.replaceFirst('stream_', '');
+        var opened = false;
         final outcome = await _streamResolver.resolveAndOpen(
           song: song,
           library: library,
           stopwatch: stopwatch,
           earlyStreamOpenTimeout: PlayerService.earlyStreamOpenTimeout,
-          isStale: () => token != _playRequestToken,
+          isStale: () => generation != _sourceGeneration ||
+              (!opened && token != _playRequestToken),
           openSource: _openSource,
           onMetadata: (meta) {
             _currentRouteType = meta.routeType;
@@ -312,6 +334,7 @@ mixin _PlayerPlayback
             notifyListeners();
           },
           onOpened: () {
+            opened = true;
             _loadedSongId = song.id;
             _resetStreamFailureCounters();
           },
@@ -431,17 +454,20 @@ mixin _PlayerPlayback
           DebugLog.write('[player] setSpeed failed: $e');
         }
       }
+      if (token != _playRequestToken) return;
       _songGain = LoudnessService.startGainFor(song);
       final targetVol = _effectiveVolume;
       await _player.setVolume(0.0);
       final musicStart = _musicStartFor(song);
-      if (musicStart > Duration.zero) {
+      if (token != _playRequestToken) return;
+      if (musicStart > Duration.zero && _pendingSeek == null && !_needsSeekableCopy) {
         try {
           await _player.seek(musicStart);
         } catch (e) {
           DebugLog.write('[player] could not skip the silent intro: $e');
         }
       }
+      if (token != _playRequestToken) return;
       unawaited(_player.play());
       _levelSong(song, token, pendingDownload);
       if (song.sourceDeviceId == 'stream') {
@@ -450,11 +476,11 @@ mixin _PlayerPlayback
         // and then streamed (and buffered) again on a slow connection.
         final id = RecommendationService.extractVideoId(song.id) ??
             song.id.replaceFirst('stream_', '');
-        final fetched = pendingDownload?.then<void>((_) {}, onError: (_) {}) ??
-            Future<void>.value();
-        unawaited(fetched
-            .then((_) => StreamCacheManager.flushRamToDisk(id))
-            .catchError((Object _) => null));
+        final cached = (pendingDownload ?? Future<File?>.value())
+            .catchError((Object _) => null)
+            .then((file) async => await StreamCacheManager.flushRamToDisk(id) ?? file)
+            .catchError((Object _) => null);
+        if (_needsSeekableCopy) _seekableCopy = cached;
       }
       if (LoudnessService.isMeasured(song)) _levelNextSong();
       _maybeCompactMemory();
@@ -470,7 +496,10 @@ mixin _PlayerPlayback
       _isLoadingTrack = false;
       _isAdvancing = false;
       _consecutiveStreamFailures = 0;
-      audioHandler?.updateSongDuration(song.id, _player.duration);
+      audioHandler?.updateSongDuration(song.id, duration);
+      final queued = _pendingSeek;
+      _pendingSeek = null;
+      if (queued != null && !_isLive) unawaited(seek(queued));
       _publishNotificationState();
       var willAutoReroll = false;
       if (_autoRerollSeed) {
@@ -527,6 +556,7 @@ mixin _PlayerPlayback
         _isLoadingTrack = false;
         _isBufferingNext = false;
         _bufferingVideoId = null;
+        if (!_reopeningForSeek) _pendingSeek = null;
         // The previous live stream's relay is stopped only now that this song
         // has its own source: stopping it earlier makes the player report the
         // old stream's end, about five seconds on, as a finished song.
@@ -657,6 +687,7 @@ mixin _PlayerPlayback
       _isPreloadingUpcoming = false;
     }
     if (_isLoadingTrack || _isBufferingNext) {
+      _pendingSeek = null;
       _isLoadingTrack = false;
       _isBufferingNext = false;
       _bufferingVideoId = null;
@@ -778,6 +809,7 @@ mixin _PlayerPlayback
     if (_isLoadingTrack || _isBufferingNext) {
       DebugLog.write('[player] toggle() tapped while audio is buffering; cancelling load and pausing');
       _playRequestToken++;
+      _pendingSeek = null;
       _isLoadingTrack = false;
       _isBufferingNext = false;
       _bufferingVideoId = null;
@@ -1149,14 +1181,103 @@ mixin _PlayerPlayback
     );
   }
 
+  // The original HTTP response had no size, so the engine can only seek
+  // inside its read-ahead cache. Reopen once, on demand, without replaying
+  // the song through history, recommendations or the queue.
+  Future<void> _seekWhenCached(Future<File?> cached) async {
+    final generation = _sourceGeneration;
+    _reopeningForSeek = true;
+    var replacing = false;
+    try {
+      final file = await cached.timeout(const Duration(minutes: 2));
+      if (generation != _sourceGeneration) return;
+      final ram = _ramSource;
+      final growing = _growingSource;
+      final disk = file != null && await file.exists() ? file : null;
+      final memory = ram != null && ram.buffer.isComplete
+          ? RamAudioSource(buffer: ram.buffer, contentType: ram.contentType)
+          : null;
+      if (disk == null && memory == null) {
+        throw StateError('download did not complete');
+      }
+      if (generation != _sourceGeneration) return;
+      final resume = _player.playing;
+      if (resume) await _player.pause();
+      if (generation != _sourceGeneration) return;
+      replacing = true;
+      AudioSource source = disk == null ? memory! : AudioSource.file(disk.path);
+      try {
+        await _openSource(source);
+      } on PlayerInterruptedException {
+        rethrow;
+      } catch (_) {
+        // The cache can be cleared between the existence check and open.
+        if (generation != _sourceGeneration || disk == null || memory == null) {
+          rethrow;
+        }
+        source = memory;
+        await _openSource(source);
+      }
+      if (generation != _sourceGeneration) return;
+      _ramSource = source is RamAudioSource ? source : null;
+      _growingSource = null;
+      ram?.close();
+      if (growing != null) unawaited(growing.close());
+      _currentLoadedFile = source is UriAudioSource ? disk : null;
+      _seekableCopy = null;
+      // A newer tap can arrive even while the file is opening.
+      Duration target;
+      do {
+        target = _pendingSeek!;
+        _lastPosition = target;
+        await _player.seek(target);
+        if (generation != _sourceGeneration) return;
+      } while (_pendingSeek != target);
+      if (resume && !_isManuallyPaused) unawaited(_player.play());
+    } catch (e) {
+      if (generation != _sourceGeneration) return;
+      DebugLog.write('[player] Could not seek cached stream: $e');
+      if (replacing && currentSong != null) {
+        // Never resume the half-open engine or replay from zero unnoticed.
+        _loadedSongId = null;
+        _seekableCopy = null;
+        _setPlaybackError(PlaybackError(
+          song: currentSong!,
+          label: 'Could not seek. Tap play to reload.',
+          message: 'Could not reopen the track. Tap play to reload it.',
+        ));
+      } else {
+        _notifyUser('Could not seek this stream. Try again when it finishes loading.');
+      }
+    } finally {
+      if (generation == _sourceGeneration) {
+        _pendingSeek = null;
+        _reopeningForSeek = false;
+        notifyListeners();
+      }
+    }
+  }
+
   Future<void> seek(Duration position) async {
     // A live stream's position is only what has been buffered; it is moved
     // with seekLive.
     if (_isLive) return;
     _silenceTail();
+    if (_isLoadingTrack && currentSong?.sourceDeviceId == 'stream') {
+      _pendingSeek = position;
+      notifyListeners();
+      return;
+    }
+    final cached = _seekableCopy;
+    if (cached != null || _reopeningForSeek) {
+      _pendingSeek = position;
+      notifyListeners();
+      if (!_reopeningForSeek) await _seekWhenCached(cached!);
+      return;
+    }
     // A seek back from the last seconds is the user's, not a loop wrap.
     _lastPosition = position;
-    final dur = _player.duration;
+    final dur = duration;
     // A live stream's reported length is only what has been buffered, so
     // seeking to its end must not count as the song finishing.
     if (!_isLive &&
