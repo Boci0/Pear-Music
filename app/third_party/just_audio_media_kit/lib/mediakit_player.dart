@@ -207,6 +207,9 @@ class MediaKitPlayer extends AudioPlayerPlatform {
         .clamp(0.05, 5.0)
         .toStringAsFixed(2);
     final props = <MapEntry<String, String>>[
+      // The video view owns a separate player. Skip embedded cover and video
+      // decoding completely in the audio player, even with null video output.
+      const MapEntry('vid', 'no'),
       const MapEntry('sid', 'no'),
       MapEntry('cache-on-disk', JustAudioMediaKit.cacheOnDisk ? 'yes' : 'no'),
       MapEntry('audio-buffer', audioBuf),

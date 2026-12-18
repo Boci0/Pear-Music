@@ -96,12 +96,19 @@ class VisualizerFeed with WidgetsBindingObserver {
 
   bool get hasNativeFft => _hasNativeFft;
 
+  // Keep capture alive so the next audible frame can wake parked waves.
+  // Brief gaps stay animated and an unavailable device keeps its fallback.
+  static const _quietFrames = 24;
+  int _silentFrames = 0;
+  bool get nativeSilent => _hasNativeFft && _silentFrames >= _quietFrames;
+
   /// Records whether a real spectrum is arriving, and tells the widgets when
   /// that changes: one that parked because nothing was arriving yet has to be
   /// woken when the first frames come in.
   void _setNativeFft(bool value) {
     if (_hasNativeFft == value) return;
     _hasNativeFft = value;
+    _silentFrames = 0;
     changes.value++;
   }
 
@@ -541,6 +548,10 @@ class VisualizerFeed with WidgetsBindingObserver {
         targetBins[i] = 0.0;
         _bandAvg[i] *= 0.97;
       }
+      if (_hasNativeFft && _silentFrames < _quietFrames &&
+          ++_silentFrames == _quietFrames) {
+        changes.value++;
+      }
       return;
     }
 
@@ -584,6 +595,9 @@ class VisualizerFeed with WidgetsBindingObserver {
           ? prev + (mixed - prev) * 0.85
           : prev + (mixed - prev) * 0.58;
     }
+    final wake = nativeSilent;
+    _silentFrames = 0;
+    if (wake) changes.value++;
   }
 
   /// Called by a widget on every tick. Fills the targets with the harmonic
@@ -617,11 +631,11 @@ class VisualizerFeed with WidgetsBindingObserver {
     final flutterRad = (songMs / 160.0) * math.pi * 2.0; // percussion
     final shimmerRad = (songMs / 95.0) * math.pi * 2.0; // treble shimmer
 
+    final beatSin = 0.5 + 0.5 * math.sin(beatRad);
+    final kick = math.pow(beatSin, 3.2).toDouble() * 0.72;
     for (int i = 0; i < barCount; i++) {
       final norm = i / (barCount - 1); // 0 at bass, 1 at treble
 
-      final beatSin = 0.5 + 0.5 * math.sin(beatRad);
-      final kick = math.pow(beatSin, 3.2).toDouble() * 0.72;
       final subBass = (0.5 + 0.5 * math.sin(barRad - norm * 2.0)) * 0.35;
       final bassWeight = math.max(0.0, 1.0 - norm * 2.0);
       final bassComponent = (kick + subBass) * bassWeight;
@@ -638,7 +652,7 @@ class VisualizerFeed with WidgetsBindingObserver {
       final trebleWeight = math.max(0.0, (norm - 0.35) * 1.54);
       final trebleComponent = (hiHat + shimmer) * trebleWeight;
 
-      final eqCurve = 0.16 + (0.08 * math.sin(norm * math.pi));
+      final eqCurve = 0.16 + (0.08 * midWeight);
       final bandResonance = 0.88 + 0.12 * math.sin(i * 19.37 + (songMs / 520.0));
 
       final energy =
@@ -664,6 +678,14 @@ class SpectrumPhysics {
   static const double _ceilingGravity = 0.30; // extra fall with height
   static const double _wallResistance = 0.50; // deceleration near the top
   static const double _trailDecay = 0.018; // ghost bar descent per frame
+
+  static final _bands = List<int>.generate(barCount, (i) {
+    const dMin = 1.0 / barCount;
+    const dMax = 1.0 - dMin;
+    final d = ((i + 0.5) / barCount * 2.0 - 1.0).abs();
+    final norm = ((d - dMin) / (dMax - dMin)).clamp(0.0, 1.0);
+    return (norm * (barCount - 1)).round();
+  }, growable: false);
 
   final List<double> display = List<double>.filled(barCount, 0.0);
   final List<double> trail = List<double>.filled(barCount, 0.0);
@@ -709,15 +731,8 @@ class SpectrumPhysics {
     }
 
     if (playing) {
-      const double dMin = 1.0 / barCount;
-      const double dMax = 1.0 - dMin;
       for (int i = 0; i < barCount; i++) {
-        // 0.0 at the centre bar, 1.0 at the outermost, normalised so the full
-        // band range is used.
-        final d = ((i + 0.5) / barCount * 2.0 - 1.0).abs();
-        final norm = ((d - dMin) / (dMax - dMin)).clamp(0.0, 1.0);
-        final band = (norm * (barCount - 1)).round().clamp(0, barCount - 1);
-        final targetVal = targets[band];
+        final targetVal = targets[_bands[i]];
 
         double cur = display[i];
         if (targetVal > cur) {

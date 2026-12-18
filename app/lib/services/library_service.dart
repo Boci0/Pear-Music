@@ -292,13 +292,12 @@ class LibraryService extends ChangeNotifier {
     _rebuildIndexMaps();
     if (_indexFile == null || !await _indexFile!.exists()) return;
     try {
-      final raw = await _indexFile!.readAsString();
-      final dynamic decoded;
-      if (raw.length > 32768) {
-        decoded = await compute(_parseJsonString, raw);
-      } else {
-        decoded = jsonDecode(raw);
-      }
+      final file = _indexFile!;
+      // Embedded covers can make the index tens of MB. Decode large files
+      // incrementally in the worker so the UI never retains the raw JSON.
+      final decoded = await file.length() > 32768
+          ? await compute(_readIndex, file.path)
+          : _indexDecoder().convert(await file.readAsString());
       if (decoded is List) {
         final seenIds = <String>{};
         final seenChecksums = <String>{};
@@ -443,16 +442,27 @@ class LibraryService extends ChangeNotifier {
   /// it). One save at batch completion ([flushSaveIndex]) is enough.
   bool deferIndexSaves = false;
 
-  /// Runs in a background isolate: serialises the whole song list to JSON and
-  /// writes it straight to the file, so the multi-megabyte string never has to
-  /// cross back into the main isolate (where it would raise the old-gen heap
-  /// high-water mark that only a restart resets).
+  /// Runs in a worker. Encode one song at a time, keeping the existing
+  /// JSON array format without a library-sized string and UTF-8 copy.
   static Future<void> _encodeAndWriteSongsJson(
     (String, List<Song>) args,
   ) async {
     final (path, songs) = args;
-    final jsonStr = jsonEncode(songs.map((s) => s.toJson()).toList());
-    await writeFileAtomically(path, jsonStr);
+    final tmp = File('$path.tmp');
+    final out = tmp.openSync(mode: FileMode.write);
+    try {
+      final encoder = JsonUtf8Encoder();
+      out.writeStringSync('[');
+      for (var i = 0; i < songs.length; i++) {
+        if (i != 0) out.writeStringSync(',');
+        out.writeFromSync(encoder.convert(songs[i].toJson()));
+      }
+      out.writeStringSync(']');
+      out.flushSync();
+    } finally {
+      out.closeSync();
+    }
+    await _replaceFile(tmp, path);
   }
 
   /// Writes [contents] to a temporary file next to [path] and renames it
@@ -461,12 +471,16 @@ class LibraryService extends ChangeNotifier {
   static Future<void> writeFileAtomically(String path, String contents) async {
     final tmp = File('$path.tmp');
     await tmp.writeAsString(contents, flush: true);
+    await _replaceFile(tmp, path);
+  }
+
+  static Future<void> _replaceFile(File tmp, String path) async {
     try {
       await tmp.rename(path);
     } catch (_) {
       // Rename can fail on Windows while another process (an antivirus
       // scan, a backup tool) holds the target; fall back to a direct write.
-      await File(path).writeAsString(contents, flush: true);
+      await tmp.copy(path);
       try {
         await tmp.delete();
       } catch (_) {}
@@ -1244,4 +1258,16 @@ class _DigestCapture implements Sink<crypto.Digest> {
   void close() {}
 }
 
-dynamic _parseJsonString(String raw) => jsonDecode(raw);
+// Many tracks in one album carry an identical embedded thumbnail. Share
+// the immutable string while parsing, without keeping a permanent registry.
+JsonDecoder _indexDecoder() {
+  final covers = <String>{};
+  return JsonDecoder((key, value) {
+    if (key != 'artwork' || value is! String) return value;
+    if (covers.add(value)) return value;
+    return covers.lookup(value);
+  });
+}
+
+Future<dynamic> _readIndex(String path) =>
+    File(path).openRead().transform(utf8.decoder).transform(_indexDecoder()).single;

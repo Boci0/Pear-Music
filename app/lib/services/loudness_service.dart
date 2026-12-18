@@ -293,7 +293,11 @@ class LoudnessService {
   /// already known (songs measured by older builds are measured again once,
   /// to find their music span). Safe to call repeatedly: one measurement per song, one
   /// song at a time.
-  static Future<double?> measure(Song song, String path) async {
+  static Future<double?> measure(
+    Song song,
+    String path, {
+    bool Function()? stillWanted,
+  }) async {
     if (!isSupported) return null;
     await load();
     final key = keyFor(song);
@@ -302,6 +306,17 @@ class LoudnessService {
         _spans.containsKey(key) &&
         !_needsOnsets.contains(key)) {
       return known;
+    }
+    // Settle speculative playback requests before enqueueing them. Rapid
+    // skips used to build a serial backlog of full decodes for abandoned
+    // songs. Finished tracks without a guard still get measured as usual.
+    final settleFirst = Platform.isWindows && stillWanted != null;
+    if (settleFirst) {
+      if (!stillWanted()) return known;
+      final delay = debugSettleDelayOverride ?? _windowsSettle;
+      if (delay > Duration.zero) await Future<void>.delayed(delay);
+      if (!stillWanted()) return known;
+      if (isMeasured(song)) return _lufs[key];
     }
     final running = _inFlight[key];
     if (running != null) return running;
@@ -312,7 +327,7 @@ class LoudnessService {
       LoudnessAnalysis? result;
       final sw = Stopwatch()..start();
       try {
-        result = await _measureFile(path);
+        result = await _measureFile(path, settled: settleFirst);
       } catch (e) {
         DebugLog.write('[loudness] measuring "${song.title}" failed: $e');
       }
@@ -350,7 +365,10 @@ class LoudnessService {
   @visibleForTesting
   static Duration? debugSettleDelayOverride;
 
-  static Future<LoudnessAnalysis?> _measureFile(String path) async {
+  static Future<LoudnessAnalysis?> _measureFile(
+    String path, {
+    required bool settled,
+  }) async {
     if (!await File(path).exists()) return null;
     final tmpDir = await getTemporaryDirectory();
     final wav = p.join(
@@ -362,7 +380,7 @@ class LoudnessService {
         final dll = p.join(p.dirname(Platform.resolvedExecutable), 'libmpv-2.dll');
         if (!await File(dll).exists()) return null;
         final settle = debugSettleDelayOverride ?? _windowsSettle;
-        if (settle > Duration.zero) {
+        if (!settled && settle > Duration.zero) {
           await Future<void>.delayed(settle);
         }
         return await Isolate.run(() {
@@ -453,6 +471,11 @@ bool _decodeWithMpv(String dllPath, String input, String output) {
   try {
     const options = {
       'config': 'no',
+      // The analysis decoder reads a local file once, at full speed.
+      // It never seeks backwards or needs a streaming readahead cache.
+      'cache': 'no',
+      'demuxer-max-bytes': '524288',
+      'demuxer-max-back-bytes': '0',
       'ao': 'pcm',
       'ao-pcm-waveheader': 'yes',
       'vid': 'no',

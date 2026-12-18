@@ -186,6 +186,19 @@ void main() {
       }
     });
 
+    test('pitch windows wrap across the ring and keep fractional-rate timing', () {
+      const notes = [970, 1950, 4810, 7800, 10020];
+      final input = song(notes, seconds: 11);
+      final analysis = LoudnessMeter.analyzeSamples(
+        [for (int i = 0; i < input.length; i += 2) input[i]],
+        channels: 1, sampleRate: 22050,
+      )!;
+      expect(analysis.onsetsMs, hasLength(notes.length));
+      for (var i = 0; i < notes.length; i++) {
+        expect(analysis.onsetsMs[i], closeTo(notes[i], 35));
+      }
+    });
+
     test('a steady sound has none', () {
       final analysis = LoudnessMeter.analyzeSamples(
         song(const []),

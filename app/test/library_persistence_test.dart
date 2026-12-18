@@ -45,6 +45,30 @@ void main() {
     expect(kept.readAsStringSync(), '[{"id": "a", "title": "trunc');
   });
 
+  test('large index keeps Unicode and covers across a streamed rewrite', () async {
+    final index = File(p.join(tempDir.path, 'index.json'));
+    final cover = 'a' * 90000;
+    writeAudio('a');
+    writeAudio('b');
+    await index.writeAsString(jsonEncode([
+      {..._songJson('a'), 'title': '夜空', 'artwork': cover},
+      _songJson('missing'),
+      {..._songJson('b'), 'artist': 'Étoile', 'artwork': cover},
+    ]));
+
+    final library = LibraryService()..debugBaseDirectory = tempDir;
+    await library.init();
+    expect(library.songs.first.artwork, same(library.songs.last.artwork));
+    await library.flushSaveIndex();
+    final saved = jsonDecode(await index.readAsString()) as List;
+    expect(saved.map((item) => item['id']), ['a', 'b']);
+    expect(saved.first['title'], '夜空');
+    expect(saved.last['artist'], 'Étoile');
+    expect(saved.last['artwork'], cover);
+    expect(File('${index.path}.tmp').existsSync(), isFalse);
+    library.dispose();
+  });
+
   test('one malformed entry does not cost the rest of the library', () async {
     writeAudio('a');
     writeAudio('b');

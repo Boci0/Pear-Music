@@ -56,6 +56,7 @@ void main() {
 
   group('YtDlpPrewarmer', () {
     test('prewarm failures are swallowed and leave no spare', () async {
+      YtDlpPrewarmer.setEnabledForTesting(true);
       await YtDlpPrewarmer.instance.prewarm(
         bin: r'C:\definitely\not\here\yt-dlp.exe',
         baseArgs: const ['-f', 'bestaudio'],

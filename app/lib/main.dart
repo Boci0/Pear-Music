@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
@@ -55,10 +56,14 @@ Future<void> main([List<String> args = const []]) async {
     // covered, which otherwise piles up native memory.
     WindowOcclusion.start(enabled: !args.contains('--no-occlusion'));
 
-    // Clamp Flutter image cache to 12 MB / 48 entries; thumbnails decode at
-    // <= 96 px (~36 KB each), so 12 MB easily covers active lists and covers.
-    PaintingBinding.instance.imageCache.maximumSizeBytes = 12 * 1024 * 1024;
-    PaintingBinding.instance.imageCache.maximumSize = 48;
+    // Flutter's decoded images and Skia's GPU resources have separate budgets.
+    // Keep room for covers and glyphs without retaining large transition
+    // surfaces on Windows, where integrated graphics share system memory.
+    final windows = !kIsWeb && Platform.isWindows;
+    if (windows) unawaited(_limitDesktopRasterCache());
+    final images = PaintingBinding.instance.imageCache;
+    images.maximumSizeBytes = (windows ? 4 : 8) * 1024 * 1024;
+    images.maximumSize = windows ? 32 : 48;
 
     // Mirror every debugPrint into a rotating peerm_debug.log file so release
     // builds (no console on Windows) can still be diagnosed in the field:
@@ -75,13 +80,12 @@ Future<void> main([List<String> args = const []]) async {
     };
 
     // Enables the media_kit backend for Windows audio playback.
-    // Keep demuxer buffers in RAM (no cache-on-disk temp file stalls), give
-    // 4 MB forward readahead with a lean 1.5 MB back buffer, raise libmpv's
-    // WASAPI audio-buffer to 0.5 s to ride out brief CPU/UI/video spikes, and
+    // Keep demuxer buffers in RAM, with a smaller history on Windows.
+    // Keep the 0.5 s WASAPI output buffer for brief CPU/UI/video spikes and
     // disable scaletempo pitch mode so speed/crossfade calls never clobber EQ.
     try {
-      JustAudioMediaKit.bufferSize = 4 * 1024 * 1024;
-      JustAudioMediaKit.backBufferSize = 1536 * 1024;
+      JustAudioMediaKit.bufferSize = (windows ? 2 : 4) * 1024 * 1024;
+      JustAudioMediaKit.backBufferSize = (windows ? 512 : 1536) * 1024;
       JustAudioMediaKit.audioBufferSeconds = 0.5;
       JustAudioMediaKit.cacheOnDisk = false;
       JustAudioMediaKit.pitch = false;
@@ -121,6 +125,19 @@ Future<void> main([List<String> args = const []]) async {
     debugPrint('[pearmusic] Uncaught zone exception: $error');
     debugPrint('[pearmusic] $stack');
   });
+}
+
+Future<void> _limitDesktopRasterCache() async {
+  try {
+    await SystemChannels.skia.invokeMethod<bool>(
+      'Skia.setResourceCacheMaxBytes',
+      2 * 1024 * 1024,
+    );
+  } on MissingPluginException {
+    // Other renderers can manage their own cache.
+  } on PlatformException catch (error) {
+    debugPrint('[renderer] Could not set the cache budget: $error');
+  }
 }
 
 Future<void> _bootstrapAndRunApp(List<String> args) async {
@@ -166,8 +183,7 @@ Future<void> _bootstrapAndRunApp(List<String> args) async {
   final youtube = YoutubeService();
   // Check for desktop yt-dlp updates in the background; do not spawn an idle
   // yt-dlp spare at startup (~40-55 MB Python child) since local playback and
-  // the InnerTube fast engine do not need it. Spares still boot on demand
-  // after a fallback fetch runs.
+  // the InnerTube fast engine do not need it. Windows spares are opt-in.
   unawaited(YoutubeService.checkDesktopYtDlpUpdate());
   unawaited(YoutubeService.cleanupOrphanedTempDirs());
 

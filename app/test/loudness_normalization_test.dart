@@ -88,6 +88,20 @@ void main() {
     PlayerService.debugCubicVolumeOverride = null;
   });
 
+  test('Windows skips abandoned analysis during the settling delay', () async {
+    LoudnessService.debugSettleDelayOverride = const Duration(milliseconds: 1);
+    final song = _streamSong('skiptesting');
+    var checks = 0;
+    final result = await LoudnessService.measure(
+      song,
+      p.join(sandbox.path, 'skipped.wav'),
+      stillWanted: () => ++checks == 1,
+    );
+    expect(checks, 2);
+    expect(result, isNull);
+    expect(LoudnessService.isMeasured(song), isFalse);
+  }, skip: !Platform.isWindows);
+
   group('onsets', () {
     test('survive the compact encoding (to the nearest 10 ms)', () {
       const onsets = [0, 120, 125, 480, 1000, 61234, 200000];

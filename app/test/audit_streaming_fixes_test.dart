@@ -356,12 +356,19 @@ void main() {
       StreamCacheManager.cancelActiveDownload(exceptVideoId: 'auditpreserve2');
       gate.complete();
 
-      await fetch.timeout(const Duration(seconds: 10));
-      expect(
-        StreamCacheManager.getRamCachedBuffer('auditpreserve2'),
-        isNotNull,
-        reason: 'the stale preload sequence must not abort a preserved fetch',
-      );
+      final result = await fetch.timeout(const Duration(seconds: 10));
+      final ram = StreamCacheManager.getRamCachedBuffer('auditpreserve2');
+      if (Platform.isWindows) {
+        expect(ram, isNull);
+        expect(result, isNotNull);
+        expect(await result!.length(), 90000);
+        expect((await StreamCacheManager.getCachedFile('auditpreserve2'))?.path,
+            result.path);
+      } else {
+        expect(ram?.length, 90000);
+      }
+      expect(StreamCacheManager.isStreamCachedSync('auditpreserve2'), isTrue,
+          reason: 'the stale preload sequence must not abort a preserved fetch');
       expect(lookups, 1);
     });
   });

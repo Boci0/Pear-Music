@@ -225,6 +225,7 @@ class BackupAudioEngine {
     required Duration totalTimeout,
     void Function(int bytes)? onBytes,
     bool Function()? playing,
+    int? maxBytes,
   }) async {
     final done = Completer<String?>();
     var bytes = 0;
@@ -255,6 +256,9 @@ class BackupAudioEngine {
         if (!(playing?.call() ?? false) && DateTime.now().isAfter(deadline)) {
           return finish('took too long');
         }
+        if (maxBytes != null && bytes + chunk.length > maxBytes) {
+          return finish('larger than expected (${bytes + chunk.length} bytes)');
+        }
         try {
           write(chunk);
         } catch (e) {
@@ -277,7 +281,7 @@ class BackupAudioEngine {
   /// Tracks up to this size are buffered in RAM while downloading instead of
   /// being written to a temporary file first; larger or unsized transfers
   /// stream straight to a temporary file on disk to keep RAM bounded.
-  static const int maxSingleRamTrackBytes = 25 * 1024 * 1024;
+  static const int maxSingleRamTrackBytes = 8 * 1024 * 1024;
 
   /// Downloads the best audio for [videoId] into RAM (or into [dir] as
   /// `<id>.<ext>` when [writeToDisk] is true or the track exceeds
@@ -325,7 +329,9 @@ class BackupAudioEngine {
       final finalFile = File(p.join(dir.path, '$videoId.$ext'));
       final half = pick.bytes > 0 ? pick.bytes ~/ 2 : readableAfter;
       final announceAt = half < readableAfter ? half : readableAfter;
-      final useRamBuffer =
+      // A disk-only fetch (including Windows lookahead) has no RAM reader.
+      // Stream straight to its temporary file to avoid retaining a second copy.
+      final useRamBuffer = (!writeToDisk || onReadableBuffer != null) &&
           pick.bytes > 0 && pick.bytes <= maxSingleRamTrackBytes;
 
       if (useRamBuffer) {
@@ -338,6 +344,9 @@ class BackupAudioEngine {
         final copied = await _copy(
           (open ?? _open)(pick),
           buffer.append,
+          // A misreported length must not turn a small transfer into an
+          // unbounded buffer. Reject it before duplicating the next chunk.
+          maxBytes: (pick.bytes * 1.01).floor().clamp(0, maxSingleRamTrackBytes),
           shouldAbort: shouldAbort,
           idleTimeout: idleTimeout,
           totalTimeout: totalTimeout,
@@ -362,11 +371,6 @@ class BackupAudioEngine {
         final tooShort = written < 50000 || written < pick.bytes * 0.98;
         if (tooShort) {
           final err = 'incomplete download ($written of ${pick.bytes} bytes)';
-          buffer.markFailed(err);
-          return BackupFetchResult.failed(err);
-        }
-        if (written > pick.bytes * 1.01) {
-          final err = 'larger than expected ($written of ${pick.bytes} bytes)';
           buffer.markFailed(err);
           return BackupFetchResult.failed(err);
         }

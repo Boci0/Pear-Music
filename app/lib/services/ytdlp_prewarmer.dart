@@ -22,21 +22,19 @@ class YtDlpPrewarmer {
 
   YtDlpPrewarmer._();
 
-  /// Whether pre-booting is used at all. Set `PEERM_YTDLP_PREWARM=0` to always
-  /// spawn on demand (the original behaviour).
+  /// On Windows a spare keeps a whole interpreter resident. Start on demand
+  /// unless PEERM_YTDLP_PREWARM=1 explicitly favours faster fallback calls.
   static bool get enabled => _enabled ??= _readEnabled();
 
   static bool? _enabled;
 
   static bool _readEnabled() {
     try {
-      final raw = Platform.environment['PEERM_YTDLP_PREWARM'];
-      if (raw != null &&
-          (raw == '0' || raw.toLowerCase() == 'false' || raw.toLowerCase() == 'off')) {
-        return false;
-      }
+      final raw = Platform.environment['PEERM_YTDLP_PREWARM']?.toLowerCase();
+      if (raw == '1' || raw == 'true' || raw == 'on') return true;
+      if (raw == '0' || raw == 'false' || raw == 'off') return false;
     } catch (_) {}
-    return true;
+    return !Platform.isWindows;
   }
 
   @visibleForTesting

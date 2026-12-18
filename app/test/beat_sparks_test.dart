@@ -419,8 +419,10 @@ void main() {
         .map((w) => w.foregroundPainter as dynamic)
         .toList();
     expect(painters, hasLength(2));
-    expect(painters[0].indent, 80.0);
-    expect(painters[1].indent, 80.0 + PearRowLook.numberWidth);
+    // Phone cover starts at the 16px page gutter, with 12px before the title.
+    const titleStart = 16.0 + 44 + 12;
+    expect(painters[0].indent, titleStart);
+    expect(painters[1].indent, titleStart + PearRowLook.numberWidth);
   });
 
   testWidgets('bright white album art keeps dot alpha bounded for text readability', (

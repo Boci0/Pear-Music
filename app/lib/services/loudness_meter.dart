@@ -25,18 +25,23 @@ class LoudnessMeter {
     try {
       final format = await _readHeader(raf);
       if (format == null) return null;
-      final meter = _Accumulator(format.channels, format.sampleRate);
       final bytesPerSample = format.bits ~/ 8;
       final frameBytes = bytesPerSample * format.channels;
+      final meter = _Accumulator(
+        format.channels, format.sampleRate, format.dataLength ~/ frameBytes,
+      );
       const chunkFrames = 65536;
+      // This runs in the analysis isolate. Reuse one PCM block instead
+      // of allocating the entire decoded track over successive reads.
+      final block = Uint8List(chunkFrames * frameBytes);
+      final data = ByteData.sublistView(block);
       var remaining = format.dataLength;
       while (remaining >= frameBytes) {
-        final want = math.min(remaining, chunkFrames * frameBytes);
-        final bytes = await raf.read(want - want % frameBytes);
-        if (bytes.isEmpty) break;
-        remaining -= bytes.length;
-        final data = ByteData.sublistView(bytes);
-        final samples = bytes.length ~/ bytesPerSample;
+        final want = math.min(remaining, block.length);
+        final count = raf.readIntoSync(block, 0, want - want % frameBytes);
+        if (count == 0) break;
+        remaining -= count;
+        final samples = count ~/ bytesPerSample;
         if (format.isFloat) {
           for (var i = 0; i < samples; i++) {
             meter.add(data.getFloat32(i * 4, Endian.little));
@@ -59,7 +64,7 @@ class LoudnessMeter {
     required int channels,
     required int sampleRate,
   }) {
-    final meter = _Accumulator(channels, sampleRate);
+    final meter = _Accumulator(channels, sampleRate, interleaved.length ~/ channels);
     for (final s in interleaved) {
       meter.add(s);
     }
@@ -72,7 +77,7 @@ class LoudnessMeter {
     required int channels,
     required int sampleRate,
   }) {
-    final meter = _Accumulator(channels, sampleRate);
+    final meter = _Accumulator(channels, sampleRate, interleaved.length ~/ channels);
     for (final s in interleaved) {
       meter.add(s);
     }
@@ -110,7 +115,7 @@ class LoudnessMeter {
         }
         final isFloat = audioFormat == 3 && bits == 32;
         if (!isFloat && !(audioFormat == 1 && bits == 16)) return null;
-        if (channels < 1 || sampleRate < 8000) return null;
+        if (channels < 1 || channels > 32 || sampleRate < 8000) return null;
         // A writer that could not seek back leaves the size unset (0 or
         // 0xFFFFFFFF); the data then runs to the end of the file.
         final position = await raf.position();
@@ -171,7 +176,10 @@ class _OnsetDetector {
   final int _hopFrames;
   final _Biquad _highPass;
   final _Biquad _lowPass;
-  final List<double> _hopDb = [];
+  late final Float64List _hopDb;
+  late final Uint8List _pitched;
+  int _hops = 0;
+  int _nextPitch = 3;
   double _hopSum = 0;
   int _frameInHop = 0;
 
@@ -179,55 +187,84 @@ class _OnsetDetector {
   /// everything above 3 kHz) for the pitch check, as 16-bit samples.
   final int _decimate;
   late final double _keptRate;
-  final List<Int16List> _kept = [];
-  Int16List _chunk = Int16List(_chunkSize);
-  int _inChunk = 0;
+  late final Int16List _recent;
+  late final Float64List _pitchWindow;
+  late final int _pitchLength, _minLag, _maxLag;
   int _decimateCount = 0;
-  static const int _chunkSize = 1 << 16;
+  int _keptLength = 0;
+  int _write = 0;
 
-  _OnsetDetector(int sampleRate)
+  _OnsetDetector(int sampleRate, int frames)
     : _hopFrames = math.max(1, (sampleRate / 100).round()),
       _highPass = _Biquad.highPass(200, sampleRate),
       _lowPass = _Biquad.lowPass(3000, sampleRate),
       _decimate = math.max(1, sampleRate ~/ 8000) {
     _keptRate = sampleRate / _decimate;
+    _pitchLength = (0.040 * _keptRate).round();
+    _minLag = math.max(1, (_keptRate / 1000).floor());
+    _maxLag = (_keptRate / 80).ceil();
+    _pitchWindow = Float64List(_pitchLength + _maxLag);
+    final hops = frames ~/ _hopFrames;
+    _hopDb = Float64List(hops);
+    _pitched = Uint8List(hops);
+    // A pitch window ends 72.5 ms after the hop starts. Keep 100 ms
+    // including the wait for the next complete hop. Rates such as 22050 Hz
+    // round the hop up to a whole frame, so account for accumulated drift
+    // against the original detector's absolute millisecond timestamps.
+    final drift = math.max(0, _hopFrames * 100 - sampleRate);
+    _recent = Int16List((_keptRate * 0.1).ceil() +
+        (hops * drift / (100 * _decimate)).ceil());
   }
 
   void addFrame(double mono) {
     final y = _lowPass.process(_highPass.process(mono));
     if (++_decimateCount == _decimate) {
       _decimateCount = 0;
-      _chunk[_inChunk] = (y * 32767).round().clamp(-32768, 32767);
-      if (++_inChunk == _chunkSize) {
-        _kept.add(_chunk);
-        _chunk = Int16List(_chunkSize);
-        _inChunk = 0;
-      }
+      _recent[_write++] = (y * 32767).round().clamp(-32768, 32767);
+      if (_write == _recent.length) _write = 0;
+      _keptLength++;
     }
     _hopSum += y * y;
     if (++_frameInHop == _hopFrames) {
-      _hopDb.add(10 * math.log(_hopSum / _hopFrames + 1e-12) / math.ln10);
+      _hopDb[_hops++] = 10 * math.log(_hopSum / _hopFrames + 1e-12) / math.ln10;
+      _checkPitch();
       _hopSum = 0;
       _frameInHop = 0;
     }
   }
 
+  double _rise(int t) =>
+      _hopDb[t] - (_hopDb[t - 1] + _hopDb[t - 2] + _hopDb[t - 3]) / 3;
+
+  // Only a rise of at least 3 dB can survive the final peak test. Record
+  // its pitch verdict before the signal rolls out of the window. The global
+  // loudness threshold and the spacing between peaks are applied later.
+  void _checkPitch() {
+    while (_nextPitch < _hops) {
+      final t = _nextPitch;
+      final start = ((t * 10 + 20) * _keptRate / 1000).round();
+      if (start + _pitchWindow.length > _keptLength) break;
+      if (_rise(t) >= 3 && _pitchedAfter(start)) _pitched[t] = 1;
+      _nextPitch++;
+    }
+  }
+
   /// Onset times in milliseconds.
   List<int> onsets() {
-    final n = _hopDb.length;
+    _checkPitch(); // Include the partial hop at EOF.
+    final n = _hops;
     if (n < 10) return const [];
     // Quiet hops (well under the song's loud parts) never count: breaths,
     // reverb tails and hiss rise and fall too.
-    final sorted = List<double>.of(_hopDb)..sort();
+    final sorted = _hopDb.sublist(0, n)..sort();
     final floor = sorted[(n * 0.9).floor()] - 35;
 
     // Rise over the recent past: this hop against the mean of the three
     // before it, in dB, so a loud and a quiet passage are judged alike.
-    final rise = List<double>.filled(n, 0);
+    final rise = Float64List(n);
     for (var t = 3; t < n; t++) {
       if (_hopDb[t] < floor) continue;
-      final before = (_hopDb[t - 1] + _hopDb[t - 2] + _hopDb[t - 3]) / 3;
-      final d = _hopDb[t] - before;
+      final d = _rise(t);
       if (d > 0) rise[t] = d;
     }
 
@@ -259,34 +296,25 @@ class _OnsetDetector {
         }
       }
       if (!isPeak || t - last < minGapHops) continue;
-      if (!_pitchedAfter(t * 10)) continue;
+      if (_pitched[t] == 0) continue;
       last = t;
       result.add(t * 10);
     }
     return result;
   }
 
-  int get _keptLength => _kept.length * _chunkSize + _inChunk;
-
-  double _keptAt(int i) {
-    final c = i ~/ _chunkSize;
-    final v = c < _kept.length ? _kept[c][i % _chunkSize] : _chunk[i % _chunkSize];
-    return v / 32768;
-  }
-
-  /// Whether a pitched sound (80 Hz to 1 kHz, a voice's range) holds in the
-  /// 40 ms starting 20 ms after [ms], past the attack where any hit is
-  /// noisy: some lag must repeat the waveform closely (normalised
-  /// autocorrelation of at least 0.6).
-  bool _pitchedAfter(int ms) {
-    final start = ((ms + 20) * _keptRate / 1000).round();
-    final length = (0.040 * _keptRate).round();
-    final minLag = math.max(1, (_keptRate / 1000).floor());
-    final maxLag = (_keptRate / 80).ceil();
-    if (start < 0 || start + length + maxLag > _keptLength) return false;
-    final x = Float64List(length + maxLag);
+  /// Normalised autocorrelation in a 40 ms window, starting 20 ms
+  /// after the attack. Test the same 80 Hz to 1 kHz range as before.
+  bool _pitchedAfter(int start) {
+    final length = _pitchLength;
+    final minLag = _minLag;
+    final maxLag = _maxLag;
+    final x = _pitchWindow;
+    assert(start >= _keptLength - _recent.length);
+    var read = start % _recent.length;
     for (var i = 0; i < x.length; i++) {
-      x[i] = _keptAt(start + i);
+      x[i] = _recent[read++] / 32768;
+      if (read == _recent.length) read = 0;
     }
     var e0 = 0.0;
     for (var i = 0; i < length; i++) {
@@ -380,10 +408,10 @@ class _Accumulator {
   final _OnsetDetector _onsets;
   double _frameSum = 0;
 
-  _Accumulator(this.channels, int sampleRate)
+  _Accumulator(this.channels, int sampleRate, int frames)
     : _subBlockFrames = (sampleRate / 10).round(),
       _sampleRate = sampleRate,
-      _onsets = _OnsetDetector(sampleRate) {
+      _onsets = _OnsetDetector(sampleRate, frames) {
     _z = Float64List(channels * 4);
 
     var f0 = 1681.974450955533;

@@ -546,24 +546,24 @@ class StreamCacheManager {
       videoId,
       dir: dir,
       preferAac: !_isDesktopEngine,
-      writeToDisk: false,
+      writeToDisk: Platform.isWindows && isPreload,
       shouldAbort: () =>
           token != _downloadInvocationToken ||
           _activeDownloadingVideoId != videoId ||
           (isPreload && _preloadFetchStale(preloadSeq, videoId)),
-      // Half a megabyte in, playback can start from the RAM buffer being
-      // filled instead of waiting for all of it; once complete it stays in
-      // RAM until playback finishes or the user saves it to the library.
-      onReadableBuffer: (buffer, pick) => _publishResolvedStream(
-        videoId,
-        ResolvedStream(
-          url: '',
-          ext: buffer.ext,
-          filesize: pick.bytes > 0 ? pick.bytes : null,
-          ramBuffer: buffer,
-        ),
-      ),
-      // A song too long for RAM plays from the file being written.
+      // A Windows preload writes straight to the existing disk cache.
+      // A foreground play joining it can still read the growing file.
+      onReadableBuffer: Platform.isWindows && isPreload
+          ? null
+          : (buffer, pick) => _publishResolvedStream(
+              videoId,
+              ResolvedStream(
+                url: '',
+                ext: buffer.ext,
+                filesize: pick.bytes > 0 ? pick.bytes : null,
+                ramBuffer: buffer,
+              ),
+            ),
       onReadableFile: (temp, pick) => _publishResolvedStream(
         videoId,
         ResolvedStream(
@@ -631,7 +631,7 @@ class StreamCacheManager {
       videoId,
       dir: dir,
       preferAac: !_isDesktopEngine,
-      writeToDisk: false,
+      writeToDisk: Platform.isWindows && isPreload,
       shouldAbort: () =>
           token != _downloadInvocationToken ||
           _activeDownloadingVideoId != videoId ||
@@ -1564,8 +1564,7 @@ class StreamCacheManager {
   }
 
   /// Boots a spare yt-dlp process so the next fetch starts without paying the
-  /// ~2 s startup. Called once after launch and again after every fetch, so
-  /// the cost lands while the app is idle.
+  /// ~2 s startup. Only useful after a successful desktop fallback.
   static Future<void> prewarmDesktopYtDlp() async {
     if (_disposed || !YtDlpPrewarmer.enabled || kIsWeb || Platform.isAndroid) {
       return;
@@ -1941,6 +1940,7 @@ class StreamCacheManager {
     _inFlightDownloads[videoId] = completer;
     final stopwatch = Stopwatch()..start();
 
+    var usedDesktopFallback = false;
     var failureRecorded = false;
     void recordFailure(String raw) {
       recordFetchFailure(videoId, raw);
@@ -2244,6 +2244,7 @@ class StreamCacheManager {
         if (fetched != null) {
           final len = await fetched.length();
           await _adoptFetchedFile(videoId, fetched);
+          usedDesktopFallback = !isExternal;
           stopwatch.stop();
           DebugLog.write(
             '[cache] yt-dlp cached $videoId in ${stopwatch.elapsedMilliseconds}ms (${(len / 1024).round()} KB) at ${fetched.path}',
@@ -2307,9 +2308,8 @@ class StreamCacheManager {
       if (!completer.isCompleted) {
         completer.complete(null);
       }
-      if (!_disposed) {
-        // Boot the next spare while the app is otherwise idle again, so the
-        // startup cost stays off the next fetch's critical path.
+      if (usedDesktopFallback && ownsInFlight && !_disposed) {
+        // A fast-engine hit, cancellation or failure never needs a spare.
         unawaited(prewarmDesktopYtDlp());
       }
     }

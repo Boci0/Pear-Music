@@ -52,6 +52,26 @@ void main() {
       expect(feed.targetBins.every((v) => v == 0), isTrue);
     });
 
+    test('sustained native silence parks once and the first signal wakes it', () {
+      feed.debugSetNativeFft(true);
+      addTearDown(() => feed.debugSetNativeFft(false));
+      final silent = List<double>.filled(64, 0);
+      final audible = List<double>.filled(64, 0.5);
+      final initial = feed.changes.value;
+      feed.processFft(silent);
+      expect(feed.nativeSilent, isFalse);
+      for (var i = 0; i < 100; i++) {
+        feed.processFft(silent);
+      }
+      expect(feed.nativeSilent, isTrue);
+      expect(feed.changes.value, initial + 1);
+      feed.processFft(audible);
+      expect(feed.nativeSilent, isFalse);
+      expect(feed.changes.value, initial + 2);
+      feed.processFft(audible);
+      expect(feed.changes.value, initial + 2);
+    });
+
     test('capture is held while any visualizer is on screen', () {
       final player = _FakePlayer();
       expect(feed.clientCount, 0);
