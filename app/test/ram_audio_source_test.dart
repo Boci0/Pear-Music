@@ -413,6 +413,26 @@ void main() {
           bytes: bytes,
         );
 
+    for (final disk in [false, true]) {
+      test('announces once at 32 KiB while still downloading (disk=$disk)', () async {
+        const block = 8192;
+        final announcements = <int>[];
+        final result = await BackupAudioEngine.fetch(
+          'early',
+          dir: dir,
+          preferAac: false,
+          shouldAbort: () => false,
+          writeToDisk: disk,
+          load: (_) async => [song(32 * block)],
+          open: (_) => Stream.fromIterable(List.generate(32, (_) => Uint8List(block))),
+          onReadableBuffer: disk ? null : (b, _) => announcements.add(b.length),
+          onReadableFile: (f, _) => announcements.add(f.lengthSync()),
+        );
+        expect(announcements, [4 * block]);
+        expect(result.file?.lengthSync() ?? result.buffer?.length, 32 * block);
+      });
+    }
+
     test('a song being played is not cut off at the overall time limit',
         () async {
       const head = 600 * 1024;

@@ -309,9 +309,9 @@ class BackupAudioEngine {
     // The same for a song too long for RAM: [temp] is the file being written
     // (see GrowingFileAudioSource).
     void Function(File temp, BackupAudioCandidate pick)? onReadableFile,
-    // About 8 s of 128 kbps audio: starts fast while leaving headroom against
-    // short network dips.
-    int readableAfter = 128 * 1024,
+    // Let the decoder start after roughly two seconds of 128 kbps audio.
+    // Both readers wait for more bytes as the download continues.
+    int readableAfter = 32 * 1024,
   }) async {
     File? temp;
     try {

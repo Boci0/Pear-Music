@@ -43,6 +43,19 @@ mixin _PlayerPlayback
   HistoryService? get history;
   ValueNotifier<double> get volumeNotifier;
 
+  Future<void> _updateNotificationCover(
+    PearAudioHandler handler, Song song, int token,
+  ) async {
+    try {
+      final uri = await ArtworkService.songArtworkUri(song);
+      if (token == _playRequestToken && currentSong?.id == song.id) {
+        handler.updateSongMediaItem(song, artUri: uri);
+      }
+    } catch (e) {
+      DebugLog.write('[player] Notification cover unavailable: $e');
+    }
+  }
+
   /// Opens [source] for playback, giving up after [timeout]. The desktop
   /// engine never reports a file it can neither play nor reject (a video
   /// download with no sound track, a cut-off file) as loaded or failed, and
@@ -274,18 +287,12 @@ mixin _PlayerPlayback
     );
     notifyListeners();
 
-    // Only the Android notification needs a file URI. The Windows media
-    // session uses the shared cover bytes, so avoid a second disk lookup
-    // and thumbnail write on the critical path of every track change.
+    // Publish the title immediately. Cover I/O must not delay the decoder.
     if (token != _playRequestToken) return;
     final handler = audioHandler;
     if (handler != null) {
-      final artUri = await ArtworkService.songArtworkUri(song).timeout(
-        const Duration(milliseconds: 150),
-        onTimeout: () => ArtworkService.defaultArtworkUri(),
-      );
-      if (token != _playRequestToken) return;
-      handler.updateSongMediaItem(song, artUri: artUri);
+      handler.updateSongMediaItem(song);
+      unawaited(_updateNotificationCover(handler, song, token));
     }
 
     final stopwatch = Stopwatch()..start();
@@ -399,7 +406,9 @@ mixin _PlayerPlayback
         _bufferingVideoId = null;
         DebugLog.write('[player] Playing LOCAL file (${_lastTrackLoadMs}ms): ${song.title}');
         final file = library.songFile(song);
-        if (!await file.exists() || await file.length() == 0) {
+        final stat = await file.stat();
+        if (token != _playRequestToken) return;
+        if (stat.type != FileSystemEntityType.file || stat.size == 0) {
           DebugLog.write('[player] File missing or empty on disk for ${song.title} (${file.path}). Pruning ghost song.');
           unawaited(library.removeSong(song.id));
           _pendingNaturalAdvance = false;
@@ -409,7 +418,7 @@ mixin _PlayerPlayback
           return;
         }
         _currentLoadedFile = file;
-        _currentLoadedFileSize = await file.length();
+        _currentLoadedFileSize = stat.size;
         _currentLoadedFormat = p.extension(file.path).replaceFirst('.', '');
         notifyListeners();
         try {

@@ -281,7 +281,7 @@ class PlayerService extends ChangeNotifier with
                   androidLoadControl: AndroidLoadControl(
                     minBufferDuration: Duration(seconds: 30),
                     maxBufferDuration: Duration(seconds: 60),
-                    bufferForPlaybackDuration: Duration(milliseconds: 2500),
+                    bufferForPlaybackDuration: Duration(milliseconds: 750),
                     bufferForPlaybackAfterRebufferDuration: Duration(seconds: 4),
                     prioritizeTimeOverSizeThresholds: true,
                     backBufferDuration: Duration(seconds: 10),
