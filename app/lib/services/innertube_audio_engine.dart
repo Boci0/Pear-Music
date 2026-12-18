@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 
 import 'backup_audio_engine.dart';
 import 'debug_log.dart';
@@ -60,8 +61,16 @@ class InnerTubeAudioEngine {
   );
 
   static http.Client? _client;
-  static http.Client get _http =>
-      debugHttpClient ?? (_client ??= BackupAudioEngine.ipv4Client());
+  static http.Client get _http => debugHttpClient ?? (_client ??= _newClient());
+
+  static http.Client _newClient() {
+    if (!Platform.isAndroid) return BackupAudioEngine.ipv4Client();
+    // Dart staggers IPv4 and IPv6 attempts for a hostname. Pinning the
+    // first A record can stall mobile networks that rely on NAT64.
+    return IOClient(HttpClient()
+      ..connectionTimeout = const Duration(seconds: 6)
+      ..idleTimeout = const Duration(seconds: 60));
+  }
 
   /// Test seam: replaces the HTTP client.
   @visibleForTesting
@@ -364,6 +373,9 @@ class InnerTubeAudioEngine {
       return const BackupFetchResult.failed('resting after a block');
     }
     try {
+      // A silent lookup or first request should yield to the next engine.
+      // Once data flows, retain the full stall allowance for slow links.
+      final mobilePlay = preferAac && !writeToDisk;
       final result = await BackupAudioEngine.fetch(
         videoId,
         dir: dir,
@@ -373,7 +385,8 @@ class InnerTubeAudioEngine {
         load: lookup,
         open: (c) => open(c, videoId),
         label: 'fast-engine',
-        lookupTimeout: const Duration(seconds: 15),
+        lookupTimeout: Duration(seconds: mobilePlay ? 6 : 15),
+        firstByteTimeout: mobilePlay ? const Duration(seconds: 6) : null,
         onReadableBuffer: onReadableBuffer,
         onReadableFile: onReadableFile,
       );

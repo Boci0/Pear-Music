@@ -66,6 +66,28 @@ mixin _PlayerCrossfade on ChangeNotifier, _PlayerEqualizer {
   /// The shuffle pick a crossfade committed to, used by the next advance.
   int? _crossfadeShuffleIndex;
 
+  // Keep the random choice stable across preload retries and queue reorders.
+  // Only advancing consumes the pick or marks it as played.
+  String? _plannedShuffleId;
+
+  int? _planShuffle() {
+    final next = _queueIndex + 1;
+    if (next < _queue.length && _lockedSongIds.contains(_queue[next].id)) {
+      return next;
+    }
+    final choices = <int>[];
+    for (var i = 0; i < _queue.length; i++) {
+      final id = _queue[i].id;
+      if (i == _queueIndex || _shufflePlayedSongIds.contains(id)) continue;
+      if (id == _plannedShuffleId) return i;
+      choices.add(i);
+    }
+    if (choices.isEmpty) return null;
+    final pick = choices[_random.nextInt(choices.length)];
+    _plannedShuffleId = _queue[pick].id;
+    return pick;
+  }
+
   Future<void> setCrossfadeSeconds(int seconds) async {
     _crossfadeSeconds = seconds.clamp(0, IdentityService.maxCrossfadeSeconds);
     await identity?.setCrossfadeSeconds(_crossfadeSeconds);
@@ -166,6 +188,9 @@ mixin _PlayerCrossfade on ChangeNotifier, _PlayerEqualizer {
           i,
     ];
     if (ready.isEmpty) return null;
+    for (final i in ready) {
+      if (_queue[i].id == _plannedShuffleId) return i;
+    }
     return ready[_random.nextInt(ready.length)];
   }
 

@@ -1000,10 +1000,12 @@ class PlayerService extends ChangeNotifier with
     };
     h.onSetShuffleMode = (mode) async {
       _shuffle = mode == AudioServiceShuffleMode.all;
+      _plannedShuffleId = null;
       _shufflePlayedSongIds.clear();
       if (_shuffle && currentSong != null) {
         _shufflePlayedSongIds.add(currentSong!.id);
       }
+      if (_player.playing) _preloadUpcomingStreams(delay: const Duration(milliseconds: 500));
       _publishNotificationState();
       notifyListeners();
     };

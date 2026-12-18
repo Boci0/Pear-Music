@@ -525,6 +525,32 @@ class StreamCacheManager {
     return (file: null, cachedInRam: true);
   }
 
+  // Stream foreground transfers from memory. Preloads go straight to
+  // disk so memory compaction cannot force a second download. A play
+  // joining a preload can read the growing file on either platform.
+  static void Function(RamAudioBuffer, BackupAudioCandidate) _publishBuffer(
+    String id,
+  ) => (buffer, pick) => _publishResolvedStream(
+    id,
+    ResolvedStream(
+      url: '',
+      ext: buffer.ext,
+      filesize: pick.bytes > 0 ? pick.bytes : null,
+      ramBuffer: buffer,
+    ),
+  );
+
+  static void Function(File, BackupAudioCandidate) _publishFile(String id) =>
+      (temp, pick) => _publishResolvedStream(
+        id,
+        ResolvedStream(
+          url: '',
+          ext: p.extension(temp.path).replaceFirst('.', ''),
+          filesize: pick.bytes > 0 ? pick.bytes : null,
+          localPath: temp.path,
+        ),
+      );
+
   /// Tries the fast engine for [videoId]. Returns a record describing whether
   /// the track landed on disk or in the RAM cache.
   static Future<({File? file, bool cachedInRam})> _fetchWithFastEngine(
@@ -546,33 +572,13 @@ class StreamCacheManager {
       videoId,
       dir: dir,
       preferAac: !_isDesktopEngine,
-      writeToDisk: Platform.isWindows && isPreload,
+      writeToDisk: isPreload,
       shouldAbort: () =>
           token != _downloadInvocationToken ||
           _activeDownloadingVideoId != videoId ||
           (isPreload && _preloadFetchStale(preloadSeq, videoId)),
-      // A Windows preload writes straight to the existing disk cache.
-      // A foreground play joining it can still read the growing file.
-      onReadableBuffer: Platform.isWindows && isPreload
-          ? null
-          : (buffer, pick) => _publishResolvedStream(
-              videoId,
-              ResolvedStream(
-                url: '',
-                ext: buffer.ext,
-                filesize: pick.bytes > 0 ? pick.bytes : null,
-                ramBuffer: buffer,
-              ),
-            ),
-      onReadableFile: (temp, pick) => _publishResolvedStream(
-        videoId,
-        ResolvedStream(
-          url: '',
-          ext: p.extension(temp.path).replaceFirst('.', ''),
-          filesize: pick.bytes > 0 ? pick.bytes : null,
-          localPath: temp.path,
-        ),
-      ),
+      onReadableBuffer: isPreload ? null : _publishBuffer(videoId),
+      onReadableFile: _publishFile(videoId),
     );
     final buffer = result.buffer;
     if (buffer != null) {
@@ -631,11 +637,13 @@ class StreamCacheManager {
       videoId,
       dir: dir,
       preferAac: !_isDesktopEngine,
-      writeToDisk: Platform.isWindows && isPreload,
+      writeToDisk: isPreload,
       shouldAbort: () =>
           token != _downloadInvocationToken ||
           _activeDownloadingVideoId != videoId ||
           (isPreload && _preloadFetchStale(preloadSeq, videoId)),
+      onReadableBuffer: isPreload ? null : _publishBuffer(videoId),
+      onReadableFile: _publishFile(videoId),
     );
     final buffer = result.buffer;
     if (buffer != null) {
@@ -930,6 +938,15 @@ class StreamCacheManager {
     bool allowWhileDownloading = false,
   }) async {
     if (!allowWhileDownloading && _isFileWriteInProgress(videoId)) {
+      return null;
+    }
+    // Avoid filesystem round trips on both the player and downloader
+    // cache checks for an indexed miss. Writers still probe the final file.
+    if (!allowWhileDownloading &&
+        _warmedUpDirPath != null &&
+        _warmedUpDirPath == _cacheDir?.path &&
+        !_cachedVideoIds.contains(videoId) &&
+        !_cachedFilePaths.containsKey(videoId)) {
       return null;
     }
     final dir = await getCacheDirectory();

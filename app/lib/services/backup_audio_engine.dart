@@ -222,6 +222,7 @@ class BackupAudioEngine {
     void Function(List<int> chunk) write, {
     required bool Function() shouldAbort,
     required Duration idleTimeout,
+    required Duration firstByteTimeout,
     required Duration totalTimeout,
     void Function(int bytes)? onBytes,
     bool Function()? playing,
@@ -240,9 +241,10 @@ class BackupAudioEngine {
 
     void arm() {
       idle?.cancel();
+      final limit = bytes == 0 ? firstByteTimeout : idleTimeout;
       idle = Timer(
-        idleTimeout,
-        () => finish('stalled for ${idleTimeout.inSeconds}s'),
+        limit,
+        () => finish('stalled for ${limit.inSeconds}s'),
       );
     }
 
@@ -250,6 +252,7 @@ class BackupAudioEngine {
       (chunk) {
         if (done.isCompleted) return;
         if (shouldAbort()) return finish('cancelled');
+        if (chunk.isEmpty) return;
         // Once a player reads the song as it arrives, a slow link only has to
         // keep bytes coming (the idle timer); cutting it off at the overall
         // limit stopped the song partway through.
@@ -294,6 +297,7 @@ class BackupAudioEngine {
     required bool Function() shouldAbort,
     Duration lookupTimeout = const Duration(seconds: 25),
     Duration idleTimeout = const Duration(seconds: 20),
+    Duration? firstByteTimeout,
     Duration totalTimeout = const Duration(seconds: 150),
     bool writeToDisk = true,
     // Another engine's lookup and byte source (see InnerTubeAudioEngine);
@@ -309,9 +313,7 @@ class BackupAudioEngine {
     // The same for a song too long for RAM: [temp] is the file being written
     // (see GrowingFileAudioSource).
     void Function(File temp, BackupAudioCandidate pick)? onReadableFile,
-    // Let the decoder start after roughly two seconds of 128 kbps audio.
-    // Both readers wait for more bytes as the download continues.
-    int readableAfter = 32 * 1024,
+    int? readableAfter,
   }) async {
     File? temp;
     try {
@@ -327,8 +329,11 @@ class BackupAudioEngine {
       );
       final ext = extensionFor(pick.container);
       final finalFile = File(p.join(dir.path, '$videoId.$ext'));
-      final half = pick.bytes > 0 ? pick.bytes ~/ 2 : readableAfter;
-      final announceAt = half < readableAfter ? half : readableAfter;
+      // Android already buffers decoded media before playback. Set up
+      // its reader on the first chunk, while later packets are in flight.
+      final threshold = readableAfter ?? (preferAac && !writeToDisk ? 1 : 32768);
+      final half = pick.bytes > 0 ? pick.bytes ~/ 2 : threshold;
+      final announceAt = half < threshold ? half : threshold;
       // A disk-only fetch (including Windows lookahead) has no RAM reader.
       // Stream straight to its temporary file to avoid retaining a second copy.
       final useRamBuffer = (!writeToDisk || onReadableBuffer != null) &&
@@ -349,6 +354,7 @@ class BackupAudioEngine {
           maxBytes: (pick.bytes * 1.01).floor().clamp(0, maxSingleRamTrackBytes),
           shouldAbort: shouldAbort,
           idleTimeout: idleTimeout,
+          firstByteTimeout: firstByteTimeout ?? idleTimeout,
           totalTimeout: totalTimeout,
           playing: () => announced,
           onBytes: (bytes) {
@@ -357,7 +363,7 @@ class BackupAudioEngine {
             }
             announced = true;
             DebugLog.write(
-              '[$label] $videoId playable after ${(bytes / 1024).round()} KB '
+              '[$label] $videoId reader ready after ${(bytes / 1024).round()} KB '
               'in ${clock.elapsedMilliseconds} ms',
             );
             onReadableBuffer(buffer, pick);
@@ -411,6 +417,7 @@ class BackupAudioEngine {
           out.writeFromSync,
           shouldAbort: shouldAbort,
           idleTimeout: idleTimeout,
+          firstByteTimeout: firstByteTimeout ?? idleTimeout,
           totalTimeout: totalTimeout,
           playing: () => announced,
           onBytes: (bytes) {
@@ -419,7 +426,7 @@ class BackupAudioEngine {
             }
             announced = true;
             DebugLog.write(
-              '[$label] $videoId playable after ${(bytes / 1024).round()} KB '
+              '[$label] $videoId reader ready after ${(bytes / 1024).round()} KB '
               'in ${clock.elapsedMilliseconds} ms',
             );
             onReadableFile(tempFile, pick);

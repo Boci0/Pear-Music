@@ -25,6 +25,7 @@ mixin _PlayerPreload on ChangeNotifier {
   void _levelNextSong();
   Future<bool> fetchAndAppendRecommendations();
 
+  int? _planShuffle();
   Timer? _preloadDebounceTimer;
 
   bool _isSongInLocalLibrary(String videoId) =>
@@ -49,16 +50,13 @@ mixin _PlayerPreload on ChangeNotifier {
     const maxLookahead = 3;
     final upcomingVideoIds = <String>[];
     if (_shuffle) {
-      for (int i = 0; i < _queue.length; i++) {
-        if (i == _queueIndex) continue;
-        final s = _queue[i];
-        if (s.sourceDeviceId == 'stream') {
-          final vId = RecommendationService.extractVideoId(s.id) ?? s.id.replaceFirst('stream_', '');
-          if (vId.isNotEmpty && !upcomingVideoIds.contains(vId)) {
-            upcomingVideoIds.add(vId);
-            if (upcomingVideoIds.length >= maxLookahead) break;
-          }
-        }
+      final pick = _planShuffle();
+      if (pick != null) {
+        final song = _queue[pick];
+        if (song.sourceDeviceId != 'stream') return;
+        final id = RecommendationService.extractVideoId(song.id) ??
+            song.id.replaceFirst('stream_', '');
+        if (id.isNotEmpty) upcomingVideoIds.add(id);
       }
     } else {
       // Auto-reroll swaps each app-picked track for a fresh one as it becomes

@@ -196,6 +196,7 @@ mixin _PlayerPlayback
     int? initialIndex,
     bool userInitiated = true,
   }) async {
+    final stopwatch = Stopwatch()..start();
     // Songs that start on their own (autoplay, the end of a song) do not
     // count as the listener being around, or the inactivity guard in [next]
     // could never pause an all-night autoplay.
@@ -274,6 +275,7 @@ mixin _PlayerPlayback
     if (_shuffle) {
       _shufflePlayedSongIds.add(song.id);
     }
+    _plannedShuffleId = null;
     _loadedSongId = null;
     currentSong = song;
     _pendingNaturalAdvance = false;
@@ -295,7 +297,6 @@ mixin _PlayerPlayback
       unawaited(_updateNotificationCover(handler, song, token));
     }
 
-    final stopwatch = Stopwatch()..start();
     _isLive = false;
     Future<File?>? pendingDownload;
     final previousGrowing = _growingSource;
@@ -321,6 +322,7 @@ mixin _PlayerPlayback
           isStale: () => generation != _sourceGeneration ||
               (!opened && token != _playRequestToken),
           openSource: _openSource,
+          abandonPendingOpen: _abandonPendingOpen,
           onMetadata: (meta) {
             _currentRouteType = meta.routeType;
             _lastTrackLoadMs = meta.elapsedMs;
@@ -477,6 +479,9 @@ mixin _PlayerPlayback
         }
       }
       if (token != _playRequestToken) return;
+      _lastTrackLoadMs = stopwatch.elapsedMilliseconds;
+      DebugLog.write('[player] Play requested after ${_lastTrackLoadMs}ms '
+          '(token=$token)');
       unawaited(_player.play());
       _levelSong(song, token, pendingDownload);
       if (song.sourceDeviceId == 'stream') {
@@ -1023,10 +1028,12 @@ mixin _PlayerPlayback
 
   void toggleShuffle() {
     _shuffle = !_shuffle;
+    _plannedShuffleId = null;
     _shufflePlayedSongIds.clear();
     if (_shuffle && currentSong != null) {
       _shufflePlayedSongIds.add(currentSong!.id);
     }
+    if (_player.playing) _preloadUpcomingStreams(delay: const Duration(milliseconds: 500));
     _publishNotificationState();
     notifyListeners();
   }
@@ -1048,17 +1055,8 @@ mixin _PlayerPlayback
         if (_sleep.endOfQueue) return null;
         return _loopMode == LoopSetting.all ? 0 : null;
       }
-      final immediateNext = _queueIndex + 1;
-      if (immediateNext < _queue.length &&
-          _lockedSongIds.contains(_queue[immediateNext].id)) {
-        _shufflePlayedSongIds.add(_queue[immediateNext].id);
-        return immediateNext;
-      }
-      final unplayed = [
-        for (var i = 0; i < _queue.length; i++)
-          if (!_shufflePlayedSongIds.contains(_queue[i].id) && i != _queueIndex) i,
-      ];
-      if (unplayed.isEmpty) {
+      final picked = _planShuffle();
+      if (picked == null) {
         if (_sleep.endOfQueue) return null;
         if (_loopMode == LoopSetting.all) {
           _shufflePlayedSongIds.clear();
@@ -1075,7 +1073,6 @@ mixin _PlayerPlayback
         }
         return null;
       }
-      final picked = unplayed[_random.nextInt(unplayed.length)];
       _shufflePlayedSongIds.add(_queue[picked].id);
       return picked;
     }

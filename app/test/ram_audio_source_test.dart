@@ -265,7 +265,7 @@ void main() {
   });
 
   group('StreamCacheManager RAM cache, LRU eviction & atomic flush', () {
-    test('Windows lookahead streams to disk and a subsequent play hits the file', () async {
+    test('lookahead survives memory compaction without a second fetch', () async {
       StreamCacheManager.debugAllowFastEngineInTests = true;
       const id = 'preload0001';
       const size = 2 * 1024 * 1024;
@@ -282,10 +282,11 @@ void main() {
       expect(early?.localPath, isNotNull);
       expect(early?.ramBuffer, isNull);
       expect(StreamCacheManager.getRamCachedBuffer(id), isNull);
+      StreamCacheManager.compactRamCache();
       expect(await cached!.length(), size);
       expect((await StreamCacheManager.ensureStreamCached(id))?.path, cached.path);
       expect(fetches, 1);
-    }, skip: !Platform.isWindows);
+    });
 
     test('RAM cache hit, LRU eviction by track count, flushRamToDisk & clearCache',
         () async {

@@ -76,6 +76,33 @@ void main() {
     if (await dir.exists()) await dir.delete(recursive: true);
   });
 
+  test('uncached mobile play opens the reader on the first packet', () async {
+    InnerTubeAudioEngine.debugPlayerOverride = (_, _) async => _ok();
+    final release = Completer<void>();
+    final ready = Completer<int>();
+    InnerTubeAudioEngine.debugOpenOverride = (url, bytes) async* {
+      yield [];
+      yield List.filled(4096, 0);
+      await release.future;
+      yield List.filled(bytes - 4096, 0);
+    };
+    final fetch = InnerTubeAudioEngine.fetch(
+      'mobile',
+      dir: dir,
+      preferAac: true,
+      writeToDisk: false,
+      shouldAbort: () => false,
+      onReadableBuffer: (buffer, _) => ready.complete(buffer.length),
+    );
+    try {
+      expect(await ready.future.timeout(const Duration(seconds: 2)), 4096);
+    } finally {
+      release.complete();
+    }
+    expect((await fetch).buffer?.length, 120000);
+    expect(dir.listSync(), isEmpty);
+  });
+
   test('only direct audio links become candidates, with the average bitrate',
       () async {
     InnerTubeAudioEngine.debugPlayerOverride = (_, _) async => _ok();

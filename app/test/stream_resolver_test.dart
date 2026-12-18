@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -89,6 +90,44 @@ void main() {
     sourceDeviceId: 'stream',
     addedAt: DateTime(2026),
   );
+
+  test('a finished file replaces a hung early open before its timeout', () async {
+    final file = File('${tempDir.path}/done.m4a');
+    await file.writeAsBytes([1, 2, 3, 4]);
+    final port = _FakeCachePort()
+      ..queuedDownloads.add(file)
+      ..onEnsure = (ready) => ready!(ResolvedStream(url: '', localPath: file.path));
+    final hung = Completer<void>();
+    final events = <String>[];
+    final outcome = await StreamPlaybackResolver(cache: port).resolveAndOpen(
+      song: streamSong(),
+      library: library,
+      stopwatch: Stopwatch()..start(),
+      earlyStreamOpenTimeout: const Duration(seconds: 10),
+      isStale: () => false,
+      openSource: (source, {timeout}) async {
+        if (timeout != null) {
+          events.add('stream');
+          await hung.future;
+        } else {
+          events.add('file');
+        }
+      },
+      abandonPendingOpen: () async {
+        events.add('stop');
+        hung.completeError(PlayerInterruptedException('reset'));
+      },
+      onMetadata: (_) {},
+      onBuffering: ({required buffering, videoId}) {},
+      onOpened: () => events.add('ready'),
+      tryOpenLive: (_) async => false,
+      cachedRouteType: StreamRouteType.cached,
+      directRouteType: StreamRouteType.direct,
+    ).timeout(const Duration(seconds: 3));
+    expect(outcome, isA<StreamResolutionOpened>());
+    expect(events, ['stream', 'stop', 'file', 'ready']);
+    expect(port.evicted, isFalse);
+  });
 
   test('opens disk cache hit immediately without calling ensureStreamCached', () async {
     final cached = File('${tempDir.path}${Platform.pathSeparator}cached.m4a');

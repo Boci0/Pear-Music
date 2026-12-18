@@ -104,6 +104,39 @@ void main() {
     List<String> names() =>
         dir.listSync().map((e) => p.basename(e.path)).toList()..sort();
 
+    test('first-byte deadline ignores empty chunks and cancels a stalled fetch', () async {
+      final stalled = StreamController<List<int>>()..add([]);
+      BackupAudioEngine.debugOpenOverride = (_) => stalled.stream;
+      final result = await BackupAudioEngine.fetch(
+        'stalled',
+        dir: dir,
+        preferAac: true,
+        writeToDisk: false,
+        shouldAbort: () => false,
+        firstByteTimeout: const Duration(milliseconds: 80),
+      ).timeout(const Duration(seconds: 2));
+      expect(result.error, contains('stalled'));
+      expect(stalled.hasListener, isFalse);
+      await stalled.close();
+    });
+
+    test('first-byte deadline no longer applies once the transfer starts', () async {
+      BackupAudioEngine.debugOpenOverride = (_) async* {
+        yield List.filled(4096, 0);
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        yield List.filled(120000 - 4096, 0);
+      };
+      final result = await BackupAudioEngine.fetch(
+        'slow',
+        dir: dir,
+        preferAac: true,
+        writeToDisk: false,
+        shouldAbort: () => false,
+        firstByteTimeout: const Duration(milliseconds: 50),
+      );
+      expect(result.buffer?.isComplete, isTrue);
+    });
+
     test('a complete download lands as <id>.<ext> with no scrap left behind', () async {
       BackupAudioEngine.debugOpenOverride = (_) => bytes(120000);
       final r = await run();

@@ -145,6 +145,7 @@ class StreamPlaybackResolver {
     required Future<bool> Function(String videoId) tryOpenLive,
     required StreamRouteType cachedRouteType,
     required StreamRouteType directRouteType,
+    Future<void> Function()? abandonPendingOpen,
     Duration retryDelay = const Duration(milliseconds: 500),
   }) async {
     final videoId =
@@ -493,28 +494,38 @@ class StreamPlaybackResolver {
           );
           unawaited(opening.catchError((Object _) {}));
 
-          final fetchEndedEmpty = Completer<void>();
-          unawaited(
-            download.then(
-              (file) {
-                final ramReady =
-                    (ramBuffer?.isComplete ?? false) ||
-                    cache.isStreamCachedSync(videoId);
-                if (file == null && !ramReady && !fetchEndedEmpty.isCompleted) {
-                  fetchEndedEmpty.complete();
-                }
-              },
-              onError: (_) {
-                if (!fetchEndedEmpty.isCompleted) fetchEndedEmpty.complete();
-              },
-            ),
-          );
-          await Future.any<void>([
-            opening,
-            fetchEndedEmpty.future.then(
-              (_) => throw StateError('the fetch ended without a file'),
-            ),
-          ]);
+          // A direct URL can hang, or a growing file can be renamed
+          // before its reader opens it. Once the final file exists, give
+          // a healthy decoder a short grace period, then use that file.
+          final fallback = Completer<void>();
+          Timer? grace;
+          var settled = false;
+          unawaited(download.then<void>((file) {
+            if (settled) return;
+            if (file != null && abandonPendingOpen != null) {
+              grace = Timer(const Duration(milliseconds: 400), () {
+                fallback.complete();
+              });
+            } else if (file == null && !(ramBuffer?.isComplete ?? false) &&
+                !cache.isStreamCachedSync(videoId)) {
+              fallback.complete();
+            }
+          }, onError: (Object _) {
+            if (!settled) fallback.complete();
+          }));
+          try {
+            final useCache = await Future.any<bool>([
+              opening.then((_) => false),
+              fallback.future.then((_) => true),
+            ]);
+            if (useCache) {
+              if (!isStale()) await abandonPendingOpen?.call();
+              throw StateError('fetch finished before the stream opened');
+            }
+          } finally {
+            settled = true;
+            grace?.cancel();
+          }
           if (isStale()) {
             if (growing != null) unawaited(growing.close());
             ramSource?.close();
@@ -589,6 +600,7 @@ class StreamPlaybackResolver {
 
     if (downloadedFile != null && await downloadedFile.exists()) {
       final len = await downloadedFile.length();
+      if (isStale()) return const StreamResolutionSuperseded();
       onMetadata(
         StreamLoadMetadata(
           routeType: directRouteType,

@@ -132,6 +132,33 @@ void main() {
     await StreamCacheManager.clearCache();
   });
 
+  test('shuffle advances to the preloaded song without a new fetch', () async {
+    StreamCacheManager.debugAllowFastEngineInTests = true;
+    StreamCacheManager.debugSkipFallbackEngines = true;
+    InnerTubeAudioEngine.debugPlayerOverride = (id, _) async => _playerOk(id);
+    final opened = <String>[];
+    InnerTubeAudioEngine.debugOpenOverride = (url, bytes) {
+      opened.add(url.split('/').last);
+      return Stream.value(List<int>.filled(bytes, 0));
+    };
+    final queue = List.generate(9, (i) => _song('shuffle000$i'));
+    final player = PlayerService(LibraryService(), player: _Engine());
+    addTearDown(player.dispose);
+    await player.setLoudnessNormalization(false);
+    player.toggleShuffle();
+    await player.playSong(queue.first, queue: queue);
+    for (var i = 0; i < 100; i++) {
+      if (opened.length >= 2 && StreamCacheManager.isStreamCachedSync(opened[1])) break;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(opened, hasLength(2));
+    final planned = opened[1];
+    await player.next();
+    expect(player.currentSong?.id, 'stream_$planned');
+    expect(player.currentRouteType, StreamRouteType.cached);
+    expect(opened, hasLength(2));
+  });
+
   test('a song skipped on a slow link plays from the cache when the link '
       'later stalls', () async {
     StreamCacheManager.debugAllowFastEngineInTests = true;
