@@ -1,3 +1,4 @@
+import 'local_artwork.dart';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -342,7 +343,7 @@ class PlayerBarThumb extends StatelessWidget {
   Widget _memoryThumb(Uint8List bytes, Widget placeholder) {
     return ClipRRect(
       borderRadius: BorderRadius.circular(PearGlassTokens.r(radius)),
-      child: Image.memory(
+      child: LocalArtwork.memory(
         bytes,
         width: 40,
         height: 40,
@@ -373,15 +374,19 @@ class _ProgressPips extends StatelessWidget {
         final count = box.maxWidth.isFinite
             ? (box.maxWidth / 5).floor().clamp(0, most)
             : most;
-        return _pips(count);
+        return _pips(context, count);
       },
     );
   }
 
-  Widget _pips(int count) {
+  Widget _pips(BuildContext context, int count) {
+    // A covered route stays mounted. Drop its position subscription and
+    // take a fresh snapshot before the first visible frame on return.
+    final visible = count > 0 && TickerMode.valuesOf(context).enabled;
     return RepaintBoundary(
       child: StreamBuilder<Duration>(
-        stream: player.uiPositionStream,
+        key: ValueKey(visible),
+        stream: visible ? player.uiPositionStream : null,
         initialData: player.position ?? Duration.zero,
         builder: (context, snap) {
           final total = (player.duration ?? Duration.zero).inMilliseconds;

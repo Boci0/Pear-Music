@@ -1,5 +1,5 @@
 /// `package:media_kit` bindings for `just_audio` to support Linux and Windows.
-library just_audio_media_kit;
+library;
 
 import 'dart:async';
 import 'dart:collection';
@@ -145,6 +145,12 @@ class JustAudioMediaKit extends JustAudioPlatform {
     }
   }
 
+  static void prepareFirstEngine() {
+    if (JustAudioPlatform.instance is JustAudioMediaKit) {
+      MediaKitPlayer.prepareFirstEngine();
+    }
+  }
+
   /// Registers the plugin with [JustAudioPlatform]
   static void registerWith() {
     JustAudioPlatform.instance = JustAudioMediaKit();
@@ -201,6 +207,8 @@ class JustAudioMediaKit extends JustAudioPlatform {
   Future<DisposeAllPlayersResponse> disposeAllPlayers(
       DisposeAllPlayersRequest request) async {
     _logger.fine('disposing of all players...');
+    // just_audio calls this before its very first init as well as on restart.
+    // The unclaimed engine has no player id and its own expiration timer.
     if (_players.isNotEmpty) {
       final snapshot = _players.values.toList();
       _players.clear();

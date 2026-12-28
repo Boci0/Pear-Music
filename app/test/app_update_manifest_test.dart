@@ -165,6 +165,16 @@ void main() {
       );
     });
 
+    test('the matching stable release updates a beta', () {
+      expect(
+        UpdateService.buildInfoFromManifest(
+          manifest(),
+          currentVersion: '4.3.5-beta.2',
+        ).hasUpdate,
+        isTrue,
+      );
+    });
+
     test('the same or an older version is not an update', () {
       for (final current in ['4.3.5', '4.4.0']) {
         expect(

@@ -1,5 +1,6 @@
 #include "flutter_window.h"
 
+#include <future>
 #include <optional>
 
 #include <shcore.h>
@@ -30,15 +31,30 @@ bool FlutterWindow::OnCreate() {
 
   RECT frame = GetClientArea();
 
+  // The video plugin imports mpv, which the audio backend also needs.
+  // Only map the binaries here. Flutter registration stays on this thread.
+  std::future<HMODULE> media;
+  try {
+    media = std::async(std::launch::async, [] {
+      return ::LoadLibraryExW(L"media_kit_video_plugin.dll", nullptr,
+                              LOAD_LIBRARY_SEARCH_APPLICATION_DIR |
+                                  LOAD_LIBRARY_SEARCH_SYSTEM32);
+    });
+  } catch (const std::system_error&) {
+    // The normal delay loader can still load it during registration.
+  }
+
   // The size here must match the window dimensions to avoid unnecessary surface
   // creation / destruction in the startup path.
   flutter_controller_ = std::make_unique<flutter::FlutterViewController>(
       frame.right - frame.left, frame.bottom - frame.top, project_);
   // Ensure that basic setup of the controller was successful.
-  if (!flutter_controller_->engine() || !flutter_controller_->view()) {
-    return false;
-  }
-  RegisterPlugins(flutter_controller_->engine());
+  const bool created = flutter_controller_->engine() && flutter_controller_->view();
+  HMODULE loaded = media.valid() ? media.get() : nullptr;
+  if (created) RegisterPlugins(flutter_controller_->engine());
+  // On success the delay loader now holds its own module reference.
+  if (loaded) ::FreeLibrary(loaded);
+  if (!created) return false;
 
   updater_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(

@@ -19,6 +19,17 @@ import 'package:peerm_app/widgets/player/ribbon_paths.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+class _StartupPlayer extends PlayerService {
+  _StartupPlayer(super.library);
+
+  int starts = 0;
+
+  @override
+  Future<void> init() async {
+    starts++;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -104,6 +115,37 @@ void main() {
     // Should return cleanly without spawning a spare yt-dlp process.
     await StreamCacheManager.prewarmDesktopYtDlp();
     StreamCacheManager.resetDisposedForTesting();
+  });
+
+  test('preloaded startup keeps the same library and attaches listeners once',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final library = LibraryService()..debugBaseDirectory = sandbox;
+    await library.init();
+    final player = _StartupPlayer(library);
+    final controller = AppController(
+      identity: IdentityService(prefs),
+      library: library,
+      player: player,
+      youtube: YoutubeService(),
+    );
+    addTearDown(() {
+      controller.dispose();
+      player.dispose();
+      library.dispose();
+    });
+
+    var libraryChanges = 0;
+    library.addListener(() => libraryChanges++);
+    await controller.initWithLoadedLibrary();
+    expect(libraryChanges, 0, reason: 'a second library.init would notify');
+    expect(player.starts, 1);
+
+    var forwarded = 0;
+    controller.addListener(() => forwarded++);
+    await library.init();
+    expect(forwarded, 1);
   });
 
   test('AppController.disposeAll prevents post-dispose notifyListeners crashes', () async {

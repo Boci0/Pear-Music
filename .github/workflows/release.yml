@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - 'v*'
+      # Betas are published separately and must never replace stable updates.
+      - '!v*-beta*'
 
 permissions:
   contents: write

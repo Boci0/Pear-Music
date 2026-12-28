@@ -31,6 +31,31 @@ FFTProcessor::FFTProcessor(int window_size, int output_bins)
         windowSize_ = 2048;
         ringBuffer_.assign(windowSize_ * 2, 0.0f);
     }
+    const int half = windowSize_ / 2;
+    data_.resize(windowSize_);
+    mags_.resize(half);
+    hann_.resize(windowSize_);
+    for (int i = 0; i < windowSize_; ++i)
+        hann_[i] = static_cast<float>(0.5 * (1.0 - cos(2.0 * M_PI * i / (windowSize_ - 1))));
+    // Preserve the original phase recurrence, computed once per stage.
+    for (int len = 2; len <= windowSize_; len <<= 1)
+    {
+        const double angle = -2.0 * M_PI / len;
+        const Complex step(cos(angle), sin(angle));
+        Complex w(1.0, 0.0);
+        for (int j = 0; j < len / 2; ++j)
+        {
+            roots_.push_back(w);
+            w *= step;
+        }
+    }
+    for (int b = 0; b < outBinsCount_; ++b)
+    {
+        const double low = pow((double)half, (double)b / outBinsCount_);
+        const double high = pow((double)half, (double)(b + 1) / outBinsCount_);
+        bands_.emplace_back(std::max(0, static_cast<int>(floor(low))),
+                            std::min(half - 1, static_cast<int>(ceil(high))));
+    }
 }
 
 void FFTProcessor::SetSmoothing(double alpha)
@@ -44,7 +69,7 @@ void FFTProcessor::PushSamples(const float *samples, int sampleCount)
     for (int i = 0; i < sampleCount; i++)
     {
         ringBuffer_[ringPos_] = samples[i];
-        ringPos_ = (ringPos_ + 1) % bufSize;
+        if (++ringPos_ == bufSize) ringPos_ = 0;
     }
 }
 
@@ -54,28 +79,14 @@ bool FFTProcessor::GetBins(std::vector<double> &outBins)
     if (bufSize < windowSize_)
         return false;
 
-    std::vector<float> window(windowSize_);
-
-    int start = (ringPos_ - windowSize_ + bufSize) % bufSize;
+    int idx = (ringPos_ - windowSize_ + bufSize) % bufSize;
     for (int i = 0; i < windowSize_; ++i)
     {
-        int idx = (start + i) % bufSize;
-        window[i] = ringBuffer_[idx];
+        data_[i] = Complex(ringBuffer_[idx] * hann_[i], 0.0);
+        if (++idx == bufSize) idx = 0;
     }
-
-    applyHannWindow(window);
-    computeFFT(window, outBins);
+    computeFFT(outBins);
     return true;
-}
-
-void FFTProcessor::applyHannWindow(std::vector<float> &data)
-{
-    int N = static_cast<int>(data.size());
-    for (int n = 0; n < N; ++n)
-    {
-        double w = 0.5 * (1.0 - cos(2.0 * M_PI * n / (N - 1)));
-        data[n] *= static_cast<float>(w);
-    }
 }
 
 static void bitReverseSwap(std::vector<Complex> &a)
@@ -96,38 +107,30 @@ static void bitReverseSwap(std::vector<Complex> &a)
     }
 }
 
-void FFTProcessor::computeFFT(const std::vector<float> &window, std::vector<double> &magOut)
+void FFTProcessor::computeFFT(std::vector<double> &magOut)
 {
-    int N = windowSize_;
-    std::vector<Complex> data(N);
-    for (int i = 0; i < N; ++i)
-    {
-        data[i] = Complex(window[i], 0.0);
-    }
-
+    const int N = windowSize_;
+    auto &data = data_;
     bitReverseSwap(data);
 
     for (int len = 2; len <= N; len <<= 1)
     {
-        double angle = -2.0 * M_PI / len;
-        Complex wlen(cos(angle), sin(angle));
+        const auto *roots = roots_.data() + (len / 2 - 1);
         for (int i = 0; i < N; i += len)
         {
-            Complex w(1.0, 0.0);
             int half = len >> 1;
             for (int j = 0; j < half; ++j)
             {
                 Complex u = data[i + j];
-                Complex v = data[i + j + half] * w;
+                Complex v = data[i + j + half] * roots[j];
                 data[i + j] = u + v;
                 data[i + j + half] = u - v;
-                w *= wlen;
             }
         }
     }
 
     int half = N / 2;
-    std::vector<double> mags(half);
+    auto &mags = mags_;
     double maxMag = 1e-12;
 
     for (int i = 0; i < half; ++i)
@@ -144,11 +147,9 @@ void FFTProcessor::computeFFT(const std::vector<float> &window, std::vector<doub
 
     for (int b = 0; b < outBinsCount_; ++b)
     {
-        double low = pow((double)half, (double)b / outBinsCount_);
-        double high = pow((double)half, (double)(b + 1) / outBinsCount_);
-
-        int ilo = std::max(0, static_cast<int>(floor(low)));
-        int ihi = std::min(half - 1, static_cast<int>(ceil(high)));
+        const auto &band = bands_[b];
+        const int ilo = band.first;
+        const int ihi = band.second;
 
         double sum = 0.0;
         int count = std::max(1, ihi - ilo + 1);

@@ -88,7 +88,7 @@ void main() {
     PlayerService.debugCubicVolumeOverride = null;
   });
 
-  test('Windows skips abandoned analysis during the settling delay', () async {
+  test('Playback skips abandoned analysis during the settling delay', () async {
     LoudnessService.debugSettleDelayOverride = const Duration(milliseconds: 1);
     final song = _streamSong('skiptesting');
     var checks = 0;
@@ -100,7 +100,22 @@ void main() {
     expect(checks, 2);
     expect(result, isNull);
     expect(LoudnessService.isMeasured(song), isFalse);
-  }, skip: !Platform.isWindows);
+  }, skip: !Platform.isWindows && !Platform.isAndroid);
+
+  test('A skip followed by replay only queues the current request', () async {
+    LoudnessService.debugSettleDelayOverride = const Duration(milliseconds: 5);
+    final song = _streamSong('replaycheck');
+    final path = p.join(sandbox.path, 'missing-replay.wav');
+    var oldChecks = 0;
+    var newChecks = 0;
+    await Future.wait([
+      LoudnessService.measure(song, path, stillWanted: () => ++oldChecks == 1),
+      LoudnessService.measure(song, path, stillWanted: () => ++newChecks > 0),
+    ]);
+    expect(oldChecks, 2);
+    expect(newChecks, 2);
+    expect(LoudnessService.isMeasured(song), isFalse);
+  }, skip: !Platform.isWindows && !Platform.isAndroid);
 
   group('onsets', () {
     test('survive the compact encoding (to the nearest 10 ms)', () {

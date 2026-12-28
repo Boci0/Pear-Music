@@ -20,6 +20,7 @@ class SystemAudioVisualizer {
   /// FFT bin stream
   static Stream<List<double>> get fftStream =>
       _fftChannel.receiveBroadcastStream().map((dynamic event) {
+        if (event is List<double>) return event;
         final list = event as List<dynamic>;
         return list.map((e) => (e as num).toDouble()).toList();
       });

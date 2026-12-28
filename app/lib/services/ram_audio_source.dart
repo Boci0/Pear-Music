@@ -31,7 +31,9 @@ class RamAudioBuffer {
   final Duration? manifestDuration;
 
   final List<Uint8List> _chunks = [];
-  final List<int> _chunkOffsets = [];
+  // Coalesce small packets as they arrive, exposing every byte immediately.
+  // The final page may be partial. Readers and disk writes use _length.
+  static const _pageBytes = 128 * 1024;
   int _length = 0;
   bool _done = false;
   String? _error;
@@ -53,9 +55,15 @@ class RamAudioBuffer {
   /// Appends [chunk] to the buffer and wakes any waiting readers.
   void append(List<int> chunk) {
     if (_done || chunk.isEmpty) return;
-    _chunkOffsets.add(_length);
-    _chunks.add(Uint8List.fromList(chunk));
-    _length += chunk.length;
+    var from = 0;
+    while (from < chunk.length) {
+      final offset = _length % _pageBytes;
+      if (offset == 0) _chunks.add(Uint8List(_pageBytes));
+      final n = math.min(_pageBytes - offset, chunk.length - from);
+      _chunks.last.setRange(offset, offset + n, chunk, from);
+      from += n;
+      _length += n;
+    }
     _wakeReaders();
   }
 
@@ -72,34 +80,35 @@ class RamAudioBuffer {
     _done = true;
     _error = error;
     _chunks.clear();
-    _chunkOffsets.clear();
     _length = 0;
     _wakeReaders();
   }
 
   /// Reads up to [count] bytes starting at [offset] without allocating the
   /// whole buffer.
-  Uint8List readSlice(int offset, int count) {
+  Uint8List readSlice(int offset, int count) =>
+      _slice(offset, count, share: false);
+
+  Uint8List _slice(int offset, int count, {required bool share}) {
     if (offset < 0 || offset >= _length || count <= 0 || _chunks.isEmpty) {
       return Uint8List(0);
     }
     final want = math.min(count, _length - offset);
-    final out = Uint8List(want);
-    // Binary-search the chunk whose start offset <= [offset].
-    var lo = 0;
-    var hi = _chunkOffsets.length - 1;
-    while (lo < hi) {
-      final mid = (lo + hi + 1) >> 1;
-      if (_chunkOffsets[mid] <= offset) {
-        lo = mid;
-      } else {
-        hi = mid - 1;
-      }
+
+    final lo = offset ~/ _pageBytes;
+    final start = offset % _pageBytes;
+    if (share && start + want <= _chunks[lo].length) {
+      return Uint8List.sublistView(
+        _chunks[lo],
+        start,
+        start + want,
+      ).asUnmodifiableView();
     }
+    final out = Uint8List(want);
     var written = 0;
     for (var i = lo; i < _chunks.length && written < want; i++) {
       final chunk = _chunks[i];
-      final chunkStart = _chunkOffsets[i];
+      final chunkStart = i * _pageBytes;
       final copyStart = offset > chunkStart ? offset - chunkStart : 0;
       final remaining = want - written;
       final copyCount = math.min(remaining, chunk.length - copyStart);
@@ -112,8 +121,15 @@ class RamAudioBuffer {
   }
 
   /// Waits until the buffer grows past [currentOffset], finishes, or times out.
-  Future<void> waitForMore(int currentOffset, Duration timeout) async {
-    while (!_done && _length <= currentOffset) {
+  Future<void> waitForMore(int currentOffset, Duration timeout) =>
+      _waitForMore(currentOffset, timeout, null);
+
+  Future<void> _waitForMore(
+    int currentOffset,
+    Duration timeout,
+    RamAudioSource? source,
+  ) async {
+    while (!_done && _length <= currentOffset && source?._closed != true) {
       final waiter = _waiter ??= Completer<void>();
       await waiter.future.timeout(timeout);
     }
@@ -126,26 +142,15 @@ class RamAudioBuffer {
   /// storage yields to the UI event loop and cannot starve `_ProxyHttpServer`
   /// while the track is still playing from RAM.
   Future<void> writeTo(File file) async {
-    const blockBytes = 128 * 1024;
     final raf = await file.open(mode: FileMode.write);
     try {
-      final staged = Uint8List(blockBytes);
-      var filled = 0;
-      for (final chunk in _chunks) {
-        var offset = 0;
-        while (offset < chunk.length) {
-          final take = math.min(blockBytes - filled, chunk.length - offset);
-          staged.setRange(filled, filled + take, chunk, offset);
-          filled += take;
-          offset += take;
-          if (filled == blockBytes) {
-            await raf.writeFrom(staged, 0, filled);
-            filled = 0;
-          }
-        }
-      }
-      if (filled > 0) {
-        await raf.writeFrom(staged, 0, filled);
+      final size = _length;
+      for (var pos = 0; pos < size; pos += _pageBytes) {
+        await raf.writeFrom(
+          _chunks[pos ~/ _pageBytes],
+          0,
+          math.min(_pageBytes, size - pos),
+        );
       }
     } finally {
       await raf.close();
@@ -153,16 +158,7 @@ class RamAudioBuffer {
   }
 
   /// Returns a contiguous copy of all buffered bytes.
-  Uint8List toBytes() {
-    if (_chunks.isEmpty || _length == 0) return Uint8List(0);
-    final out = Uint8List(_length);
-    var pos = 0;
-    for (final chunk in _chunks) {
-      out.setRange(pos, pos + chunk.length, chunk);
-      pos += chunk.length;
-    }
-    return out;
-  }
+  Uint8List toBytes() => readSlice(0, _length);
 }
 
 /// Plays audio directly from an in-memory [RamAudioBuffer], either while it is
@@ -185,12 +181,13 @@ class RamAudioSource extends StreamAudioSource {
   bool get openedWithoutRanges => _openedWithoutRanges;
 
   bool _closed = false;
-  final Completer<void> _closedSignal = Completer<void>();
 
   /// Marks this source closed so any open stream stops reading at once.
   void close() {
     _closed = true;
-    if (!_closedSignal.isCompleted) _closedSignal.complete();
+    // Wake the shared waiter instead of retaining a Future.any listener on
+    // a long-lived close signal for every network chunk. Other readers retry.
+    buffer._wakeReaders();
   }
 
   @override
@@ -228,7 +225,7 @@ class RamAudioSource extends StreamAudioSource {
         var count = buffer.length - position;
         if (to != null && to - position < count) count = to - position;
         if (count > chunkSize) count = chunkSize;
-        final slice = buffer.readSlice(position, count);
+        final slice = buffer._slice(position, count, share: true);
         if (slice.isEmpty) continue;
         position += slice.length;
         yield slice;
@@ -239,9 +236,7 @@ class RamAudioSource extends StreamAudioSource {
         break;
       } else {
         try {
-          final waiter = buffer.waitForMore(position, stallTimeout);
-          unawaited(waiter.catchError((Object _) {}));
-          await Future.any<void>([waiter, _closedSignal.future]);
+          await buffer._waitForMore(position, stallTimeout, this);
         } on TimeoutException {
           throw StateError(
             'download stalled for ${stallTimeout.inSeconds}s at $position bytes',

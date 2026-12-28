@@ -96,8 +96,13 @@ class _FakePlayer extends AudioPlayer {
     _volume = volume;
   }
 
+  Completer<void>? playEnd;
+
   @override
-  Future<void> play() async => _playing = true;
+  Future<void> play() async {
+    _playing = true;
+    if (playEnd != null) await playEnd!.future;
+  }
 
   @override
   Future<void> pause() async => _playing = false;
@@ -184,6 +189,20 @@ void main() {
     await settle(150);
     return (player, engine, songs);
   }
+
+  test('resume returns before playback ends and ignores a stale failure',
+      () async {
+    final (player, engine, _) = await start(_ids);
+    await player.pause();
+    final end = engine.playEnd = Completer<void>();
+    await player.resume().timeout(const Duration(seconds: 1));
+    expect(engine.playing, isTrue);
+    await player.pause();
+    end.completeError(StateError('old request stopped'));
+    await settle();
+    expect(engine.playing, isFalse);
+    expect(engine.loaded, hasLength(1));
+  });
 
   test('PC-01: replaying a queue restarts shuffle instead of treating its '
       'songs as already played', () async {

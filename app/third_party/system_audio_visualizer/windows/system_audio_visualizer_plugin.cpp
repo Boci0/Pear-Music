@@ -98,7 +98,8 @@ namespace system_audio_visualizer
           [this](const float *samples, int sampleCount)
           {
             // Convert stereo -> mono if needed
-            std::vector<float> mono;
+            auto &mono = mono_;
+            mono.clear();
             mono.reserve(sampleCount);
 
             if (sampleCount >= 2 && (sampleCount % 2) == 0)
@@ -118,7 +119,7 @@ namespace system_audio_visualizer
             fft_.PushSamples(mono.data(), (int)mono.size());
 
             // Try output
-            std::vector<double> bins;
+            auto &bins = bins_;
             if (fft_.GetBins(bins))
             {
               SendBins(bins);
@@ -147,14 +148,8 @@ namespace system_audio_visualizer
       if (!event_sink_)
         return;
 
-      EncodableList list;
-      list.reserve(bins.size());
-      for (double v : bins)
-      {
-        list.emplace_back(EncodableValue(v));
-      }
-
-      event_sink_->Success(EncodableValue(list));
+      // StandardMessageCodec decodes a vector<double> as Float64List.
+      event_sink_->Success(EncodableValue(bins));
     }
 
     // Members
@@ -166,6 +161,8 @@ namespace system_audio_visualizer
 
     std::unique_ptr<WasapiCapture> capture_;
     FFTProcessor fft_;
+    std::vector<float> mono_;
+    std::vector<double> bins_;
     std::atomic<bool> running_{false};
   };
 

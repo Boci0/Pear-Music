@@ -348,16 +348,15 @@ public class AudioService extends MediaBrowserServiceCompat {
         final int maxMemory = (int) (Runtime.getRuntime().maxMemory() / 1024);
 
         // Use 1/8th of the available memory for this memory cache, capped at
-        // 16 MB so long sessions playing many tracks cannot retain dozens of
-        // full-size notification bitmaps on devices with large Java heaps.
-        final int cacheSize = Math.min(maxMemory / 8, 16 * 1024);
+        // 6 MiB, enough for six 512px square ARGB notification covers.
+        final int cacheSize = Math.min(maxMemory / 8, 6 * 1024);
 
         artBitmapCache = new LruCache<String, Bitmap>(cacheSize) {
             @Override
             protected int sizeOf(String key, Bitmap bitmap) {
                 // The cache size will be measured in kilobytes rather than
                 // number of items.
-                return bitmap.getByteCount() / 1024;
+                return (bitmap.getAllocationByteCount() + 1023) / 1024;
             }
         };
 

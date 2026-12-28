@@ -229,6 +229,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
               await controller.player.setLoudnessNormalization(val);
             },
           ),
+          if (!kIsWeb && Platform.isAndroid) ...[
+            const Divider(height: 1),
+            PearSwitchTile(
+              secondary: const Icon(Icons.battery_saver_outlined),
+              title: const Text('Hardware audio offload'),
+              subtitle: Text(
+                identity.audioOffload && !identity.audioOffloadAllowed
+                    ? 'Waiting for normal speed with Visualizer, Equalizer and Crossfade off.'
+                    : 'Try lower-power playback on compatible local files starting with the next track. Turn off if audio skips.',
+              ),
+              value: identity.audioOffload,
+              onChanged: identity.setAudioOffload,
+            ),
+          ],
           const Divider(height: 1),
           ListenableBuilder(
             listenable: controller.player,

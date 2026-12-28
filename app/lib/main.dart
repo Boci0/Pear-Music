@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
@@ -16,6 +15,7 @@ import 'screens/home_shell.dart';
 import 'services/debug_control.dart';
 import 'services/test_control.dart';
 import 'services/debug_log.dart';
+import 'services/desktop_raster_cache.dart';
 import 'services/history_service.dart';
 import 'services/identity_service.dart';
 import 'services/library_service.dart';
@@ -34,6 +34,7 @@ import 'services/window_occlusion.dart';
 import 'services/window_title.dart';
 import 'services/youtube_service.dart';
 import 'widgets/beat_sparks.dart';
+import 'widgets/local_artwork.dart';
 import 'widgets/immersion_filter.dart';
 import 'widgets/pear_backdrop.dart';
 import 'widgets/playback_shortcuts.dart';
@@ -42,7 +43,11 @@ import 'widgets/resource_overlay.dart';
 Future<void> main([List<String> args = const []]) async {
   runZonedGuarded(() async {
     SessionDiagnostics.init();
-    WidgetsFlutterBinding.ensureInitialized();
+    if (Platform.isAndroid) {
+      AndroidArtworkBinding();
+    } else {
+      WidgetsFlutterBinding.ensureInitialized();
+    }
     // Windows: feed WM_ACTIVATE focus changes to the visualizer widgets so
     // they can pause rendering while the window is open but not in use.
     WindowFocus.init();
@@ -60,9 +65,11 @@ Future<void> main([List<String> args = const []]) async {
     // Keep room for covers and glyphs without retaining large transition
     // surfaces on Windows, where integrated graphics share system memory.
     final windows = !kIsWeb && Platform.isWindows;
-    if (windows) unawaited(_limitDesktopRasterCache());
+    if (windows) DesktopRasterCache.initialize();
     final images = PaintingBinding.instance.imageCache;
-    images.maximumSizeBytes = (windows ? 4 : 8) * 1024 * 1024;
+    // Bound idle decodes independently of live artwork. Flutter still keeps
+    // the full-resolution image while the card or a row is using it.
+    images.maximumSizeBytes = (windows ? 2 : 4) * 1024 * 1024;
     images.maximumSize = windows ? 32 : 48;
 
     // Mirror every debugPrint into a rotating peerm_debug.log file so release
@@ -127,45 +134,54 @@ Future<void> main([List<String> args = const []]) async {
   });
 }
 
-Future<void> _limitDesktopRasterCache() async {
+Future<PearAudioHandler?> _startAndroidAudio() async {
   try {
-    await SystemChannels.skia.invokeMethod<bool>(
-      'Skia.setResourceCacheMaxBytes',
-      2 * 1024 * 1024,
+    return await AudioService.init(
+      builder: () => PearAudioHandler(),
+      config: const AudioServiceConfig(
+        androidNotificationChannelId: 'com.peerm.peerm_app.channel.audio',
+        androidNotificationChannelName: 'Audio playback',
+        androidNotificationIcon: 'mipmap/ic_notification',
+        androidStopForegroundOnPause: false,
+        androidNotificationOngoing: false,
+        // Sample large notification bitmaps during decode. The player and
+        // library still use the original image and their own sizing rules.
+        artDownscaleWidth: 512,
+        artDownscaleHeight: 512,
+      ),
     );
-  } on MissingPluginException {
-    // Other renderers can manage their own cache.
-  } on PlatformException catch (error) {
-    debugPrint('[renderer] Could not set the cache budget: $error');
+  } catch (e) {
+    debugPrint('[pearmusic] AudioService.init error: $e');
+    return null;
   }
 }
 
 Future<void> _bootstrapAndRunApp(List<String> args) async {
-  // On Android, host the media notification (play/pause + next/previous + lock
-  // screen) via PearAudioHandler and audio_service. Windows stays on media_kit
-  // and gets no notification (it is a desktop app).
+  final library = LibraryService();
   PearAudioHandler? audioHandler;
+  final SharedPreferences prefs;
   if (Platform.isAndroid) {
-    try {
-      audioHandler = await AudioService.init(
-        builder: () => PearAudioHandler(),
-        config: const AudioServiceConfig(
-          androidNotificationChannelId: 'com.peerm.peerm_app.channel.audio',
-          androidNotificationChannelName: 'Audio playback',
-          androidNotificationIcon: 'mipmap/ic_notification',
-          androidStopForegroundOnPause: false,
-          androidNotificationOngoing: false,
-        ),
-      );
-    } catch (e) {
-      debugPrint('[pearmusic] AudioService.init error: $e');
+    // No player or UI observes the library until all three operations finish.
+    final startup = await (
+      _startAndroidAudio(),
+      SharedPreferences.getInstance(),
+      library.init(),
+    ).wait;
+    audioHandler = startup.$1;
+    prefs = startup.$2;
+  } else {
+    final preferences = SharedPreferences.getInstance();
+    if (Platform.isWindows) {
+      try {
+        JustAudioMediaKit.prepareFirstEngine();
+      } catch (error) {
+        debugPrint('[player] Will initialize on demand: $error');
+      }
     }
+    prefs = await preferences;
   }
-
-  final prefs = await SharedPreferences.getInstance();
   final identity = IdentityService(prefs);
   await LyricsDisplay.init(prefs);
-  final library = LibraryService();
   final history = HistoryService(prefs);
   final player = PlayerService(
     library,
@@ -181,11 +197,16 @@ Future<void> _bootstrapAndRunApp(List<String> args) async {
   // Desktop window caption follows the playing song.
   WindowTitle.init(player);
   final youtube = YoutubeService();
-  // Check for desktop yt-dlp updates in the background; do not spawn an idle
-  // yt-dlp spare at startup (~40-55 MB Python child) since local playback and
-  // the InnerTube fast engine do not need it. Windows spares are opt-in.
-  unawaited(YoutubeService.checkDesktopYtDlpUpdate());
-  unawaited(YoutubeService.cleanupOrphanedTempDirs());
+  // Avoid competing with Windows library reads and the first frame for disk
+  // access. The updater still runs once per session, even on a silent launch.
+  if (Platform.isWindows) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(YoutubeService.checkDesktopYtDlpUpdate());
+      unawaited(YoutubeService.cleanupOrphanedTempDirs());
+    });
+  } else {
+    unawaited(YoutubeService.cleanupOrphanedTempDirs());
+  }
 
   final controller = AppController(
     identity: identity,
@@ -194,7 +215,11 @@ Future<void> _bootstrapAndRunApp(List<String> args) async {
     youtube: youtube,
     history: history,
   );
-  await controller.init();
+  if (Platform.isAndroid) {
+    await controller.initWithLoadedLibrary();
+  } else {
+    await controller.init();
+  }
   // Lengths for the library's length column, read in the background.
   SongLengthReader.attach(library);
 
@@ -461,7 +486,15 @@ class _PearMusicBootstrapErrorAppState extends State<PearMusicBootstrapErrorApp>
       if (await stateFile.exists()) {
         await stateFile.delete();
       }
-      final prefs = await SharedPreferences.getInstance();
+      final preferences = SharedPreferences.getInstance();
+  if (Platform.isWindows) {
+    try {
+      JustAudioMediaKit.prepareFirstEngine();
+    } catch (error) {
+      debugPrint('[player] Will initialize on demand: $error');
+    }
+  }
+  final prefs = await preferences;
       await prefs.clear();
       await widget.onRetry();
     } catch (e) {

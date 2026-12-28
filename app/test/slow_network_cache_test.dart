@@ -132,6 +132,35 @@ void main() {
     await StreamCacheManager.clearCache();
   });
 
+  test('secondary preload yields to power saver or new playback pressure', () async {
+    StreamCacheManager.debugAllowFastEngineInTests = true;
+    StreamCacheManager.debugSkipFallbackEngines = true;
+    InnerTubeAudioEngine.debugPlayerOverride = (id, _) async => _playerOk(id);
+    final opened = <String>[];
+    InnerTubeAudioEngine.debugOpenOverride = (url, bytes) {
+      opened.add(url.split('/').last);
+      return Stream.value(List<int>.filled(bytes, 0));
+    };
+    for (final saver in [true, false]) {
+      final done = Completer<void>();
+      var busy = false;
+      var checked = false;
+      StreamCacheManager.preloadSlidingWindow(
+        ['priority001', 'priority002'],
+        allowSecondary: () async {
+          checked = true;
+          busy = !saver;
+          return !saver;
+        },
+        canFetch: () => !busy,
+        onDone: done.complete,
+      );
+      await done.future.timeout(const Duration(seconds: 5));
+      expect(checked, isTrue);
+      expect(opened, ['priority001']);
+    }
+  });
+
   test('shuffle advances to the preloaded song without a new fetch', () async {
     StreamCacheManager.debugAllowFastEngineInTests = true;
     StreamCacheManager.debugSkipFallbackEngines = true;

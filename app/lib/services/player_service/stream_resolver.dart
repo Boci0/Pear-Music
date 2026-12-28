@@ -134,6 +134,8 @@ class StreamPlaybackResolver {
     required Song song,
     required LibraryService library,
     required Stopwatch stopwatch,
+    void Function()? onLink,
+    void Function()? onFirstData,
     required Duration earlyStreamOpenTimeout,
     required bool Function() isStale,
     required Future<void> Function(AudioSource source, {Duration? timeout})
@@ -292,6 +294,7 @@ class StreamPlaybackResolver {
           : await ExternalSourceService.resolveFastStream(videoId);
       if (isStale()) return const StreamResolutionSuperseded();
       if (fast != null && fast.url.isNotEmpty) {
+        onLink?.call();
         RamAudioSource? fastRamSource;
         GrowingFileAudioSource? fastGrowingSource;
         Future<File?>? pendingExtDownload;
@@ -306,6 +309,7 @@ class StreamPlaybackResolver {
             );
             if (isStale()) return const StreamResolutionSuperseded();
             if (hls != null) {
+              if (hls.buffer.length > 0) onFirstData?.call();
               fastRamSource = RamAudioSource(
                 buffer: hls.buffer,
                 contentType: 'audio/mp4',
@@ -347,6 +351,7 @@ class StreamPlaybackResolver {
             if (started == null) {
               throw StateError('headered audio stream returned empty');
             }
+            if ((started.ramBuffer?.length ?? 0) > 0) onFirstData?.call();
             if (started.ramBuffer != null) {
               final buf = started.ramBuffer!;
               fastRamSource = RamAudioSource(
@@ -443,7 +448,11 @@ class StreamPlaybackResolver {
       videoId,
       skipFastExternal: attemptedFastExternal,
       onStreamUrl: (stream) {
-        if (!linkReady.isCompleted) linkReady.complete(stream);
+        if (!linkReady.isCompleted) {
+          if (stream.url.isNotEmpty) onLink?.call();
+          if ((stream.ramBuffer?.length ?? 0) > 0) onFirstData?.call();
+          linkReady.complete(stream);
+        }
       },
     );
     unawaited(

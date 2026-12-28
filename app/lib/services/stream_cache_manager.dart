@@ -1694,10 +1694,12 @@ class StreamCacheManager {
     }
   }
 
-  /// Sequentially pre-downloads a tight 1-track lookahead window
-  /// in the background using a single-queue worker to enable instant 0ms playback.
+  /// Recheck playback pressure after each disk lookup and before retries.
+  /// A new play can supersede the window during either await.
   static void preloadSlidingWindow(
     List<String> videoIds, {
+    Future<bool> Function()? allowSecondary,
+    bool Function()? canFetch,
     void Function(String videoId)? onTrackCached,
     void Function()? onDone,
   }) {
@@ -1706,7 +1708,8 @@ class StreamCacheManager {
       try {
         // Sequential single-track lookahead window: loads the next track, and only moves
         // to the following one once the current target is fully cached.
-        for (final id in videoIds) {
+        for (var index = 0; index < videoIds.length; index++) {
+          final id = videoIds[index];
           if (seq != _slidingWindowSequence) {
             DebugLog.write('[preload] Preload sequence aborted for $id');
             break;
@@ -1717,11 +1720,14 @@ class StreamCacheManager {
             continue;
           }
           final diskCached = await getCachedFile(id);
+          if (seq != _slidingWindowSequence) break;
           if (diskCached != null) {
             _cachedVideoIds.add(id);
             onTrackCached?.call(id);
             continue;
           }
+          if (index > 0 && allowSecondary != null && !await allowSecondary()) break;
+          if (seq != _slidingWindowSequence || canFetch?.call() == false) break;
           try {
             DebugLog.write('[preload] Buffering upcoming track: $id');
             var file = await ensureStreamCached(id, isPreload: true);
@@ -1733,7 +1739,7 @@ class StreamCacheManager {
             // (about 8 s on a phone). Only the manual Retry clears it.
             if (!ready && _lastFetchFailures[id]?.kind == StreamFetchFailureKind.blocked) {
               DebugLog.write('[preload] $id was blocked, retrying once');
-              if (seq != _slidingWindowSequence) break;
+              if (seq != _slidingWindowSequence || canFetch?.call() == false) break;
               file = await ensureStreamCached(id, isPreload: true);
               if (seq != _slidingWindowSequence) break;
               ready = file != null || getRamCachedBuffer(id) != null;

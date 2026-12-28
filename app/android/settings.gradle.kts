@@ -24,3 +24,7 @@ plugins {
 }
 
 include(":app")
+
+// Keep Flutter's Dart package and Apple implementations upstream. Only the
+// Android player needs the Media3 scheduling and runtime offload controls.
+project(":just_audio").projectDir = file("../third_party/just_audio_android")

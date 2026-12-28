@@ -439,6 +439,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       listenable: _sheetController,
                       builder: (context, _) {
                         final progress = _sheetController.progress;
+                        if (progress == 0) return const SizedBox.shrink();
 
                         return IgnorePointer(
                           ignoring: progress <= 0.001,

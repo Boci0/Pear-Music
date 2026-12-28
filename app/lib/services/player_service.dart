@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart' show PaintingBinding;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 import 'package:path/path.dart' as p;
@@ -26,6 +27,7 @@ import 'loudness_service.dart';
 import 'lyrics_service.dart';
 import 'pear_audio_handler.dart';
 import 'position_thinning.dart';
+import 'playback_timing.dart';
 import 'player_service/stream_resolver.dart';
 import 'ram_audio_source.dart';
 import 'recommendation_service.dart';
@@ -234,7 +236,10 @@ class PlayerService extends ChangeNotifier with
       _tracksPlayedSinceCompaction = 0;
       ArtworkPalette.compactMemory();
       LyricsService.compactMemory();
-      PaintingBinding.instance.imageCache.clearLiveImages();
+      // Keep live image keys so the card and spectrum share the same decode.
+      // Only evict idle images and leave pending loads intact.
+      final cache = PaintingBinding.instance.imageCache;
+      if (cache.pendingImageCount == 0) cache.clear();
     }
   }
 
@@ -276,6 +281,15 @@ class PlayerService extends ChangeNotifier with
     _player = player ??
         AudioPlayer(
           useProxyForRequestHeaders: false,
+          // Only this player may negotiate offload. The Android plugin
+          // additionally requires the runtime opt-in and a compatible file.
+          androidAudioOffloadPreferences: useAndroidEq
+              ? const AndroidAudioOffloadPreferences(
+                  audioOffloadMode: AndroidAudioOffloadMode.enabled,
+                  isGaplessSupportRequired: true,
+                  isSpeedChangeSupportRequired: true,
+                )
+              : null,
           audioLoadConfiguration: useAndroidEq
               ? const AudioLoadConfiguration(
                   androidLoadControl: AndroidLoadControl(
@@ -449,6 +463,7 @@ class PlayerService extends ChangeNotifier with
   bool get isAdvancing => _isAdvancing;
   bool get isBufferingNext => _isBufferingNext;
   bool get isLoadingRecommendations => _isLoadingRecommendations;
+  @override
   bool get isBuffering =>
       _isLoadingTrack || _isBufferingNext || _engineStarved || pendingSeek != null;
   String? get bufferingVideoId => _bufferingVideoId;
@@ -730,7 +745,9 @@ class PlayerService extends ChangeNotifier with
     final fadeToken = ++_volumeFadeToken;
     final startVolume = _player.volume;
     if ((startVolume - targetVolume).abs() < 0.01) return;
-    final steps = (duration.inMilliseconds / 25).round().clamp(6, 40);
+    final steps = duration.inMilliseconds <= 40
+        ? 4
+        : (duration.inMilliseconds / 25).round().clamp(6, 40);
     final stepDuration =
         Duration(milliseconds: math.max(1, (duration.inMilliseconds / steps).round()));
     final volumeDelta = (targetVolume - startVolume) / steps;
@@ -739,7 +756,10 @@ class PlayerService extends ChangeNotifier with
         await Future<void>.delayed(stepDuration);
         if (fadeToken != _volumeFadeToken) return;
         if (!_player.playing && targetVolume == 0) break;
-        await _player.setVolume((startVolume + volumeDelta * i).clamp(0.0, 1.0));
+        // The finally block sends the exact endpoint once.
+        if (i < steps) {
+          await _player.setVolume((startVolume + volumeDelta * i).clamp(0.0, 1.0));
+        }
       }
     } finally {
       if (fadeToken == _volumeFadeToken) {
@@ -859,7 +879,30 @@ class PlayerService extends ChangeNotifier with
     }());
   }
 
+  static const _androidAudio = MethodChannel('com.ryanheise.just_audio.methods');
+  bool? _lastOffloadAllowed;
+
+  void _syncOffload() {
+    final allowed = identity?.audioOffloadAllowed ?? false;
+    if (allowed == _lastOffloadAllowed) return;
+    _lastOffloadAllowed = allowed;
+    unawaited(_sendOffloadPolicy(allowed));
+  }
+
+  Future<void> _sendOffloadPolicy(bool allowed) async {
+    try {
+      await _androidAudio.invokeMethod<void>('pearSetOffloadAllowed', allowed);
+    } catch (error) {
+      _lastOffloadAllowed = null;
+      DebugLog.write('[player] Android offload unavailable: $error');
+    }
+  }
+
   Future<void> init() async {
+    if (Platform.isAndroid && !_hasInjectedPlayer) {
+      identity?.addListener(_syncOffload);
+      _syncOffload();
+    }
     _loudnessNormalization = identity?.loudnessNormalization ?? true;
     unawaited(LoudnessService.load());
 
@@ -932,7 +975,15 @@ class PlayerService extends ChangeNotifier with
     _subs.add(_player.playbackEventStream.listen((event) {
       _publishNotificationState(fromPlaybackEvent: true);
     }));
-    _subs.add(positionStream.listen(_onPosition));
+    _subs.add(positionStream.listen((position) {
+      final timing = _timing;
+      if (timing != null && timing.waiting && _player.playing &&
+          _player.processingState == ProcessingState.ready &&
+          timing.progress(_playRequestToken, position)) {
+        DebugLog.write('[player] Startup (ms) ${timing.metrics}');
+      }
+      _onPosition(position);
+    }));
     // Auto-advance (loop / shuffle aware) when a track finishes.
     _subs.add(_player.processingStateStream.listen((state) {
       if (state == ProcessingState.completed && _queue.isNotEmpty) {
@@ -1033,19 +1084,45 @@ class PlayerService extends ChangeNotifier with
     };
   }
 
-  /// Live playback position, throttled to ~250 ms so the seek bar updates
-  /// smoothly without rebuilding the whole player screen. Consume with a
-  /// `StreamBuilder`, never with `notifyListeners()`.
-  ///
-  /// Created once and shared (it is a broadcast stream). Every
-  /// `createPositionStream` call starts its own periodic timer and player
-  /// event subscription that only stop when the player is disposed, not
-  /// when listeners cancel, so building a fresh stream per read (widgets read
-  /// this inside build) leaked a 4 Hz timer on every rebuild.
-  late final Stream<Duration> positionStream = _player.createPositionStream(
-    minPeriod: const Duration(milliseconds: 250),
-    maxPeriod: const Duration(milliseconds: 250),
-  );
+  PlaybackPositionClock? _positionClock;
+
+  void setPlaybackBackground(bool background) {
+    _positionClock?.background = background;
+  }
+
+  bool _canSlowPositionUpdates(Duration position) {
+    if (_isLoadingTrack || _isAdvancing || _timing?.waiting == true ||
+        _player.processingState != ProcessingState.ready) {
+      return false;
+    }
+    if (_isLive) return true;
+    final end = _silentOutroStart() ?? duration;
+    if (end == null) return false;
+    // Leave a full extra interval before the earliest possible transition,
+    // including when the user enables a longer crossfade during playback.
+    final guard = Duration(seconds: IdentityService.maxCrossfadeSeconds) +
+        const Duration(seconds: 4) * math.max(1.0, _player.speed);
+    return end - position > guard;
+  }
+
+  /// Share one clock across the player, seek bar, lyrics and visualizer.
+  late final Stream<Duration> positionStream = _createPositionStream();
+
+  Stream<Duration> _createPositionStream() {
+    if (!Platform.isAndroid || _hasInjectedPlayer) {
+      return _player.createPositionStream(
+        minPeriod: const Duration(milliseconds: 250),
+        maxPeriod: const Duration(milliseconds: 250),
+      );
+    }
+    final clock = _positionClock = PlaybackPositionClock(
+      events: _player.playerEventStream,
+      position: () => _player.position,
+      playing: () => _player.playing,
+      canCoast: _canSlowPositionUpdates,
+    );
+    return clock.stream;
+  }
 
   /// [positionStream] thinned to one update a second, on the second (seeks
   /// still at once), for read-outs that only show where the song is: the
@@ -1152,6 +1229,8 @@ class PlayerService extends ChangeNotifier with
   @override
   void dispose() {
     _disposed = true;
+    identity?.removeListener(_syncOffload);
+    _positionClock?.dispose();
     _starveTimer?.cancel();
     LiveHlsProxy.stop();
     _tailToken++;

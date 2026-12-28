@@ -1,3 +1,4 @@
+import 'local_artwork.dart';
 import 'pear_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -651,7 +652,7 @@ class _Artwork extends StatelessWidget {
     } else if (initialBytes != null && initialBytes.isNotEmpty) {
       image = ClipRRect(
         borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-        child: Image.memory(
+        child: LocalArtwork.memory(
           initialBytes,
           key: ValueKey('tile_mem_${song.id}'),
           width: PearRow.cover,
@@ -672,7 +673,7 @@ class _Artwork extends StatelessWidget {
           if (bytes == null || bytes.isEmpty) return _placeholder(scheme);
           return ClipRRect(
             borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-            child: Image.memory(
+            child: LocalArtwork.memory(
               bytes,
               key: ValueKey('tile_mem_${song.id}'),
               width: PearRow.cover,

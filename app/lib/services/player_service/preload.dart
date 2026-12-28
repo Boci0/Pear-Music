@@ -17,7 +17,7 @@ mixin _PlayerPreload on ChangeNotifier {
   abstract bool _isRerolling;
   abstract bool _isManuallyPaused;
   abstract bool _isLoadingTrack;
-  abstract bool _isBufferingNext;
+  bool get isBuffering;
   abstract String? _bufferingVideoId;
   abstract bool _isPreloadingUpcoming;
   abstract bool _isLoadingRecommendations;
@@ -31,7 +31,7 @@ mixin _PlayerPreload on ChangeNotifier {
   bool _isSongInLocalLibrary(String videoId) =>
       library.findLocalByVideoId(videoId) != null;
 
-  /// Kicks off a debounced 1-track lookahead preloader for the next stream
+  /// Kicks off a debounced lookahead preloader for the next stream
   /// track in the queue. Waits 2 seconds
   /// before initiating background download so rapid song skips consume 0 KB of data.
   // Called through the declarations in the recommendations and queue edit
@@ -132,7 +132,7 @@ mixin _PlayerPreload on ChangeNotifier {
         });
         return;
       }
-      if (_isBufferingNext || _bufferingVideoId != null || StreamCacheManager.isForegroundDownloadActive) {
+      if (isBuffering || _bufferingVideoId != null || StreamCacheManager.isForegroundDownloadActive) {
         DebugLog.write('[preload] Current track is still downloading/buffering; deferring preload until completion');
         final activeId = StreamCacheManager.activeDownloadingVideoId;
         final inFlight = activeId != null ? StreamCacheManager.getInFlightDownload(activeId) : null;
@@ -157,11 +157,18 @@ mixin _PlayerPreload on ChangeNotifier {
       _isPreloadingUpcoming = true;
       notifyListeners();
 
-      // Sequential 2-track lookahead window: buffers upcoming tracks in the background
-      // without splitting bandwidth, guaranteeing 0ms latency even on multi-skips.
+      // Always prioritize the next pick. Only sample power on a second miss,
+      // never in the playback path or on a periodic timer.
       final nextTrackWindow = uncachedTrackIds.take(2).toList();
       StreamCacheManager.preloadSlidingWindow(
         nextTrackWindow,
+        canFetch: () => token == _playRequestToken &&
+            !_isManuallyPaused && _player.playing && !isBuffering &&
+            !StreamCacheManager.isForegroundDownloadActive,
+        allowSecondary: () async {
+          final battery = await SessionDiagnostics.updateBatterySnapshot();
+          return battery?.powerSave != true;
+        },
         onTrackCached: (cachedId) {
           DebugLog.write('[preload] onTrackCached: $cachedId');
           _levelNextSong();

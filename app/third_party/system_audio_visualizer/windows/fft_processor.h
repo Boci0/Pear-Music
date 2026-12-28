@@ -2,6 +2,8 @@
 #define FFT_PROCESSOR_H_
 
 #include <vector>
+#include <complex>
+#include <utility>
 
 // Simple FFT processor (radix-2 iterative). No external deps.
 class FFTProcessor
@@ -26,6 +28,11 @@ private:
 
     std::vector<float> ringBuffer_;
     int ringPos_;
+    // One capture thread owns this workspace for the life of the stream.
+    std::vector<float> hann_;
+    std::vector<std::complex<double>> data_, roots_;
+    std::vector<double> mags_;
+    std::vector<std::pair<int, int>> bands_;
 
     // Slow-decaying loudest bin seen recently. Bands are measured against this
     // instead of each frame's own maximum (which pinned the loudest bin at 1.0
@@ -34,8 +41,7 @@ private:
     double peakRef_ = 0.0;
 
     // internal
-    void computeFFT(const std::vector<float> &window, std::vector<double> &magOut);
-    void applyHannWindow(std::vector<float> &data);
+    void computeFFT(std::vector<double> &magOut);
 };
 
 #endif // FFT_PROCESSOR_H_

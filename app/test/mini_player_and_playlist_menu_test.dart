@@ -26,6 +26,9 @@ Song _createSong(String id, String title, {String? sourceDeviceId}) => Song(
     );
 
 class _FakePlayerVolumeService extends ChangeNotifier implements PlayerService {
+  @override
+  bool get switchingLocalTrack => false;
+
   double _volume = 0.5;
 
   @override

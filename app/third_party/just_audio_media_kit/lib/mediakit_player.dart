@@ -1,5 +1,3 @@
-library just_audio_media_kit;
-
 import 'dart:async';
 
 import 'package:just_audio_media_kit/just_audio_media_kit.dart';
@@ -18,7 +16,50 @@ class MediaKitPlayer extends AudioPlayerPlatform {
   /// The subscriptions that have to be disposed
   late final List<StreamSubscription> _streamSubscriptions;
 
-  final _readyCompleter = Completer<void>();
+  late final Completer<void> _readyCompleter;
+
+  static ({Player player, Completer<void> ready})? _prepared;
+  static Timer? _expiry;
+
+  static ({Player player, Completer<void> ready}) _createEngine() {
+    final ready = Completer<void>();
+    final player = Player(
+        configuration: PlayerConfiguration(
+      vo: 'null',
+      osc: false,
+      libass: false,
+      pitch: JustAudioMediaKit.pitch,
+      protocolWhitelist: JustAudioMediaKit.protocolWhitelist,
+      title: JustAudioMediaKit.title,
+      bufferSize: JustAudioMediaKit.bufferSize,
+      logLevel: JustAudioMediaKit.mpvLogLevel,
+      ready: () => ready.complete(),
+    ));
+
+    return (player: player, ready: ready);
+  }
+
+  /// Start native initialization alongside library I/O. No source or output
+  /// device is opened. The first real player owns the engine and applies
+  /// its current EQ and volume as usual. An idle launch releases it promptly.
+  static void prepareFirstEngine() {
+    if (_prepared != null) return;
+    _prepared = _createEngine();
+    _expiry = Timer(const Duration(seconds: 3), discardPreparedEngine);
+  }
+
+  static void discardPreparedEngine() {
+    _expiry?.cancel();
+    _expiry = null;
+    final engine = _prepared;
+    _prepared = null;
+    if (engine != null) {
+      unawaited(engine.player.dispose().catchError((Object error) {
+        _logger.warning('Failed to release unused engine', error);
+      }));
+    }
+  }
+
   late final Future<void> _initPropertiesFuture;
 
   /// Completes when the player is ready and initial mpv properties are applied.
@@ -67,18 +108,12 @@ class MediaKitPlayer extends AudioPlayerPlatform {
     String initialEqSignature = '',
     List<double> initialEqGains = const [],
   }) {
-    _player = Player(
-        configuration: PlayerConfiguration(
-      vo: 'null',
-      osc: false,
-      libass: false,
-      pitch: JustAudioMediaKit.pitch,
-      protocolWhitelist: JustAudioMediaKit.protocolWhitelist,
-      title: JustAudioMediaKit.title,
-      bufferSize: JustAudioMediaKit.bufferSize,
-      logLevel: JustAudioMediaKit.mpvLogLevel,
-      ready: () => _readyCompleter.complete(),
-    ));
+    final engine = _prepared ?? _createEngine();
+    _prepared = null;
+    _expiry?.cancel();
+    _expiry = null;
+    _player = engine.player;
+    _readyCompleter = engine.ready;
 
     if (initialAudioFilter.isNotEmpty) {
       _desiredAudioFilter = initialAudioFilter;

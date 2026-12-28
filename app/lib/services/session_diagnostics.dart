@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:ui' show FrameTiming;
+import 'dart:ui' show FramePhase, FrameTiming;
 
 import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart';
@@ -60,7 +60,7 @@ class GpuTimingSnapshot {
   const GpuTimingSnapshot({
     this.rasterLoadPercent = 0.0,
     this.avgRasterMs = 0.0,
-    this.fps = 60.0,
+    this.fps = 0.0,
   });
 }
 
@@ -68,11 +68,13 @@ class BatterySnapshot {
   final int? percent;
   final bool isCharging;
   final bool isAc;
+  final bool powerSave;
 
   const BatterySnapshot({
     this.percent,
     this.isCharging = false,
     this.isAc = false,
+    this.powerSave = false,
   });
 }
 
@@ -225,6 +227,7 @@ class SessionDiagnostics {
           if (pct != null && pct >= 0) {
             return BatterySnapshot(
               percent: pct,
+              powerSave: res['powerSave'] == true,
               isCharging: isCharging,
               isAc: isAc,
             );
@@ -253,6 +256,7 @@ class SessionDiagnostics {
                 hasBattery && ((flag & 8) != 0 || (isAc && pct == 100));
             return BatterySnapshot(
               percent: pct <= 100 ? pct : null,
+              powerSave: ptr.ref.systemStatusFlag == 1,
               isCharging: isCharging,
               isAc: isAc,
             );
@@ -441,7 +445,7 @@ class SessionDiagnostics {
       return GpuTimingSnapshot(
         rasterLoadPercent: _currentGpuDutyCycle,
         avgRasterMs: _currentGpuRasterMs,
-        fps: 60.0,
+        fps: 0.0,
       );
     }
 
@@ -450,6 +454,8 @@ class SessionDiagnostics {
       totalRasterUs += t.rasterDuration.inMicroseconds;
     }
 
+    final span = _recentTimings.last.timestampInMicroseconds(FramePhase.vsyncStart) -
+        _recentTimings.first.timestampInMicroseconds(FramePhase.vsyncStart);
     final avgRasterUs = totalRasterUs / _recentTimings.length;
     _currentGpuRasterMs = avgRasterUs / 1000.0;
 
@@ -460,7 +466,7 @@ class SessionDiagnostics {
     return GpuTimingSnapshot(
       rasterLoadPercent: _currentGpuDutyCycle,
       avgRasterMs: _currentGpuRasterMs,
-      fps: 60.0,
+      fps: span > 0 ? (_recentTimings.length - 1) * 1000000 / span : 0.0,
     );
   }
 }

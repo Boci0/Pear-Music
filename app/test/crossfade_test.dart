@@ -35,6 +35,7 @@ class _FakePlayer extends AudioPlayer {
   final Duration startUp;
   final List<String> loaded = [];
   final List<double> volumes = [];
+  final List<double> openVolumes = [];
   Duration position_ = Duration.zero;
   final Stopwatch _clock = Stopwatch();
   double _volume = 1.0;
@@ -77,6 +78,7 @@ class _FakePlayer extends AudioPlayer {
     int? initialIndex,
     Duration? initialPosition,
   }) async {
+    openVolumes.add(volume);
     loaded.add(p.basename((source as UriAudioSource).uri.toFilePath()));
     _settleClock();
     if (initialPosition != null) position_ = initialPosition;
@@ -179,6 +181,28 @@ void main() {
     }
     await Future<void>.delayed(const Duration(milliseconds: 100));
   }
+
+  test('local open is muted once and volume still fades in', () async {
+    final library = LibraryService();
+    await library.init();
+    final source = File(p.join(sandbox.path, 'handoff.mp3'))
+      ..writeAsBytesSync(List.filled(4096, 7));
+    final song = (await library.addLocalFiles([source])).single;
+    final engine = _FakePlayer();
+    final player = PlayerService(library, player: engine);
+    await player.setLoudnessNormalization(false);
+    for (var play = 0; play < 2; play++) {
+      engine.volumes.clear();
+      await player.playSong(song, queue: [song]);
+      expect(engine.openVolumes.last, 0);
+      expect(engine.volumes.where((v) => v == 0), hasLength(1));
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(engine.volume, greaterThan(0));
+      expect(engine.volumes.any((v) => v > 0 && v < engine.volume), isTrue);
+    }
+    await player.pause();
+  });
+
 
   test('near the end the song hands over to the next one while it fades out',
       () async {

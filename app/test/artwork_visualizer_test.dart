@@ -8,7 +8,22 @@ import 'package:peerm_app/services/player_service.dart';
 import 'package:peerm_app/services/window_focus.dart';
 import 'package:peerm_app/widgets/player/visual_synthesizer_bar.dart';
 
+class _CountingCover extends MemoryImage {
+  const _CountingCover(super.bytes, this.onResolve);
+
+  final VoidCallback onResolve;
+
+  @override
+  Future<MemoryImage> obtainKey(ImageConfiguration configuration) {
+    onResolve();
+    return super.obtainKey(configuration);
+  }
+}
+
 class _FakePlayerService extends ChangeNotifier implements PlayerService {
+  @override
+  bool get switchingLocalTrack => false;
+
   bool _playing = false;
   Duration _pos = Duration.zero;
   final StreamController<Duration> _posController =
@@ -78,6 +93,16 @@ void main() {
 
     expect(find.byType(ArtworkVisualizer), findsOneWidget);
     expect(find.byType(CustomPaint), findsWidgets);
+
+    final wave = find.byWidgetPredicate((w) => w is CustomPaint && w.willChange);
+    expect(wave, findsOneWidget);
+    final card = tester.getRect(find.byType(ArtworkVisualizer));
+    final layer = tester.getRect(wave);
+    expect(layer.bottom, card.bottom);
+    expect(layer.width, card.width);
+    final crest = card.bottom - ArtworkVisualizer.bottomPadding -
+        card.height * ArtworkVisualizer.maxBarFraction;
+    expect(crest - layer.top, inInclusiveRange(4.0, 5.0));
 
     // Initial state: not playing
     await tester.pump(const Duration(milliseconds: 100));
@@ -220,6 +245,30 @@ void main() {
     await tester.pumpWidget(host(cover: MemoryImage(png), bright: true));
     await tester.pump();
     expect(state.debugHasBand as bool, isTrue);
+
+    // Android drops cache keys on screen-off. If the visible card still
+    // owns the stream, waking the wave must not decode another copy.
+    var count = 0;
+    final cover = _CountingCover(Uint8List.fromList(png), () => count++);
+    final card = cover.resolve(ImageConfiguration.empty);
+    final listener = ImageStreamListener((info, _) => info.dispose());
+    card.addListener(listener);
+    await tester.pumpWidget(host(cover: cover));
+    final resolutions = count;
+    state.didChangeAppLifecycleState(AppLifecycleState.hidden);
+    state.didChangeAppLifecycleState(AppLifecycleState.paused);
+    tester.binding.imageCache.clearLiveImages();
+    tester.binding.imageCache.clear();
+    state.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(count, resolutions);
+
+    // If the card releases its listener too, a fresh stream is mandatory.
+    state.didChangeAppLifecycleState(AppLifecycleState.paused);
+    card.removeListener(listener);
+    state.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(count, resolutions + 1);
 
     // Losing the cover falls back to the plain shade.
     await tester.pumpWidget(host());

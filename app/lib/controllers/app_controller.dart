@@ -341,6 +341,11 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> init() async {
     await library.init();
+    await initWithLoadedLibrary();
+  }
+
+  /// Android overlaps library initialization with media service startup.
+  Future<void> initWithLoadedLibrary() async {
     await player.init();
 
     // Playback failures explain themselves through the same snackbar feed as
@@ -375,6 +380,13 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (Platform.isAndroid) {
+      player.setPlaybackBackground(
+        state == AppLifecycleState.paused ||
+            state == AppLifecycleState.hidden ||
+            state == AppLifecycleState.detached,
+      );
+    }
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       final now = DateTime.now().millisecondsSinceEpoch;

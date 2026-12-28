@@ -1,4 +1,5 @@
 import '../widgets/pear_sheet.dart';
+import '../services/ambient_ticker.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
@@ -1229,7 +1230,11 @@ class _LibraryProfileImportDialogState
   DateTime _startedAt = DateTime.now();
   bool _timerStarted = false;
   Duration _elapsed = Duration.zero;
-  Timer? _clock;
+  void _tickElapsed(Duration _) {
+    if (!mounted || !_timerStarted) return;
+    setState(() => _elapsed = DateTime.now().difference(_startedAt));
+  }
+
   int _lastBytes = 0;
   DateTime _lastSample = DateTime.now();
   DateTime _lastUiUpdate = DateTime.fromMillisecondsSinceEpoch(0);
@@ -1238,16 +1243,13 @@ class _LibraryProfileImportDialogState
   @override
   void initState() {
     super.initState();
-    _clock = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted || !_timerStarted) return;
-      setState(() => _elapsed = DateTime.now().difference(_startedAt));
-    });
+    AmbientTicker.seconds.addListener(_tickElapsed);
     WidgetsBinding.instance.addPostFrameCallback((_) => _run());
   }
 
   @override
   void dispose() {
-    _clock?.cancel();
+    AmbientTicker.seconds.removeListener(_tickElapsed);
     super.dispose();
   }
 

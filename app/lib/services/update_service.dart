@@ -60,7 +60,7 @@ class UpdateService {
   /// One version ahead of the latest official release: this is the version
   /// the unreleased work on top of v3.9.8 reports as, so a local/Beta build
   /// reads as newer than the published app.
-  static const String currentVersion = '6.4.2';
+  static const String currentVersion = '6.5.0-beta.2';
 
   /// True when this build runs from the Beta install. The Windows runner
   /// marks the Beta by its install folder (see windows/runner/main.cpp), so
@@ -74,7 +74,9 @@ class UpdateService {
   /// build can never be mistaken for the official release of the same
   /// version.
   static String get displayVersion =>
-      isBetaBuild ? '$currentVersion Beta' : currentVersion;
+      isBetaBuild && !currentVersion.contains('-beta')
+          ? '$currentVersion Beta'
+          : currentVersion;
 
   /// Set whenever a release check completes, so the settings screen can
   /// badge the update entry without another network round-trip.
@@ -466,7 +468,8 @@ class UpdateService {
       if (l > c) return true;
       if (l < c) return false;
     }
-    return false;
+    // Offer the final release to users of the matching numbered beta.
+    return current.contains('-beta') && !latest.contains('-');
   }
 
   static Future<void> checkForUpdates(

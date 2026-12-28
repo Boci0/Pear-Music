@@ -182,8 +182,7 @@ class _MiniVisualizerPainter extends CustomPainter {
     ..strokeWidth = 1.6
     ..strokeJoin = StrokeJoin.round;
 
-  final List<Offset> _livePoints = <Offset>[];
-  final List<Offset> _ghostPoints = <Offset>[];
+  final _geometry = RibbonGeometry();
   final Path _ghostPath = Path();
   final Path _fillPath = Path();
   final Path _crestPath = Path();
@@ -205,26 +204,24 @@ class _MiniVisualizerPainter extends CustomPainter {
     // Low enough that a loud crest stays under the title in a pill about 56 dp
     // tall (title bottom near 37 dp from the top).
     final maxH = (size.height * 0.24).clamp(8.0, 14.0);
-    final live = ribbonPointsInto(
-      _livePoints,
+    final crest = _geometry.trace(
+      _crestPath,
       physics.display,
       width: size.width,
       baseY: baseY,
       maxHeight: maxH,
-      padding: 0,
       floor: 1.5,
       scale: act,
     );
-    if (live.length < 2) return;
-    final ghost = ribbonPointsInto(
-      _ghostPoints,
+    final ghost = _geometry.trace(
+      _ghostPath,
       physics.trail,
       width: size.width,
       baseY: baseY,
       maxHeight: maxH,
-      padding: 0,
       floor: 1.5,
       scale: act,
+      closeAtY: size.height,
     );
 
     final fadeStep = (act * 64).round().clamp(0, 64);
@@ -248,21 +245,18 @@ class _MiniVisualizerPainter extends CustomPainter {
 
     _ghostPaint.color = _light.withValues(alpha: 0.10 * act);
     canvas.drawPath(
-      ribbonCurveInto(_ghostPath, ghost, closeAtY: size.height),
+      ghost,
       _ghostPaint,
     );
 
     _fillPaint.shader = _fillShader;
     canvas.drawPath(
-      ribbonCurveInto(_fillPath, live, closeAtY: size.height),
+      _geometry.fill(_fillPath, crest, size.height),
       _fillPaint,
     );
 
     _crestPaint.color = Colors.white.withValues(alpha: 0.60 * act);
-    canvas.drawPath(
-      ribbonCurveInto(_crestPath, live),
-      _crestPaint,
-    );
+    canvas.drawPath(crest, _crestPaint);
   }
 
   @override

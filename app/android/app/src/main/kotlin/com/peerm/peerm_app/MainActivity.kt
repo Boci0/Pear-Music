@@ -103,6 +103,7 @@ class MainActivity : AudioServiceActivity() {
                                  plugged > 0
                 val batteryPct = if (level >= 0 && scale > 0) (level * 100 / scale.toFloat()).toInt() else -1
                 result.success(mapOf(
+                    "powerSave" to ((getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isPowerSaveMode == true),
                     "percent" to batteryPct,
                     "isCharging" to isCharging,
                     "isAc" to (plugged == BatteryManager.BATTERY_PLUGGED_AC)
@@ -153,7 +154,22 @@ class MainActivity : AudioServiceActivity() {
         }
     }
 
-    private var fftFrameCount = 0
+    // The event codec serializes the array before success returns. Only a
+    // delivery queued across threads needs to retain its own copy.
+    private val outputBins = DoubleArray(64)
+    private val silentBins = DoubleArray(64)
+
+    private fun deliverSpectrum(source: Visualizer?, bins: DoubleArray) {
+        if (Looper.myLooper() == mainHandler.looper) {
+            if (source === visualizer) visualizerSink?.success(bins)
+        } else {
+            val snapshot = bins.copyOf()
+            mainHandler.post {
+                if (source === visualizer) visualizerSink?.success(snapshot)
+            }
+        }
+    }
+
     private val prevBins = DoubleArray(64)
     private val outBinsCount = 64
     private var mags = DoubleArray(0)
@@ -215,7 +231,8 @@ class MainActivity : AudioServiceActivity() {
                     override fun onWaveFormDataCapture(visualizer: Visualizer?, waveform: ByteArray?, samplingRate: Int) {}
 
                     override fun onFftDataCapture(visualizer: Visualizer?, fft: ByteArray?, samplingRate: Int) {
-                        if (fft == null || fft.isEmpty()) return
+                        if (fft == null || fft.size < 2 || visualizer == null ||
+                            visualizer !== this@MainActivity.visualizer) return
                         val n = fft.size
                         val half = n / 2
                         ensureBandMap(half)
@@ -225,17 +242,16 @@ class MainActivity : AudioServiceActivity() {
                         for (i in 1 until half) {
                             val r = fft[2 * i].toDouble()
                             val im = fft[2 * i + 1].toDouble()
-                            val mag = hypot(r, im)
+                            // Signed byte inputs keep the sum of squares in 0..32768.
+                            val mag = sqrt(r * r + im * im)
                             mags[i] = mag
                             if (mag > maxMag) maxMag = mag
                         }
 
-                        val bins = DoubleArray(outBinsCount)
+                        val bins = outputBins
 
                         if (maxMag < 2.0) {
-                            mainHandler.post {
-                                visualizerSink?.success(bins)
-                            }
+                            deliverSpectrum(visualizer, silentBins)
                             return
                         }
 
@@ -264,16 +280,10 @@ class MainActivity : AudioServiceActivity() {
                             bins[b] = smoothed.coerceIn(0.0, 1.0)
                         }
 
-                        if (++fftFrameCount % 60 == 0) {
-                            android.util.Log.w("PearVisualizer", "FFT frame #$fftFrameCount: maxMag=$maxMag, hasSink=${visualizerSink != null}")
-                        }
-
                         // Send the DoubleArray directly: StandardMessageCodec maps it to a
                         // Float64List with no per-element boxing (toList() boxed 64 Doubles
                         // per frame). Waveform capture is disabled: only FFT is consumed.
-                        mainHandler.post {
-                            visualizerSink?.success(bins)
-                        }
+                        deliverSpectrum(visualizer, bins)
                     }
                 }, rate, false, true)
 
@@ -306,14 +316,15 @@ class MainActivity : AudioServiceActivity() {
     }
 
     private fun stopVisualizer() {
-        try {
-            visualizer?.enabled = false
-            visualizer?.release()
-        } catch (_: Throwable) {
-        } finally {
-            visualizer = null
-            prevBins.fill(0.0)
-        }
+        val old = visualizer ?: return
+        visualizer = null
+        // A dead audio session can reject disable. Always drop the listener
+        // and release the native effect, even in that case.
+        runCatching { old.enabled = false }
+        runCatching { old.setDataCaptureListener(null, 0, false, false) }
+        runCatching { old.release() }
+        prevBins.fill(0.0)
+        mags = DoubleArray(0)
     }
 
     override fun onDestroy() {

@@ -31,6 +31,70 @@ void main() {
   void writeAudio(String id) =>
       File(p.join(tempDir.path, 'library', '$id.mp3')).writeAsBytesSync([1, 2, 3, 4]);
 
+  test('startup joins disk checks and playlist reads before pruning', () async {
+    writeAudio('a');
+    writeAudio('b');
+    final incoming = Directory(p.join(tempDir.path, 'library', '_incoming'))
+      ..createSync();
+    final partial = File(p.join(incoming.path, 'unfinished.part'))..createSync();
+    final complete = File(p.join(incoming.path, 'complete.mp3'))..createSync();
+    File(p.join(tempDir.path, 'index.json')).writeAsStringSync(jsonEncode([
+      {..._songJson('a'), 'artwork': 'a' * 90000},
+      _songJson('missing'),
+      _songJson('b'),
+    ]));
+    File(p.join(tempDir.path, 'playlists.json')).writeAsStringSync(jsonEncode([
+      {'id': 'p', 'name': 'Test', 'songIds': ['b', 'missing', 'a']},
+    ]));
+    final library = LibraryService()..debugBaseDirectory = tempDir;
+    await library.init();
+    expect(library.playlists.single.songIds, ['b', 'a']);
+    expect(library.songs.every(library.hasSongFile), isTrue);
+    expect(partial.existsSync(), isFalse);
+    expect(complete.existsSync(), isTrue);
+    await library.flushSaveIndex();
+    library.dispose();
+  });
+
+  test('rescan skips replacements and prunes empty files on the next scan',
+      () async {
+    writeAudio('a');
+    writeAudio('b');
+    File(p.join(tempDir.path, 'index.json')).writeAsStringSync(
+      jsonEncode([_songJson('a'), _songJson('b')]),
+    );
+    final library = LibraryService()..debugBaseDirectory = tempDir;
+    addTearDown(library.dispose);
+    await library.init();
+    final original = library.findById('a')!;
+    library.songFile(original).writeAsBytesSync([]);
+    final pending = library.pruneMissingSongs();
+    final replacement = original.withDuration(1000);
+    library.setSongsForTesting([replacement, library.findById('b')!]);
+    expect(await pending, 0);
+    expect(library.findById('a'), same(replacement));
+    expect(await library.pruneMissingSongs(), 1);
+    expect(library.songs.single.id, 'b');
+  });
+
+  test('failed directory enumeration preserves the index and playlist',
+      () async {
+    writeAudio('a');
+    final index = File(p.join(tempDir.path, 'index.json'))
+      ..writeAsStringSync(jsonEncode([_songJson('a')]));
+    File(p.join(tempDir.path, 'playlists.json')).writeAsStringSync(jsonEncode([
+      {'id': 'p', 'name': 'Test', 'songIds': ['a']},
+    ]));
+    final library = LibraryService()..debugBaseDirectory = tempDir;
+    addTearDown(library.dispose);
+    await library.init();
+    library.libraryDir.renameSync(p.join(tempDir.path, 'offline'));
+    expect(await library.pruneMissingSongs(), 0);
+    expect(library.songs.single.id, 'a');
+    expect(library.playlists.single.songIds, ['a']);
+    expect(jsonDecode(index.readAsStringSync()), [_songJson('a')]);
+  });
+
   test('an unreadable index is kept aside instead of being overwritten',
       () async {
     final index = File(p.join(tempDir.path, 'index.json'))

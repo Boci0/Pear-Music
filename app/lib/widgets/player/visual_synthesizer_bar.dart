@@ -1,7 +1,10 @@
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
+import '../../services/desktop_raster_cache.dart';
 import '../../services/player_service.dart';
 import '../../services/visualizer_feed.dart';
 import 'cover_band.dart';
@@ -45,6 +48,14 @@ class ArtworkVisualizer extends StatefulWidget {
   /// The tallest crest, as a share of the card's height.
   static const double maxBarFraction = 0.24;
 
+  /// Keep the layer origin on a device pixel. At fractional scaling a
+  /// logical-pixel offset alone can change antialiasing along the crest.
+  static double waveInset(double height, double pixelRatio) {
+    final available = height * (1 - maxBarFraction) - bottomPadding - 4;
+    final logical = available.floorToDouble().clamp(0.0, height);
+    return (logical * pixelRatio).floorToDouble() / pixelRatio;
+  }
+
   /// Gap between the wave's baseline (where its crest bottoms out) and the
   /// card's bottom edge.
   static const double bottomPadding = 12.0;
@@ -59,16 +70,16 @@ class ArtworkVisualizer extends StatefulWidget {
 }
 
 class _ArtworkVisualizerState extends State<ArtworkVisualizer>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   final VisualizerFeed _feed = VisualizerFeed.instance;
   final SpectrumPhysics _physics = SpectrumPhysics();
-  late final AnimationController _tickerController;
+  late final Ticker _ticker;
 
-  bool get _driverRunning => _tickerController.isAnimating;
+  bool get _driverRunning => _ticker.isActive;
 
-  void _startDriver() => _tickerController.repeat();
+  void _startDriver() => _ticker.start();
 
-  void _stopDriver() => _tickerController.stop();
+  void _stopDriver() => _ticker.stop();
 
   /// For tests: how far the bars have grown in, 0..1.
   @visibleForTesting
@@ -104,13 +115,15 @@ class _ArtworkVisualizerState extends State<ArtworkVisualizer>
   @override
   void initState() {
     super.initState();
+    DesktopRasterCache.attach(this);
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      WidgetsBinding.instance.addObserver(this);
+      _parked = WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused;
+    }
     // The setting keeps the visualizer on, so it is mounted with the card
     // rather than switched on while the card is showing: the bars grow in
     // from nothing (activity starts at 0) instead of appearing at full height.
-    _tickerController = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 1),
-    )..addListener(_onTick);
+    _ticker = createTicker((_) => _onTick());
     _feed.acquire(widget.player);
     _feed.changes.addListener(_onFeedChanged);
     _syncTicker();
@@ -118,10 +131,58 @@ class _ArtworkVisualizerState extends State<ArtworkVisualizer>
     _resolveCover();
   }
 
-  void _resolveCover() {
+  bool _parked = false;
+  // The card may keep its stream alive after the app clears live cache keys.
+  // Rejoin that stream on wake instead of decoding a second full-size cover.
+  ImageStream? _sharedStream;
+
+  void _forgetSharedStream() {
+    _sharedStream = null;
+  }
+
+  void _unlinkSharedStream() {
+    _sharedStream?.completer?.removeOnLastListenerRemovedCallback(
+      _forgetSharedStream,
+    );
+    _sharedStream = null;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      if (_parked) return;
+      _parked = true;
+      final stream = _coverStream;
+      if (stream?.completer != null) {
+        _sharedStream = stream;
+        stream!.completer!.addOnLastListenerRemovedCallback(_forgetSharedStream);
+      }
+      // The already-baked strip stays valid. Do not pin a full-size codec
+      // or process animated cover updates while the surface is gone.
+      _disconnectCover();
+      _coverInfo?.dispose();
+      _coverInfo = null;
+    } else if (_parked && (state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.inactive)) {
+      _parked = false;
+      final shared = _sharedStream;
+      _unlinkSharedStream();
+      _resolveCover(shared);
+    }
+  }
+
+  void _disconnectCover() {
     final old = _coverListener;
     if (old != null) _coverStream?.removeListener(old);
     _coverStream = null;
+    _coverListener = null;
+  }
+
+  void _resolveCover([ImageStream? shared]) {
+    _disconnectCover();
+    if (_parked) return;
     final provider = widget.cover;
     if (provider == null) {
       _setCover(null);
@@ -142,7 +203,7 @@ class _ArtworkVisualizerState extends State<ArtworkVisualizer>
       },
     );
     _coverListener = listener;
-    _coverStream = provider.resolve(ImageConfiguration.empty)
+    _coverStream = (shared ?? provider.resolve(ImageConfiguration.empty))
       ..addListener(listener);
   }
 
@@ -174,6 +235,7 @@ class _ArtworkVisualizerState extends State<ArtworkVisualizer>
       _syncTicker();
     }
     if (oldWidget.cover != widget.cover) {
+      _unlinkSharedStream();
       _resolveCover();
     } else if (oldWidget.onBrightArt != widget.onBrightArt &&
         _coverInfo != null) {
@@ -226,55 +288,72 @@ class _ArtworkVisualizerState extends State<ArtworkVisualizer>
 
   @override
   void dispose() {
-    final listener = _coverListener;
-    if (listener != null) _coverStream?.removeListener(listener);
+    WidgetsBinding.instance.removeObserver(this);
+    _unlinkSharedStream();
+    _disconnectCover();
     _coverInfo?.dispose();
     _band?.dispose();
     _stopDriver();
     _feed.changes.removeListener(_onFeedChanged);
     _feed.release();
     _paintTick.dispose();
-    _tickerController.dispose();
+    _ticker.dispose();
+    DesktopRasterCache.detach(this);
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return RepaintBoundary(
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          // Static backdrop layer: rendered once and cached, so the per-frame
-          // spectrum repaint never rebuilds it.
-          RepaintBoundary(
-            child: CustomPaint(
-              painter: _band != null
-                  ? _BandPainter(_band!, topFade: widget.topFade)
-                  : _VignettePainter(
-                      widget.accentColor,
-                      onBrightArt: widget.onBrightArt,
-                      topFade: widget.topFade,
-                    ),
-            ),
-          ),
-          // No AnimatedBuilder here: repaints are driven by [_paintTick]
-          // through the painter's repaint listenable, so the widget tree is
-          // not rebuilt on every frame.
-          CustomPaint(
-            size: Size.infinite,
-            willChange: true,
-            painter: _ArtworkVisualizerPainter(
-              accentColor: widget.accentColor,
+    final backdrop = CustomPaint(
+      painter: _band != null
+          ? _BandPainter(_band!, topFade: widget.topFade)
+          : _VignettePainter(
+              widget.accentColor,
               onBrightArt: widget.onBrightArt,
               topFade: widget.topFade,
-              activity: () => _physics.activity,
-              liveBins: _physics.display,
-              trailBins: _physics.trail,
-              repaint: _paintTick,
             ),
-          ),
-        ],
-      ),
+    );
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // The wave already repaints independently. Android can record this
+        // static draw into the enclosing card without a second card layer.
+        defaultTargetPlatform == TargetPlatform.android
+            ? backdrop
+            : RepaintBoundary(child: backdrop),
+        // No AnimatedBuilder here: repaints are driven by [_paintTick]
+        // through the painter's repaint listenable, so the widget tree is
+        // not rebuilt on every frame.
+        // Limit the animated layer to the actual wave. Its Bezier controls
+        // are clamped between samples. Four logical pixels also contain the
+        // round 3.4 px stroke and antialiasing. Keep full-card coordinates.
+        LayoutBuilder(builder: (context, constraints) {
+          final height = constraints.maxHeight;
+          final inset = ArtworkVisualizer.waveInset(
+            height,
+            MediaQuery.devicePixelRatioOf(context),
+          );
+          return Padding(
+            padding: EdgeInsets.only(top: inset),
+            child: RepaintBoundary(
+              child: CustomPaint(
+                size: Size.infinite,
+                willChange: true,
+                painter: ArtworkVisualizerPainter(
+                  topInset: inset,
+                  accentColor: widget.accentColor,
+                  onBrightArt: widget.onBrightArt,
+                  topFade: widget.topFade,
+                  activity: () => _physics.activity,
+                  liveBins: _physics.display,
+                  trailBins: _physics.trail,
+                  repaint: _paintTick,
+                ),
+              ),
+            ),
+          );
+        }),
+      ],
     );
   }
 }
@@ -352,7 +431,9 @@ class _BandPainter extends CustomPainter {
       oldDelegate.band != band || oldDelegate.topFade != topFade;
 }
 
-class _ArtworkVisualizerPainter extends CustomPainter {
+@visibleForTesting
+class ArtworkVisualizerPainter extends CustomPainter {
+  final double topInset;
   final Color accentColor;
   final bool onBrightArt;
   final double topFade;
@@ -373,8 +454,7 @@ class _ArtworkVisualizerPainter extends CustomPainter {
     ..strokeWidth = 1.8
     ..strokeJoin = StrokeJoin.round;
 
-  final List<Offset> _livePoints = <Offset>[];
-  final List<Offset> _ghostPoints = <Offset>[];
+  final _geometry = RibbonGeometry();
   final Path _ghostPath = Path();
   final Path _fillPath = Path();
   final Path _crestPath = Path();
@@ -390,7 +470,8 @@ class _ArtworkVisualizerPainter extends CustomPainter {
   ui.Shader? _fillShader;
   ui.Shader? _crestShader;
 
-  _ArtworkVisualizerPainter({
+  ArtworkVisualizerPainter({
+    required this.topInset,
     required this.accentColor,
     this.onBrightArt = false,
     this.topFade = 1.0,
@@ -408,6 +489,9 @@ class _ArtworkVisualizerPainter extends CustomPainter {
     // [activity]); a flat line left over the cover read as a stray seek bar.
     if (act <= 0.003) return;
 
+    canvas.translate(0, -topInset);
+    size = Size(size.width, size.height + topInset);
+
     // One soft wave across the card, mirrored about the centre so the bass
     // swells in the middle and the treble flutters at both ends. A filled
     // shape with a bright crest, and behind it a slower "ghost" of the recent
@@ -419,25 +503,23 @@ class _ArtworkVisualizerPainter extends CustomPainter {
 
     // Edge to edge: the card's rounded corners trim it, so it never ends in
     // a vertical side.
-    final live = ribbonPointsInto(
-      _livePoints,
+    final crest = _geometry.trace(
+      _crestPath,
       liveBins,
       width: size.width,
       baseY: baseY,
       maxHeight: maxH,
-      padding: 0,
       scale: act,
     );
-    final ghost = ribbonPointsInto(
-      _ghostPoints,
+    final ghost = _geometry.trace(
+      _ghostPath,
       trailBins,
       width: size.width,
       baseY: baseY,
       maxHeight: maxH,
-      padding: 0,
       scale: act,
+      closeAtY: size.height,
     );
-    if (live.length < 2) return;
 
     // Translucent at the base so the artwork shows through, brightest at the
     // crest. On a bright cover light-on-light all but vanishes, so the wave
@@ -486,17 +568,16 @@ class _ArtworkVisualizerPainter extends CustomPainter {
     // cover rather than on a stripe of bare art; the crest keeps its floor.
     _ghostPaint.color = ghostColor;
     canvas.drawPath(
-      ribbonCurveInto(_ghostPath, ghost, closeAtY: size.height),
+      ghost,
       _ghostPaint,
     );
 
     _fillPaint.shader = _fillShader;
     canvas.drawPath(
-      ribbonCurveInto(_fillPath, live, closeAtY: size.height),
+      _geometry.fill(_fillPath, crest, size.height),
       _fillPaint,
     );
 
-    final crest = ribbonCurveInto(_crestPath, live);
     _edgePaint.color = edgeColor;
     canvas.drawPath(crest, _edgePaint);
 
@@ -517,8 +598,9 @@ class _ArtworkVisualizerPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _ArtworkVisualizerPainter oldDelegate) {
-    return oldDelegate.accentColor != accentColor ||
+  bool shouldRepaint(covariant ArtworkVisualizerPainter oldDelegate) {
+    return oldDelegate.topInset != topInset ||
+        oldDelegate.accentColor != accentColor ||
         oldDelegate.onBrightArt != onBrightArt ||
         oldDelegate.topFade != topFade;
   }

@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -7,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../../controllers/app_controller.dart';
 import '../../models/song.dart';
+import '../../services/ambient_ticker.dart';
 import '../../services/artwork_palette.dart';
 import '../../services/external_source_service.dart';
 import '../../services/lyrics_display.dart';
@@ -713,7 +713,9 @@ class _SleepToolButton extends StatefulWidget {
 }
 
 class _SleepToolButtonState extends State<_SleepToolButton> {
-  Timer? _ticker;
+  void _tick(Duration _) {
+    if (mounted) setState(() {});
+  }
 
   @override
   void initState() {
@@ -732,14 +734,16 @@ class _SleepToolButtonState extends State<_SleepToolButton> {
     }
   }
 
+  bool _listening = false;
+
   void _syncTicker() {
-    if (widget.player.isSleepTimerActive) {
-      _ticker ??= Timer.periodic(const Duration(seconds: 1), (_) {
-        if (mounted) setState(() {});
-      });
+    final active = widget.player.isSleepTimerActive;
+    if (_listening == active) return;
+    _listening = active;
+    if (active) {
+      AmbientTicker.seconds.addListener(_tick);
     } else {
-      _ticker?.cancel();
-      _ticker = null;
+      AmbientTicker.seconds.removeListener(_tick);
     }
   }
 
@@ -750,8 +754,7 @@ class _SleepToolButtonState extends State<_SleepToolButton> {
 
   @override
   void dispose() {
-    _ticker?.cancel();
-    _ticker = null;
+    AmbientTicker.seconds.removeListener(_tick);
     widget.player.removeListener(_onPlayerChanged);
     super.dispose();
   }

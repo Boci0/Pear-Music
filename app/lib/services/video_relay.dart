@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 
@@ -39,7 +38,7 @@ class VideoRelay {
   /// the player re-reads the start (container header and index) at every jump,
   /// so keeping it makes that free. Filled as the bytes come in, since the
   /// player often leaves before the window ends.
-  final BytesBuilder _head = BytesBuilder();
+  final _head = _VideoPrefix();
   int _headTotal = 0;
   String _headType = 'video/mp4';
   int _generation = 0;
@@ -210,14 +209,14 @@ class VideoRelay {
           pos == 0 &&
           _head.length >= headMin &&
           want >= _head.length - 1) {
-        final head = _head.toBytes();
+        final head = _head;
         res.statusCode = HttpStatus.partialContent;
         res.headers
           ..set(HttpHeaders.acceptRangesHeader, 'bytes')
           ..set(HttpHeaders.contentTypeHeader, _headType)
           ..set('content-range', 'bytes 0-${head.length - 1}/$_headTotal')
           ..contentLength = head.length;
-        res.add(head);
+        head.send(res);
         to = head.length - 1;
         sent = head.length;
         await res.flush();
@@ -284,11 +283,7 @@ class VideoRelay {
             final maxTake = windowBytes - headLen;
             final take = math.min(out.length - skip, maxTake);
             if (take > 0) {
-              _head.add(
-                skip == 0 && take == out.length
-                    ? out
-                    : out.sublist(skip, skip + take),
-              );
+              _head.append(out, skip, take);
               _headTotal = total;
               _headType =
                   upstream.headers.value(HttpHeaders.contentTypeHeader) ??
@@ -322,6 +317,42 @@ class VideoRelay {
       try {
         await res.close();
       } catch (_) {}
+    }
+  }
+}
+
+/// Append-only blocks let concurrent seeks share the cached header without
+/// copying the entire prefix on each request. Reset drops the blocks so a
+/// pending socket write can finish safely even after a link refresh.
+class _VideoPrefix {
+  static const _size = 64 * 1024;
+  final _blocks = <Uint8List>[];
+  int length = 0;
+
+  void clear() {
+    _blocks.clear();
+    length = 0;
+  }
+
+  void append(List<int> bytes, int start, int count) {
+    while (count > 0) {
+      final offset = length % _size;
+      if (offset == 0) _blocks.add(Uint8List(_size));
+      final n = math.min(_size - offset, count);
+      _blocks.last.setRange(offset, offset + n, bytes, start);
+      length += n;
+      start += n;
+      count -= n;
+    }
+  }
+
+  void send(HttpResponse response) {
+    var remaining = length;
+    for (final block in _blocks) {
+      response.add(remaining >= _size
+          ? block
+          : Uint8List.sublistView(block, 0, remaining));
+      remaining -= _size;
     }
   }
 }

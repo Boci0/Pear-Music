@@ -18,6 +18,10 @@ if (hasReleaseSigning) {
     FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
 }
 
+// The standalone device test must never update the user's installed library.
+val phoneProbe = providers.gradleProperty("target").orNull
+    ?.replace('\\', '/')?.substringAfterLast('/') == "phone_probe.dart"
+
 android {
     namespace = "com.peerm.peerm_app"
     // permission_handler_android (notification permission) requires 37.
@@ -33,6 +37,7 @@ android {
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.peerm.peerm_app"
+        if (phoneProbe) applicationIdSuffix = ".probe"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -57,7 +62,7 @@ android {
             // Use the dedicated release keystore when available so in-app
             // updates can overwrite the previously published APK. Fall back
             // to debug signing only for local dev when key.properties is absent.
-            signingConfig = if (hasReleaseSigning) {
+            signingConfig = if (hasReleaseSigning && !phoneProbe) {
                 signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")

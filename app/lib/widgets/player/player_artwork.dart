@@ -1,3 +1,4 @@
+import '../local_artwork.dart';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
@@ -61,6 +62,7 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
   late final Animation<double> _syncAnimation;
 
   int _lyricsVersion = 0;
+  String? _mountedLyricsSong;
   final GlobalKey _visualizerKey = GlobalKey();
 
   @override
@@ -227,7 +229,7 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
         },
       );
     } else if (initialBytes != null && initialBytes.isNotEmpty) {
-      imageWidget = Image.memory(
+      imageWidget = LocalArtwork.memory(
         initialBytes,
         key: ValueKey('mem_${song?.id ?? initialBytes.hashCode}'),
         width: size,
@@ -246,7 +248,7 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
         builder: (context, snapshot) {
           final bytes = snapshot.data ?? initialBytes;
           if (bytes == null || bytes.isEmpty) return _placeholder(scheme);
-          return Image.memory(
+          return LocalArtwork.memory(
             bytes,
             width: size,
             height: size,
@@ -396,6 +398,11 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
                 builder: (context, cachedBackdrop) {
                   final isLyricsActive = _lyricsAnimController.value > 0.0;
                   final isLyricsFullyOpen = _lyricsShown;
+                  // A cover never opened for lyrics needs no hidden scroll
+                  // controller or listeners. Keep state once opened.
+                  if (isLyricsActive || isLyricsFullyOpen) {
+                    _mountedLyricsSong = song?.id;
+                  }
                   final visualizerTopFade = isLyricsActive
                       ? 1.0 - 0.65 * _lyricsAnimController.value
                       : 1.0;
@@ -473,7 +480,8 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
                             child: visualizer,
                           ),
                         ),
-                      if (song != null && playerService != null)
+                      if (song != null && playerService != null &&
+                          _mountedLyricsSong == song.id)
                         Visibility(
                           visible: isLyricsActive,
                           maintainState: true,
