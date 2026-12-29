@@ -734,14 +734,21 @@ class YtDlpPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventChannel
                     writePos = 0
                 }
             }
-            val startedMs = System.currentTimeMillis()
+            val power = context?.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            val durationUs = if (format.containsKey(android.media.MediaFormat.KEY_DURATION)) {
+                format.getLong(android.media.MediaFormat.KEY_DURATION)
+            } else null
+            val speed = scanSpeed(power?.isInteractive != false, durationUs)
+            val firstUs = extractor.sampleTime.coerceAtLeast(0L)
+            val startedMs = android.os.SystemClock.elapsedRealtime()
             val deadline = startedMs + 120_000L
-            while (!outputDone && System.currentTimeMillis() < deadline) {
-                // Pace the scan to about 12x real time. Flat out it floods the
-                // codec service that playback decodes through and the music
-                // stutters; paced, a 4 minute song still takes about 20 s.
-                val aheadMs = extractor.sampleTime / 1000L / DECODE_SPEED - (System.currentTimeMillis() - startedMs)
-                if (aheadMs > 5) Thread.sleep(aheadMs)
+            while (!outputDone && android.os.SystemClock.elapsedRealtime() < deadline) {
+                // Only pace input. Drain pending output immediately at EOF.
+                if (!inputDone && extractor.sampleTime in firstUs..maxUs) {
+                    val targetMs = (extractor.sampleTime - firstUs) / 1000L / speed
+                    val aheadMs = targetMs - (android.os.SystemClock.elapsedRealtime() - startedMs)
+                    if (aheadMs > 5) Thread.sleep(aheadMs.coerceAtMost(100L))
+                }
                 if (!inputDone) {
                     val inIndex = codec.dequeueInputBuffer(10_000)
                     if (inIndex >= 0) {
@@ -1224,9 +1231,6 @@ class YtDlpPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventChannel
         private const val STREAM_LINE_PREFIX = "PEARSTREAM "
         private const val EVENTS = "peerm/ytdlp/progress"
         private const val TAG = "peerm_ytdlp"
-
-        /// Loudness scans decode at most this many times faster than real time.
-        private const val DECODE_SPEED = 12L
 
         // APK updater: resume, retry and wake lock tuning.
         private const val MAX_DOWNLOAD_ATTEMPTS = 4

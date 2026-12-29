@@ -13,6 +13,7 @@ import 'package:path/path.dart' as p;
 import 'package:permission_handler/permission_handler.dart';
 
 import '../models/song.dart';
+import 'android_playback_meter.dart';
 import 'artwork_palette.dart';
 import 'artwork_service.dart';
 import 'debug_log.dart';
@@ -797,12 +798,36 @@ class PlayerService extends ChangeNotifier with
     notifyListeners();
   }
 
+  final _pcmMeter = AndroidPlaybackMeter();
+  /// Frames acknowledged by the analysis worker for the current Android load.
+  int get playbackMeterFrames => _pcmMeter.frames;
+
+  AndroidPlaybackMeter get labMeter => _pcmMeter;
+  double get labAppliedVolume => _player.volume;
+  double get labSongGain => _songGain;
+
+  @override
+  Future<void> _preparePlaybackMeter({bool live = false}) {
+    final song = live || _isLive ? null : currentSong;
+    return _pcmMeter.prepare(song, (lufs) {
+      if (_disposed || currentSong != song || _isLive || _isLoadingTrack) return;
+      final gain = LoudnessService.gainForLufs(lufs);
+      if ((gain - _songGain).abs() < 0.01) return;
+      _songGain = gain;
+      if (_loudnessNormalization && _player.playing && !_isManuallyPaused &&
+          !_crossfadeStarting && !_isAdvancing) {
+        unawaited(_fadeVolume(_effectiveVolume, duration: const Duration(seconds: 6)));
+      }
+    }, () => _player.duration);
+  }
+
   /// Measures [song] once its audio file is complete (the loaded file, or
   /// [pendingDownload] for a song still streaming in) and then eases the
   /// volume to its level if it is still playing. Songs already measured are
   /// levelled straight away in [playSong].
   @override
   void _levelSong(Song song, int token, Future<File?>? pendingDownload) {
+    if (Platform.isAndroid) return; // The playback sink feeds the meter.
     // Measured even with normalisation off: the same pass finds the silence
     // that playback skips.
     if (!LoudnessService.isSupported || LoudnessService.isMeasured(song)) return;
@@ -855,7 +880,7 @@ class PlayerService extends ChangeNotifier with
   /// so it starts at the right level.
   @override
   void _levelNextSong() {
-    if (!LoudnessService.isSupported) return;
+    if (Platform.isAndroid || !LoudnessService.isSupported) return;
     final i = _queueIndex + 1;
     if (i <= 0 || i >= _queue.length) return;
     final next = _queue[i];
@@ -1009,7 +1034,7 @@ class PlayerService extends ChangeNotifier with
           endedSong.id.replaceFirst('stream_', '');
       if (videoId.isNotEmpty) {
         unawaited(StreamCacheManager.flushRamToDisk(videoId).then((flushed) {
-          if (flushed != null &&
+          if (!Platform.isAndroid && flushed != null &&
               LoudnessService.isSupported &&
               !LoudnessService.isMeasured(endedSong)) {
             unawaited(LoudnessService.measure(endedSong, flushed.path));
@@ -1229,6 +1254,7 @@ class PlayerService extends ChangeNotifier with
   @override
   void dispose() {
     _disposed = true;
+    _pcmMeter.dispose();
     identity?.removeListener(_syncOffload);
     _positionClock?.dispose();
     _starveTimer?.cancel();

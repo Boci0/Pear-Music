@@ -22,3 +22,21 @@ Hardware audio offload in Audio & Playback. Start a new track. Check logcat
 for AudioTrack hardware offload=true. A request log alone proves only intent.
 Repeat with each feature enabled and check the audio, pause, seek, route
 switches and transitions. The emulator can verify software fallback.
+
+## ARM64 local MP3 playback
+
+For a single local MP3 without an offload request, Pear offers a Media3
+DecoderAudioRenderer using the FFmpeg 6.0 decoder in the existing libmpv.
+The platform renderer remains available for other sources and ABIs, DRM,
+unsupported formats, missing libraries and version mismatches. A decoder
+failure disables the custom renderer for that player and retries the load.
+The same PCM analysis code observes samples accepted by each output sink.
+The renderer uses the normal 10 ms deadline for uncertain timestamps, speed
+or pitch changes and silence skipping. While an output write is waiting for
+space it can defer work by up to 50 ms, reserving half the queued duration.
+
+Android builds require Python 3.12 or newer and Android NDK 28.2.13676358.
+Gradle runs tool/build_pear_mp3.py after the media_kit dependency task.
+On first build the script checks the SHA-256 of the FFmpeg 6.0 source archive
+and extracts headers into the build directory. No previously built Pear APK
+is required. Recheck the library ABI and header versions on media_kit upgrades.

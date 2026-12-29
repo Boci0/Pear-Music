@@ -212,6 +212,20 @@ class LoudnessService {
     return _spans.containsKey(key) && !_needsOnsets.contains(key);
   }
 
+  static Future<void> savePlaybackAnalysis(Song song, LoudnessAnalysis analysis) async {
+    await load();
+    if (isMeasured(song)) return;
+    _storeAnalysis(keyFor(song), analysis);
+  }
+
+  static void _storeAnalysis(String key, LoudnessAnalysis result) {
+    _lufs[key] = result.lufs;
+    _spans[key] = result;
+    _needsOnsets.remove(key);
+    _onsetDurations.remove(key);
+    _scheduleSave();
+  }
+
   /// Where the level in the voice range jumps up in [song] (see
   /// [LoudnessAnalysis.onsetsMs]), or null until it has been measured.
   static List<Duration>? onsetsFor(Song song) {
@@ -334,11 +348,7 @@ class LoudnessService {
         DebugLog.write('[loudness] measuring "${song.title}" failed: $e');
       }
       if (result != null) {
-        _lufs[key] = result.lufs;
-        _spans[key] = result;
-        _needsOnsets.remove(key);
-        _onsetDurations.remove(key);
-        _scheduleSave();
+        _storeAnalysis(key, result);
         DebugLog.write(
           '[loudness] "${song.title}" = ${result.lufs.toStringAsFixed(1)} LUFS, '
           'music ${result.musicStart.toStringAsFixed(1)}s to '

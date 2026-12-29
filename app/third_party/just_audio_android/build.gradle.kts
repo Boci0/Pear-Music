@@ -41,6 +41,7 @@ tasks.withType<JavaCompile>().configureEach {
 
 android {
     namespace = "com.ryanheise.just_audio"
+    sourceSets["main"].jniLibs.srcDir("../../build/lab-ffmpeg/production")
     compileSdk = 35
 
     defaultConfig {
@@ -74,3 +75,16 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:$exoplayerVersion")
     implementation("androidx.media3:media3-exoplayer-smoothstreaming:$exoplayerVersion")
 }
+
+// Compile against the same verified libmpv artifact that media_kit packages.
+val sdkRoot = androidComponents.sdkComponents.sdkDirectory
+val pearMp3 by tasks.registering(Exec::class) {
+    dependsOn(":media_kit_libs_android_video:preBuild")
+    val script = file("../../../tool/build_pear_mp3.py")
+    inputs.files(script, file("src/main/pear_mp3.c"),
+        file("../../build/media_kit_libs_android_video/output/default-arm64-v8a.jar"))
+    outputs.file(file("../../build/lab-ffmpeg/production/arm64-v8a/libpearmp3.so"))
+    val python = if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
+    commandLine(python, "-B", script, sdkRoot.get().asFile)
+}
+tasks.named("preBuild") { dependsOn(pearMp3) }

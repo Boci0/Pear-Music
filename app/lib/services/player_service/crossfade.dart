@@ -419,7 +419,7 @@ mixin _PlayerCrossfade on ChangeNotifier, _PlayerEqualizer {
       if (ramBuf != null && videoId != null && videoId.isNotEmpty) {
         final endedSong = song;
         unawaited(StreamCacheManager.flushRamToDisk(videoId).then((flushed) {
-          if (flushed != null &&
+          if (!Platform.isAndroid && flushed != null &&
               LoudnessService.isSupported &&
               !LoudnessService.isMeasured(endedSong)) {
             unawaited(LoudnessService.measure(endedSong, flushed.path));

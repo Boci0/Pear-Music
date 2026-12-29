@@ -45,6 +45,7 @@ mixin _PlayerPlayback
   Map<String, int> get playbackTiming => _timing?.metrics ?? const {};
 
   void _levelSong(Song song, int token, Future<File?>? pendingDownload);
+  Future<void> _preparePlaybackMeter({bool live = false});
   void _maybeCompactMemory();
   bool get _nextIsAutoRerollable;
   void _notifyUser(String message);
@@ -89,11 +90,19 @@ mixin _PlayerPlayback
   Future<void> _openSource(
     AudioSource source, {
     Duration? timeout,
+    bool live = false,
   }) async {
     final attempt = ++_openAttempt;
     final limit = timeout ?? PlayerService.fileOpenTimeout;
     _openPending = true;
     try {
+      if (Platform.isAndroid) {
+        final request = _playRequestToken;
+        await _preparePlaybackMeter(live: live);
+        if (attempt != _openAttempt || request != _playRequestToken) {
+          throw PlayerInterruptedException('a newer song was opened');
+        }
+      }
       await _player.setAudioSource(source).timeout(limit);
       final eq = _androidEqualizer;
       if (eq != null) {
@@ -150,7 +159,7 @@ mixin _PlayerPlayback
         refresh: () async =>
             (await StreamCacheManager.resolveLiveLink(videoId))?.url,
       ));
-      await _openSource(source, timeout: PlayerService.earlyStreamOpenTimeout);
+      await _openSource(source, timeout: PlayerService.earlyStreamOpenTimeout, live: true);
     } catch (e) {
       DebugLog.write('[player] Live stream $videoId would not play: $e');
       return token != _playRequestToken;
@@ -1171,6 +1180,10 @@ mixin _PlayerPlayback
         // state goes back to ready.
         await _player.pause();
         if (token != _playRequestToken) return;
+        if (Platform.isAndroid) {
+          await _preparePlaybackMeter();
+          if (token != _playRequestToken) return;
+        }
         await _player.setAudioSource(source, initialPosition: start);
       } else {
         await _player.seek(start);

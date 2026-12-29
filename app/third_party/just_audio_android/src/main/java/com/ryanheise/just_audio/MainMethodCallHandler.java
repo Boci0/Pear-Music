@@ -17,6 +17,16 @@ public class MainMethodCallHandler implements MethodCallHandler {
     private final BinaryMessenger messenger;
 
     private boolean offloadAllowed;
+    boolean platformControl;
+    volatile String decoded = "platform";
+    volatile long deadlineUs;
+    int underruns;
+    private String nextMeter;
+    String takeMeter() {
+        String id = nextMeter;
+        nextMeter = null;
+        return id;
+    }
     private final Map<String, AudioPlayer> players = new HashMap<>();
 
     public MainMethodCallHandler(Context applicationContext,
@@ -28,6 +38,25 @@ public class MainMethodCallHandler implements MethodCallHandler {
     @Override
     public void onMethodCall(MethodCall call, @NonNull Result result) {
         switch (call.method) {
+        case "pearProbeRoute":
+            if (applicationContext.getPackageName().equals("com.peerm.peerm_app.probe")) {
+                result.success(decoded + " deadlineUs=" + deadlineUs + " underruns=" + underruns);
+            } else {
+                result.notImplemented();
+            }
+            break;
+        case "pearLabMp3":
+            if (!applicationContext.getPackageName().equals("com.peerm.peerm_app.probe")) {
+                result.notImplemented();
+                break;
+            }
+            platformControl = Boolean.FALSE.equals(call.arguments);
+            result.success(null);
+            break;
+        case "pearPrepareMeter":
+            nextMeter = (String) call.arguments;
+            result.success(null);
+            break;
         case "pearSetOffloadAllowed": {
             offloadAllowed = Boolean.TRUE.equals(call.arguments);
             for (AudioPlayer player : players.values()) {
@@ -46,6 +75,7 @@ public class MainMethodCallHandler implements MethodCallHandler {
             players.put(
                 id,
                 new AudioPlayer(
+                    this,
                     applicationContext,
                     messenger,
                     id,

@@ -80,6 +80,8 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     private static Random random = new Random();
 
     private final Context context;
+    private final MainMethodCallHandler owner;
+    private final PlaybackMeter meter;
     private final MethodChannel methodChannel;
     private final BetterEventChannel eventChannel;
     private final BetterEventChannel dataEventChannel;
@@ -101,6 +103,8 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     private AudioOffloadPreferences audioOffloadPreferences;
     private boolean offloadAllowed;
     private boolean offloadRequested;
+    volatile boolean localMp3;
+    private boolean mp3Failed;
     private boolean offloadFailed;
     private boolean useLazyPreparation;
     private LivePlaybackSpeedControl livePlaybackSpeedControl;
@@ -146,6 +150,7 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     };
 
     public AudioPlayer(
+        MainMethodCallHandler owner,
         final Context applicationContext,
         final BinaryMessenger messenger,
         final String id,
@@ -156,6 +161,7 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         boolean useLazyPreparation
     ) {
         this.context = applicationContext;
+        this.owner = owner;
         this.rawAudioEffects = rawAudioEffects;
         this.offloadSchedulingEnabled = offloadSchedulingEnabled != null ? offloadSchedulingEnabled : false;
         this.useLazyPreparation = useLazyPreparation;
@@ -182,6 +188,9 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         eventChannel = new BetterEventChannel(messenger, "com.ryanheise.just_audio.events." + id);
         dataEventChannel = new BetterEventChannel(messenger, "com.ryanheise.just_audio.data." + id);
         processingState = ProcessingState.idle;
+        meter = this.audioOffloadPreferences.audioOffloadMode ==
+                AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+                ? new PlaybackMeter(messenger) : null;
         if (audioLoadConfiguration != null) {
             Map<?, ?> loadControlMap = (Map<?, ?>)audioLoadConfiguration.get("androidLoadControl");
             if (loadControlMap != null) {
@@ -414,6 +423,19 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                 handler.post(() -> {
                     if (player == null || player.getPlayerError() != error) return;
                     setOffloadRequested(false);
+                    player.prepare();
+                });
+                return;
+            }
+            if (localMp3 && exoError.type == ExoPlaybackException.TYPE_RENDERER
+                    && "PearMp3Renderer".equals(exoError.rendererName)) {
+                mp3Failed = true;
+                localMp3 = false;
+                handler.post(() -> {
+                    if (player == null || player.getPlayerError() != error) return;
+                    // A partial analysis after a decoder retry cannot be cached.
+                    if (meter != null) new Handler(player.getPlaybackLooper()).post(() -> meter.begin(null));
+                    owner.decoded = "platform fallback";
                     player.prepare();
                 });
                 return;
@@ -791,12 +813,20 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         // the final say for the current route, codec and gapless support.
         MediaItem.LocalConfiguration local = mediaSources.size() == 1
                 ? mediaSources.get(0).getMediaItem().localConfiguration : null;
-        setOffloadRequested(offloadAllowed && !offloadFailed && Build.VERSION.SDK_INT >= 29
+        String capture = meter == null ? null : owner.takeMeter();
+        if (meter != null) {
+            // Serialize the boundary with stop and prepare, on ExoPlayer's thread.
+            new Handler(player.getPlaybackLooper()).post(() -> meter.begin(capture));
+        }
+        setOffloadRequested(capture == null && offloadAllowed && !offloadFailed && Build.VERSION.SDK_INT >= 29
                 && audioOffloadPreferences.audioOffloadMode == AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
                 && local != null && "file".equals(local.uri.getScheme())
                 && player.getPlaybackParameters().equals(PlaybackParameters.DEFAULT)
                 && !player.getSkipSilenceEnabled()
                 && !hasEnabledEffects());
+        localMp3 = !owner.platformControl && !mp3Failed && !offloadRequested && local != null
+                && "file".equals(local.uri.getScheme()) && local.uri.getLastPathSegment() != null
+                && local.uri.getLastPathSegment().toLowerCase(java.util.Locale.ROOT).endsWith(".mp3");
         player.setMediaSources(mediaSources, windowIndex, initialPosition);
         player.setShuffleOrder(shuffleOrder);
         player.prepare();
@@ -833,7 +863,28 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     private void ensurePlayerInitialized() {
         if (player == null) {
             RenderersFactory renderersFactory = (eventHandler, videoListener, audioListener, textOutput, metadataOutput) -> {
-                Renderer[] defaultRenderers = new DefaultRenderersFactory(context)
+                Renderer[] defaultRenderers = new DefaultRenderersFactory(context) {
+                    @Override
+                    protected void buildAudioRenderers(Context ctx, int mode,
+                            androidx.media3.exoplayer.mediacodec.MediaCodecSelector selector,
+                            boolean fallback, AudioSink sink, Handler events,
+                            androidx.media3.exoplayer.audio.AudioRendererEventListener listener,
+                            ArrayList<Renderer> out) {
+                        // Separate sinks prevent the platform renderer replacing PCM callbacks.
+                        if (Build.VERSION.SDK_INT >= 24 && android.os.Process.is64Bit()) {
+                            AudioSink pcm = buildAudioSink(ctx, false, false);
+                            if (pcm != null) out.add(new PearMp3Renderer(events, listener, pcm,
+                                    AudioPlayer.this, owner));
+                        }
+                        super.buildAudioRenderers(ctx, mode, selector, fallback, sink, events, listener, out);
+                    }
+
+                    @Override
+                    protected AudioSink buildAudioSink(Context ctx, boolean floats, boolean params) {
+                        AudioSink sink = super.buildAudioSink(ctx, floats, params);
+                        return meter == null || sink == null ? sink : meter.wrap(sink);
+                    }
+                }
                     .createRenderers(eventHandler, videoListener, audioListener, textOutput, metadataOutput);
                 Renderer[] allRenderers = Arrays.copyOf(defaultRenderers, defaultRenderers.length + 1);
                 allRenderers[defaultRenderers.length] = new ObserverRenderer();
@@ -850,6 +901,11 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
             }
             player = builder.build();
             player.addAnalyticsListener(new AnalyticsListener() {
+                @Override
+                public void onAudioUnderrun(EventTime time, int bytes, long bufferMs, long sinceFeedMs) {
+                    owner.underruns++;
+                    Log.w("PearRoute", "Audio underrun sinceFeedMs=" + sinceFeedMs);
+                }
                 @Override
                 public void onAudioTrackInitialized(EventTime eventTime, AudioSink.AudioTrackConfig config) {
                     android.util.Log.i("PearRoute", "AudioTrack hardware offload=" + config.offload);
@@ -1118,6 +1174,7 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         mediaSources.clear();
         clearAudioEffects();
         if (player != null) {
+            if (meter != null) new Handler(player.getPlaybackLooper()).post(() -> meter.begin(null));
             player.release();
             player = null;
             processingState = ProcessingState.idle;
