@@ -187,10 +187,23 @@ void main() {
     });
   });
 
+  testWidgets('Home cover options open the song menu', (tester) async {
+    await onWindows(tester, const Size(1440, 900), () async {
+      await tester.pumpWidget(await buildShell(playing: false));
+      await settle(tester);
+      await tester.tap(find.byTooltip('Options for Alpha'));
+      await settle(tester);
+      expect(find.text('Add to playlist'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
   testWidgets('the collection shortcut opens the library and keeps Add music clear of rows', (tester) async {
     await onWindows(tester, const Size(1440, 900), () async {
       await tester.pumpWidget(await buildShell(playing: false));
       await settle(tester);
+      expect(find.byKey(const ValueKey('recent_a')), findsOneWidget);
+      expect(find.byKey(const ValueKey('recent_b')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('home_feature')));
       await settle(tester);
       expect(find.byType(HomeScreen), findsOneWidget);
@@ -219,6 +232,21 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('pane_unfold')));
       await tester.pumpAndSettle();
       expect(find.byType(NowPlayingPanel), findsOneWidget);
+    });
+  });
+
+  testWidgets('short windows keep the player controls and queue in reach', (tester) async {
+    await onWindows(tester, const Size(1366, 720), () async {
+      await tester.pumpWidget(await buildShell());
+      await settle(tester);
+      expect(find.byKey(const ValueKey('pane_compact_track')), findsOneWidget);
+      expect(find.byTooltip('Previous').hitTestable(), findsOneWidget);
+      expect(find.text('Up next').hitTestable(), findsOneWidget);
+      expect(find.text('1 / 2'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('pane_theater')));
+      await settle(tester);
+      expect(find.byType(TheaterView), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 

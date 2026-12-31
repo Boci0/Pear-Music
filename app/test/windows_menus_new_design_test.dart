@@ -15,6 +15,9 @@ import 'package:peerm_app/screens/home_screen.dart';
 import 'package:peerm_app/widgets/pear_app_bar.dart';
 import 'package:peerm_app/widgets/pear_sheet.dart';
 import 'package:peerm_app/widgets/song_tile.dart';
+import 'package:peerm_app/widgets/song_options.dart';
+import 'package:peerm_app/services/youtube_search_service.dart';
+import 'package:peerm_app/widgets/youtube_song_tile.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -124,26 +127,16 @@ void main() {
       await open(tester);
       expect(find.text('Northbound'), findsOneWidget);
       expect(find.text('The Quiet Hours'), findsOneWidget);
-      final header = find.byType(PearSheetTitle);
-      final cover = tester.getRect(
-        find.descendant(of: header, matching: find.byType(ClipRRect)).first,
+      final panel = tester.getRect(
+        find.byKey(const ValueKey('song_options_panel')),
       );
-      final panel = tester.getRect(find.byType(PearGlass));
-      // A wrapped title can be taller than the artwork, which stays centered.
-      final title = tester.getRect(find.text('Northbound'));
-      expect((title.top < cover.top ? title.top : cover.top) - panel.top, 20);
-      expect(cover.left - panel.left, 20);
+      expect(panel.left, greaterThanOrEqualTo(0));
+      expect(panel.right, lessThanOrEqualTo(340));
+      expect(find.text('Save to library'), findsOneWidget);
+      expect(find.text('Remove from library'), findsNothing);
       expect(
-        tester.getRect(find.byType(PearSheetButton).first).left,
-        cover.left,
-      );
-      expect(
-        tester.getRect(find.byIcon(Icons.playlist_add_rounded)).left,
-        cover.left,
-      );
-      expect(
-        panel.bottom - tester.getRect(find.byType(PearSheetRow).last).bottom,
-        12,
+        tester.getRect(find.text('Play next')).top,
+        lessThan(tester.getRect(find.text('Add to queue')).top),
       );
       expect(tester.takeException(), isNull);
     },
@@ -176,13 +169,120 @@ void main() {
     await open(tester);
     expect(tester.takeException(), isNull);
     expect(find.text('Add to queue'), findsOneWidget);
-    expect(find.byIcon(Icons.queue_music_rounded), findsNothing);
-    expect(find.byType(PopupMenuDivider), findsWidgets);
+    expect(find.byIcon(Icons.queue_music_rounded), findsOneWidget);
+    expect(find.byType(PopupMenuDivider), findsNothing);
+    expect(
+      tester.getRect(find.byKey(const ValueKey('song_options_panel'))).left,
+      600,
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('Copy title'));
     await tester.pumpAndSettle();
     expect(copied, _song().title);
     expect(find.text('Add to queue'), findsNothing);
+  });
+
+  testWidgets(
+    'keyboard navigation from a corner menu queues the selected track',
+    (tester) async {
+      await pump(
+        tester,
+        width: 640,
+        open: (ctx) =>
+            SongTile.showContextMenuFor(ctx, _song(), const Offset(635, 915)),
+      );
+      await open(tester);
+      final rect = tester.getRect(
+        find.byKey(const ValueKey('song_options_panel')),
+      );
+      expect(rect.right, lessThanOrEqualTo(640));
+      expect(rect.bottom, lessThan(915));
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(player.queue.map((s) => s.id), contains('s1'));
+      await open(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('song_options_panel')), findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'a pending audio download disables repeats and respects source capability',
+    (tester) async {
+      final result = YouTubeSearchResult(
+        videoId: 'ext_sc_sample',
+        title: 'Still water',
+        author: 'April West',
+      );
+      await pump(
+        tester,
+        width: 660,
+        open: (ctx) => showSongOptions(
+          ctx,
+          result.toSong(),
+          result: result,
+          downloading: true,
+        ),
+      );
+      await open(tester);
+      expect(
+        tester
+            .widget<InkWell>(find.byKey(const ValueKey('option_audio')))
+            .onTap,
+        isNull,
+      );
+      expect(find.text('Download video'), findsNothing);
+      expect(find.text('Stream now'), findsOneWidget);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  for (final platform in [TargetPlatform.android, TargetPlatform.windows]) {
+    testWidgets(
+      'stream options queue the correct search result on $platform',
+      (tester) async {
+        final result = YouTubeSearchResult(
+          videoId: 'preview-track',
+          title: 'Northbound',
+          author: 'The Quiet Hours',
+          duration: const Duration(seconds: 186),
+        );
+        await pump(
+          tester,
+          width: platform == TargetPlatform.android ? 320 : 850,
+          open: (_) {},
+          extra: SizedBox(height: 88, child: YouTubeSongTile(result: result)),
+        );
+        await tester.tap(find.byTooltip('Song options'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('option_stream')), findsOneWidget);
+        expect(find.text('Download audio'), findsOneWidget);
+        expect(find.text('Remove from library'), findsNothing);
+        await tester.tap(find.byKey(const ValueKey('option_queue')));
+        await tester.pumpAndSettle();
+        expect(player.queue.map((s) => s.id), contains('stream_preview-track'));
+      },
+      variant: TargetPlatformVariant.only(platform),
+    );
+  }
+
+  testWidgets('removal still requires explicit confirmation', (tester) async {
+    await pump(
+      tester,
+      width: 380,
+      open: (ctx) => SongTile.showMenuFor(ctx, _song()),
+    );
+    await open(tester);
+    await tester.tap(find.byKey(const ValueKey('option_remove')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('permanently deletes'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('permanently deletes'), findsNothing);
   });
 
   testWidgets('app bar menu', (tester) async {

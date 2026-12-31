@@ -32,8 +32,11 @@ void main() {
         );
   });
 
-  Future<Widget> buildShell() async {
-    SharedPreferences.setMockInitialValues({});
+  Future<Widget> buildShell({bool dots = false, bool reduced = false}) async {
+    SharedPreferences.setMockInitialValues({
+      'peerm_beat_shake': dots,
+      'peerm_reduced_effects': reduced,
+    });
     final prefs = await SharedPreferences.getInstance();
     final identity = IdentityService(prefs);
     final library = LibraryService();
@@ -67,6 +70,38 @@ void main() {
 
   /// A tab on the phone bar, by name (only the selected one shows it).
   Finder barLabel(String text) => find.byKey(ValueKey('nav_tab_$text'));
+
+  testWidgets('dot intensity follows the active tab and restores on return', (
+    tester,
+  ) async {
+    await useSize(tester, const Size(390, 844));
+    await tester.pumpWidget(await buildShell(dots: true));
+    await tester.pumpAndSettle();
+    Color? surface() =>
+        tester.widget<Scaffold>(find.byType(Scaffold).first).backgroundColor;
+    expect(surface()!.a, closeTo(.50, .001));
+    for (final (tab, opacity) in [
+      (0, .60),
+      (2, .60),
+      (4, .75),
+      (3, .60),
+      (5, .50),
+    ]) {
+      HomeShell.requestTab(tab);
+      await tester.pumpAndSettle();
+      expect(surface()?.a, closeTo(opacity, .001));
+    }
+  });
+
+  testWidgets('reduced effects leave the shell untinted', (tester) async {
+    await useSize(tester, const Size(390, 844));
+    await tester.pumpWidget(await buildShell(dots: true, reduced: true));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<Scaffold>(find.byType(Scaffold).first).backgroundColor,
+      isNull,
+    );
+  });
 
   for (final size in const [Size(360, 720), Size(430, 920)]) {
     testWidgets('opens on Home with three tabs at $size', (tester) async {
@@ -129,6 +164,29 @@ void main() {
     expect(find.byType(WideRail), findsOneWidget);
     expect(find.byKey(const ValueKey('nav_bar')), findsNothing);
   });
+
+  testWidgets(
+    'Home stacks shortcuts on small phones and avoids repeating the wide rail',
+    (tester) async {
+      await useSize(tester, const Size(320, 700));
+      await tester.pumpWidget(await buildShell());
+      await tester.pumpAndSettle();
+      final liked = find.byKey(const ValueKey('home_liked'));
+      final history = find.byKey(const ValueKey('home_history'));
+      expect(
+        tester.getTopLeft(history).dy,
+        greaterThan(tester.getBottomLeft(liked).dy),
+      );
+      tester.view.physicalSize = const Size(1600, 900);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('home_feature')), findsOneWidget);
+      expect(liked, findsNothing);
+      expect(history, findsNothing);
+      expect(find.byKey(const ValueKey('rail_liked')), findsOneWidget);
+      expect(find.text('History'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('asking for Home in a wide window shows Home', (tester) async {
     await useSize(tester, const Size(1440, 900));

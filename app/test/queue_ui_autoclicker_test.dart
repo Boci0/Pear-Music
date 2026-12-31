@@ -115,7 +115,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Find and click 'Radio'
-      final startRadioTile = find.text('Radio');
+      final startRadioTile = find.text('Start Radio');
       expect(startRadioTile, findsOneWidget);
       await tester.tap(startRadioTile);
       await tester.pumpAndSettle();
@@ -162,7 +162,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Click 'Next' once
-      final playNextOption = find.text('Next');
+      final playNextOption = find.text('Play next');
       expect(playNextOption, findsOneWidget);
       await tester.tap(playNextOption);
       await tester.pumpAndSettle();
@@ -205,7 +205,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Click 'Next' once
-      final playNextOption = find.text('Next');
+      final playNextOption = find.text('Play next');
       expect(playNextOption, findsOneWidget);
       await tester.tap(playNextOption);
       await tester.pumpAndSettle();
@@ -260,7 +260,7 @@ void main() {
       await tester.tap(find.byIcon(Icons.more_vert));
       await tester.pumpAndSettle();
 
-      final addToQueueOption = find.text('Queue');
+      final addToQueueOption = find.text('Add to queue');
       expect(addToQueueOption, findsOneWidget);
       await tester.tap(addToQueueOption);
       await tester.pumpAndSettle();

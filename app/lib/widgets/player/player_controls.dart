@@ -1,3 +1,4 @@
+import 'player_preview.dart';
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
@@ -7,8 +8,6 @@ import 'package:provider/provider.dart';
 
 import '../../controllers/app_controller.dart';
 import '../../services/player_service.dart';
-import '../../theme/glass.dart';
-import '../../theme/tokens.dart';
 import '../live_seek_bar.dart';
 import '../tactile_button.dart';
 
@@ -42,11 +41,12 @@ class PlayerTransport extends StatelessWidget {
           LoopSetting.all => 'Repeat all (album)',
           LoopSetting.off => 'No repeat',
         };
-        final playbackError = player.playbackError;
+        final preview=PlayerPreview.of(context);
+        final playbackError = preview?.error??player.playbackError?.label;
         final stateLabel = switch (player.pendingSeek) {
-          _ when playbackError != null => playbackError.label,
+          _ when playbackError != null => playbackError,
           final target? => 'Seeking to ${_formatTime(target)}…',
-          _ when player.isBuffering => 'Buffering track...',
+          _ when preview?.buffering==true||player.isBuffering => 'Buffering track...',
           _ when player.isLoadingRecommendations => 'Finding next tracks...',
           _ => null,
         };
@@ -69,7 +69,7 @@ class PlayerTransport extends StatelessWidget {
                   onPressed: controller.toggleShuffle,
                 ),
                 TactileIconButton(
-                  iconSize: 44,
+                  iconSize: 40,
                   icon: const Icon(Icons.skip_previous_rounded),
                   tooltip: 'Previous',
                   onPressed: () => controller.previousTrack(),
@@ -80,7 +80,7 @@ class PlayerTransport extends StatelessWidget {
                   color: effectiveAccent,
                 ),
                 TactileIconButton(
-                  iconSize: 44,
+                  iconSize: 40,
                   icon: const Icon(Icons.skip_next_rounded),
                   tooltip: 'Next',
                   onPressed: () => controller.nextTrack(),
@@ -108,7 +108,9 @@ class PlayerTransport extends StatelessWidget {
             }),
             const SizedBox(height: 2),
             if (stateLabel != null)
-              Text(
+              Row(mainAxisAlignment:MainAxisAlignment.center,children:[
+                Icon(playbackError!=null?Icons.error_outline_rounded:Icons.graphic_eq_rounded,size:14,color:playbackError!=null?scheme.error:effectiveAccent),
+                const SizedBox(width:6),Flexible(child:Text(
                 stateLabel,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
@@ -117,7 +119,7 @@ class PlayerTransport extends StatelessWidget {
                   color:
                       playbackError != null ? scheme.error : effectiveAccent,
                 ),
-              )
+              ))])
             else
               const SizedBox(height: 16),
           ],
@@ -184,9 +186,10 @@ class _PlayPauseButtonState extends State<_PlayPauseButton> {
     final effectiveColor = widget.color;
     const iconColor = Colors.black;
     final player = widget.player;
-    final isBuffering = player.isBuffering;
+    final preview=PlayerPreview.of(context);
+    final isBuffering = preview?.buffering==true||player.isBuffering;
     final isPlaying = player.playing;
-    final hasError = player.playbackError != null;
+    final hasError = preview?.error!=null||player.playbackError != null;
 
     final bgColor = _isPressed
         ? effectiveColor.withValues(alpha: 0.86)
@@ -229,19 +232,6 @@ class _PlayPauseButtonState extends State<_PlayPauseButton> {
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     color: bgColor,
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.16),
-                      width: 1,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(
-                          alpha: _isHovered ? 0.38 : 0.28,
-                        ),
-                        blurRadius: _isHovered ? 12 : 8,
-                        offset: const Offset(0, 3),
-                      ),
-                    ],
                   ),
                   child: Center(
                     child: isBuffering
@@ -249,14 +239,14 @@ class _PlayPauseButtonState extends State<_PlayPauseButton> {
                             width: 28,
                             height: 28,
                             child: CircularProgressIndicator(
-                              strokeWidth: 3.0,
+                              strokeWidth: 3.0,strokeCap:StrokeCap.round,backgroundColor:Colors.black12,
                               color: iconColor,
                             ),
                           )
                         : Padding(
                             padding: EdgeInsets.only(left: isPlaying ? 0.0 : 2.5),
                             child: Icon(
-                              isPlaying
+                              hasError ? Icons.refresh_rounded : isPlaying
                                   ? Icons.pause_rounded
                                   : Icons.play_arrow_rounded,
                               size: isPlaying ? 34 : 38,
@@ -276,8 +266,7 @@ class _PlayPauseButtonState extends State<_PlayPauseButton> {
 
 /// Seek bar + current/total time. Subscribes to the throttled position stream
 /// (250 ms) so a position tick only rebuilds this small subtree instead of the
-/// whole player screen. The track is one thin line, the played part in the
-/// accent; a dot marks the playhead while it is hovered or dragged.
+/// whole player screen. The playhead widens on hover and during a drag.
 class PlayerSeekBar extends StatefulWidget {
   final PlayerService player;
   final Duration duration;
@@ -392,7 +381,8 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
                   : Duration.zero;
               final timeStyle = theme.textTheme.labelSmall?.copyWith(
                 fontFeatures: const [FontFeature.tabularFigures()],
-                fontWeight: FontWeight.w500,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
                 color: dragMs != null || pending != null
                     ? effectiveAccent
                     : colorScheme.onSurfaceVariant,
@@ -444,14 +434,15 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
                             widget.player.setScrubbingPosition(null);
                           },
                           child: SizedBox(
-                            height: 24,
+                            height: 32,
                             width: width,
                             child: CustomPaint(
                               painter: _SeekLinePainter(
                                 progress: progress,
                                 accent: effectiveAccent,
                                 idle: Colors.white.withValues(alpha: 0.24),
-                                dot: totalMs > 0 && (_isHovered || dragMs != null || pending != null),
+                                enabled: totalMs > 0,
+                                expanded: _isHovered || dragMs != null || pending != null,
                               ),
                             ),
                           ),
@@ -496,41 +487,57 @@ String _formatTime(Duration d) {
   return '${d.inMinutes.toString().padLeft(2, '0')}:$s';
 }
 
-/// The seek track: a 3 px rounded line, the played part in the accent, and a
-/// round playhead dot while the pointer is on it or a finger drags it.
+/// A short vertical playhead separates elapsed time from the remaining track.
+/// Paint it inside the existing timeline boundary, including at both ends.
 class _SeekLinePainter extends CustomPainter {
   final double progress;
   final Color accent;
   final Color idle;
-  final bool dot;
+  final bool enabled;
+  final bool expanded;
 
   const _SeekLinePainter({
     required this.progress,
     required this.accent,
     required this.idle,
-    required this.dot,
+    required this.enabled,
+    required this.expanded,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
     final y = size.height / 2;
-    final x = size.width * progress;
-    final paint = Paint()
-      ..strokeWidth = 3
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(Offset(0, y), Offset(size.width, y), paint..color = idle);
-    if (x > 0) {
-      canvas.drawLine(Offset(0, y), Offset(x, y), paint..color = accent);
+    final paint = Paint();
+    void segment(double left, double right, Color color) {
+      if (right <= left) return;
+      canvas.drawRRect(
+        RRect.fromLTRBR(left, y - 2.5, right, y + 2.5, const Radius.circular(2.5)),
+        paint..color = color,
+      );
     }
-    if (dot) canvas.drawCircle(Offset(x, y), 6, Paint()..color = accent);
+    if (!enabled || size.width < 8) {
+      segment(0, size.width, idle);
+      return;
+    }
+    final half = expanded ? 3.0 : 2.0;
+    final x = (size.width * progress).clamp(half, size.width - half);
+    final h = expanded ? 11.0 : 8.0;
+    segment(0, x - half - 3, accent);
+    segment(x + half + 3, size.width, idle);
+    canvas.drawRRect(
+      RRect.fromLTRBR(x - half, y - h, x + half, y + h, Radius.circular(half)),
+      paint..color = accent,
+    );
   }
 
   @override
-  bool shouldRepaint(_SeekLinePainter old) =>
+  bool shouldRepaint(covariant _SeekLinePainter old) =>
       old.progress != progress ||
       old.accent != accent ||
       old.idle != idle ||
-      old.dot != dot;
+      old.enabled != enabled ||
+      old.expanded != expanded;
 }
 
 /// Volume icons + slider sharing the compact accent-dot thumb.
@@ -540,13 +547,8 @@ class PlayerVolumeRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: PearGlassTokens.cardFill),
-        borderRadius: PearRadius.pillAll,
-      ),
+    return Padding(
+      padding: const EdgeInsets.all(4),
       child: PlayerVolumeSlider(accent: accent),
     );
   }

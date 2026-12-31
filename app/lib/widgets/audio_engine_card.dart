@@ -1,3 +1,4 @@
+import 'player/player_preview.dart';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -62,6 +63,10 @@ class _AudioEngineCardState extends State<AudioEngineCard> {
 
   Future<void> _run(Future<void> Function() action) async {
     if (_busy) return;
+    if(PlayerPreview.of(context)!=null){
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Engine changes are disabled in Pear Gallery.')));
+      return;
+    }
     setState(() => _busy = true);
     try {
       await action();
@@ -143,8 +148,8 @@ class _AudioEngineCardState extends State<AudioEngineCard> {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      clipBehavior: Clip.antiAlias,
+    return ListTileTheme(
+      data:ListTileTheme.of(context).copyWith(iconColor:const Color(0xff87d6ff),contentPadding:const EdgeInsets.symmetric(horizontal:16,vertical:3)),
       child: FutureBuilder<YtDlpInUse>(
         future: _inUse,
         builder: (context, snapshot) {
@@ -154,7 +159,7 @@ class _AudioEngineCardState extends State<AudioEngineCard> {
             children: [
               ListTile(
                 leading: const Icon(Icons.graphic_eq_rounded),
-                title: const Text('Audio engine'),
+                title: const Text('Audio engine',style:TextStyle(color:Color(0xff91dcff),fontWeight:FontWeight.bold,fontSize:19)),
                 subtitle: Text(info == null ? 'Checking…' : _subtitle(info)),
                 trailing: _busy
                     ? const SizedBox(
@@ -164,7 +169,7 @@ class _AudioEngineCardState extends State<AudioEngineCard> {
                       )
                     : null,
               ),
-              const Divider(height: 1),
+
               FutureBuilder<String?>(
                 future: _deno,
                 builder: (context, deno) => ListTile(
@@ -177,7 +182,7 @@ class _AudioEngineCardState extends State<AudioEngineCard> {
                   ),
                 ),
               ),
-              const Divider(height: 1),
+
               ListTile(
                 leading: const Icon(Icons.system_update_alt_rounded),
                 title: const Text('Check for engine update'),
@@ -188,7 +193,7 @@ class _AudioEngineCardState extends State<AudioEngineCard> {
                   _checkForUpdate();
                 },
               ),
-              const Divider(height: 1),
+
               ListTile(
                 leading: const Icon(Icons.file_open_rounded),
                 title: const Text('Import engine bundle'),
@@ -200,7 +205,7 @@ class _AudioEngineCardState extends State<AudioEngineCard> {
                   _importBundle();
                 },
               ),
-              const Divider(height: 1),
+
               ListTile(
                 leading: const Icon(Icons.ios_share_rounded),
                 title: const Text('Export engine bundle'),
@@ -211,7 +216,7 @@ class _AudioEngineCardState extends State<AudioEngineCard> {
                   _exportBundle();
                 },
               ),
-              const Divider(height: 1),
+
               if (info?.origin == YtDlpOrigin.custom)
                 ListTile(
                   leading: const Icon(Icons.restart_alt_rounded),

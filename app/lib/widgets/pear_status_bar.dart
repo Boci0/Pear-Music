@@ -3,7 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../controllers/app_controller.dart';
 import '../services/player_service.dart';
-import '../theme/glass.dart';
+
 import '../services/update_service.dart';
 
 /// Thin classic status bar along the bottom of wide windows: library counts on
@@ -15,20 +15,22 @@ class PearStatusBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final controller = context.watch<AppController>();
 
-    return PearGlass(
+    return ColoredBox(
       key: const ValueKey('pear_status_bar'),
-      edge: PearGlassEdge.top,
+      color:const Color(0xff0b1519),
       child: Container(
         height: 28,
         padding: const EdgeInsets.symmetric(horizontal: 14),
         child: Row(
           children: [
+            const Icon(Icons.library_music_outlined,size:14,color:Color(0xff74dabc)),
+            const SizedBox(width:7),
             Text(
               '${controller.songs.length} songs · ${controller.playlists.length} playlists',
               style: TextStyle(
                 fontSize: 11.5,
                 fontFeatures: const [FontFeature.tabularFigures()],
-                color: Colors.white.withValues(alpha: 0.52),
+                color: Colors.white.withValues(alpha: 0.72),
               ),
             ),
             const Spacer(),
@@ -40,7 +42,7 @@ class PearStatusBar extends StatelessWidget {
               'Pear Music v${UpdateService.displayVersion}',
               style: TextStyle(
                 fontSize: 11.5,
-                color: Colors.white.withValues(alpha: 0.48),
+                color: Colors.white.withValues(alpha: 0.62),
               ),
             ),
           ],
@@ -99,7 +101,7 @@ class _PlaybackStatus extends StatelessWidget {
             ),
             const SizedBox(width: 7),
             ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 320),
+              constraints: BoxConstraints(maxWidth: (MediaQuery.sizeOf(context).width - 750).clamp(120.0,320.0)),
               child: Text(
                 '${player.playing ? 'Playing' : 'Paused'}: ${song.title}',
                 maxLines: 1,
@@ -116,7 +118,7 @@ class _PlaybackStatus extends StatelessWidget {
               '${_formatTime(position)} / ${_formatTime(duration)}',
               style: TextStyle(
                 fontSize: 11.5,
-                color: Colors.white.withValues(alpha: 0.48),
+                color: Colors.white.withValues(alpha: 0.62),
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),

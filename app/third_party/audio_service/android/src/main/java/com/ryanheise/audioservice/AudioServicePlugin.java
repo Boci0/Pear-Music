@@ -34,7 +34,9 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import io.flutter.embedding.android.FlutterActivity;
 import io.flutter.embedding.android.FlutterFragmentActivity;
@@ -519,6 +521,11 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
         public BinaryMessenger messenger;
         public MethodChannel channel;
         private AudioTrack silenceAudioTrack;
+        // Preserve metadata and queue order during rapid skips. Release the
+        // worker between bursts instead of spawning a thread per update.
+        private final ThreadPoolExecutor mediaUpdates = new ThreadPoolExecutor(
+                0, 1, 10, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
+                task -> new Thread(task, "PearMediaUpdate"));
         private final Handler handler = new Handler(Looper.getMainLooper());
         private List<MethodInvocation> methodInvocationQueue = new LinkedList<MethodInvocation>();
 
@@ -835,7 +842,7 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
                 Map<?, ?> args = (Map<?, ?>)call.arguments;
                 switch (call.method) {
                 case "setMediaItem": {
-                    Executors.newSingleThreadExecutor().execute(() -> {
+                    mediaUpdates.execute(() -> {
                         try {
                             Map<?, ?> rawMediaItem = (Map<?, ?>)args.get("mediaItem");
                             MediaMetadataCompat mediaMetadata = createMediaMetadata(rawMediaItem);
@@ -850,7 +857,7 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
                     break;
                 }
                 case "setQueue": {
-                    Executors.newSingleThreadExecutor().execute(() -> {
+                    mediaUpdates.execute(() -> {
                         try {
                             @SuppressWarnings("unchecked") List<Map<?, ?>> rawQueue = (List<Map<?, ?>>) args.get("queue");
                             List<MediaSessionCompat.QueueItem> queue = raw2queue(rawQueue);
@@ -1016,6 +1023,7 @@ public class AudioServicePlugin implements FlutterPlugin, ActivityAware {
         }
 
         private void destroy() {
+            mediaUpdates.shutdown();
             if (silenceAudioTrack != null)
                 silenceAudioTrack.release();
         }

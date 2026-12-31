@@ -1,7 +1,7 @@
 import '../widgets/pear_sheet.dart';
 import 'dart:async';
 import 'dart:convert';
-import '../theme/glass.dart';
+
 import 'dart:io';
 import 'dart:typed_data' show BytesBuilder, Uint8List;
 
@@ -57,10 +57,13 @@ class UpdateInfo {
 }
 
 class UpdateService {
+  // The separate Android preview must never offer the main app's installer.
+  static bool interactivePreview = false;
+
   /// One version ahead of the latest official release: this is the version
   /// the unreleased work on top of v3.9.8 reports as, so a local/Beta build
   /// reads as newer than the published app.
-  static const String currentVersion = '6.4.2';
+  static const String currentVersion = '6.5.0';
 
   /// True when this build runs from the Beta install. The Windows runner
   /// marks the Beta by its install folder (see windows/runner/main.cpp), so
@@ -74,7 +77,9 @@ class UpdateService {
   /// build can never be mistaken for the official release of the same
   /// version.
   static String get displayVersion =>
-      isBetaBuild ? '$currentVersion Beta' : currentVersion;
+      isBetaBuild && !currentVersion.contains('-beta')
+          ? '$currentVersion Beta'
+          : currentVersion;
 
   /// Set whenever a release check completes, so the settings screen can
   /// badge the update entry without another network round-trip.
@@ -466,7 +471,8 @@ class UpdateService {
       if (l > c) return true;
       if (l < c) return false;
     }
-    return false;
+    // Offer the final release to users of the matching numbered beta.
+    return current.contains('-beta') && !latest.contains('-');
   }
 
   static Future<void> checkForUpdates(
@@ -474,6 +480,14 @@ class UpdateService {
     bool quiet = false,
   }) async {
     final scaffoldMessenger = ScaffoldMessenger.of(context);
+    if (interactivePreview) {
+      if (!quiet) {
+        scaffoldMessenger.showSnackBar(
+          const SnackBar(content: Text('Pear Preview updates are installed manually.')),
+        );
+      }
+      return;
+    }
     if (_checking) {
       if (!quiet) {
         scaffoldMessenger.showSnackBar(
@@ -542,6 +556,7 @@ class UpdateService {
     await showDialog<void>(
       context: context,
       builder: (ctx) => PearAlertDialog(
+        notice: Notice.security,
         title: const Text('Cannot verify update'),
         content: const Text(
           'This release does not include SHA-256 verification data '
@@ -579,6 +594,7 @@ class UpdateService {
     await showDialog<void>(
       context: context,
       builder: (ctx) => PearAlertDialog(
+        notice: Notice.security,
         title: const Text('Cannot verify update'),
         content: const Text(
           'This update could not be checked against its signature, so it '
@@ -670,6 +686,7 @@ class UpdateService {
       _resolveDownloadTarget(tempDir);
 
   static Future<File?> getVerifiedDownloadedUpdate(UpdateInfo info) async {
+    if (!info.verified) return null;
     try {
       final tempDir = await getTemporaryDirectory();
       if (defaultTargetPlatform == TargetPlatform.android &&
@@ -767,27 +784,7 @@ class UpdateService {
     if (!context.mounted) return;
     await showDialog<void>(
       context: context,
-      builder: (ctx) => PearAlertDialog(
-        title: const Text('Install Permission Required'),
-        content: const Text(
-          'Pear Music needs permission to install downloaded app updates. '
-          'Please enable "Allow from this source" in Settings to continue.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton.icon(
-            onPressed: () {
-              Navigator.pop(ctx);
-              openInstallPermissionSettings();
-            },
-            icon: const Icon(Icons.settings),
-            label: const Text('Open Settings'),
-          ),
-        ],
-      ),
+      builder: (ctx) => const InstallPermissionDialog(onSettings: openInstallPermissionSettings),
     );
   }
 
@@ -1066,7 +1063,8 @@ Remove-Item -LiteralPath \$PSCommandPath -Force -ErrorAction SilentlyContinue
     final cachedApk = await getVerifiedDownloadedUpdate(info);
     if (cachedApk != null) {
       final canInstall = await canRequestPackageInstalls();
-      if (!canInstall && context.mounted) {
+      if (!context.mounted) return;
+      if (!canInstall) {
         await showPermissionPrompt(context);
         return;
       }
@@ -1124,6 +1122,36 @@ Remove-Item -LiteralPath \$PSCommandPath -Force -ErrorAction SilentlyContinue
       );
     }
   }
+}
+
+class InstallPermissionDialog extends StatelessWidget {
+  const InstallPermissionDialog({super.key, required this.onSettings});
+
+  final VoidCallback onSettings;
+
+  @override
+  Widget build(BuildContext context) => PearAlertDialog(
+        notice: Notice.security,
+        title: const Text('Install Permission Required'),
+        content: const Text(
+          'Pear Music needs permission to install downloaded app updates. '
+          'Please enable "Allow from this source" in Settings to continue.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton.icon(
+            onPressed: () {
+              Navigator.pop(context);
+              onSettings();
+            },
+            icon: const Icon(Icons.settings),
+            label: const Text('Open Settings'),
+          ),
+        ],
+      );
 }
 
 class _UpdateDialog extends StatefulWidget {
@@ -1240,21 +1268,31 @@ class _UpdateDialogState extends State<_UpdateDialog> {
           widget.info.verified) {
         if (_cachedFile != null) {
           final canInstall = await UpdateService.canRequestPackageInstalls();
+          if (!context.mounted) return;
           if (!canInstall) {
-            if (context.mounted) {
-              await UpdateService.showPermissionPrompt(context);
-            } else if (hostContext.mounted) {
-              await UpdateService.showPermissionPrompt(hostContext);
-            }
+            await UpdateService.showPermissionPrompt(context);
             return;
           }
-          if (context.mounted) {
-            Navigator.pop(context);
+          // The cache may have changed while the dialog or Settings was open.
+          final apk = await UpdateService.getVerifiedDownloadedUpdate(widget.info);
+          if (!context.mounted) return;
+          if (apk == null) {
+            setState(() {
+              _cachedFile = null;
+              _errorMessage = 'The saved update could not be verified. Download it again.';
+            });
+            return;
           }
           try {
-            await UpdateService.installApkDirectly(_cachedFile!.path);
+            await UpdateService.installApkDirectly(apk.path);
+            if (context.mounted) Navigator.pop(context);
           } catch (e) {
             debugPrint('[UpdateService] Direct cached APK install failed: $e');
+            if (mounted) {
+              setState(() {
+                _errorMessage = 'Android could not open the installer. Try again or open the release page.';
+              });
+            }
           }
           return;
         }
@@ -1300,26 +1338,63 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   }
 
   @override
+  Widget build(BuildContext context) => UpdatePanel(
+    info:widget.info, ready:_cachedFile!=null, downloading:_downloading,
+    received:_receivedBytes,total:_totalBytes,error:_errorMessage,
+    onUpdate:()=>_handleUpdate(context),
+    onRelease:()=>launchUrl(Uri.parse(widget.info.htmlUrl),mode:LaunchMode.externalApplication),
+    onCancel:(){
+      setState(()=>_cancelled=true);
+      if(!_cancelCompleter.isCompleted) _cancelCompleter.complete();
+      Navigator.pop(context);
+    },
+  );
+}
+
+/// The updater owns verification, cancellation and installation. Gallery
+/// supplies inert callbacks and sample values to this presentation only.
+class UpdatePanel extends StatelessWidget {
+  const UpdatePanel({
+    super.key,
+    required this.info,
+    required this.onUpdate,
+    required this.onRelease,
+    required this.onCancel,
+    this.ready = false,
+    this.downloading = false,
+    this.received = 0,
+    this.total = 0,
+    this.error,
+    this.platform,
+  });
+  final UpdateInfo info;
+  final bool ready, downloading;
+  final int received, total;
+  final String? error;
+  final TargetPlatform? platform;
+  final VoidCallback onUpdate, onRelease, onCancel;
+
+  @override
   Widget build(BuildContext context) {
     final isAndroidWithApk =
-        defaultTargetPlatform == TargetPlatform.android &&
-        widget.info.apkUrl != null &&
-        widget.info.verified;
+        (platform ?? defaultTargetPlatform) == TargetPlatform.android &&
+        info.apkUrl != null &&
+        info.verified;
     final isWindowsWithZip =
-        defaultTargetPlatform == TargetPlatform.windows &&
-        widget.info.zipUrl != null &&
-        widget.info.verified;
-    final isReadyToInstall = _cachedFile != null;
+        (platform ?? defaultTargetPlatform) == TargetPlatform.windows &&
+        info.zipUrl != null &&
+        info.verified;
+    final isReadyToInstall = ready && (isWindowsWithZip || isAndroidWithApk);
 
     String buttonLabel = 'Get Update';
     IconData buttonIcon = Icons.file_download;
 
-    if (isReadyToInstall) {
-      buttonLabel = isWindowsWithZip ? 'Install & Restart' : 'Install Update';
-      buttonIcon = Icons.system_update_rounded;
-    } else if (_errorMessage != null && isWindowsWithZip) {
+    if (error != null && (isWindowsWithZip || isAndroidWithApk)) {
       buttonLabel = 'Retry';
       buttonIcon = Icons.refresh_rounded;
+    } else if (isReadyToInstall) {
+      buttonLabel = isWindowsWithZip ? 'Install & Restart' : 'Install Update';
+      buttonIcon = Icons.system_update_rounded;
     } else if (isAndroidWithApk) {
       buttonLabel = 'Download APK';
       buttonIcon = Icons.file_download;
@@ -1328,28 +1403,42 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       buttonIcon = Icons.system_update;
     }
 
-    final progressValue =
-        _totalBytes > 0 ? (_receivedBytes / _totalBytes).clamp(0.0, 1.0) : null;
-    final downloadedMb = (_receivedBytes / (1024 * 1024)).toStringAsFixed(1);
-    final totalMb = (_totalBytes / (1024 * 1024)).toStringAsFixed(1);
+    final progressValue = total > 0 ? (received / total).clamp(0.0, 1.0) : null;
+    final downloadedMb = (received / (1024 * 1024)).toStringAsFixed(1);
+    final totalMb = (total / (1024 * 1024)).toStringAsFixed(1);
 
     return PearAlertDialog(
-      title: Text('Update Available (${widget.info.latestVersion})'),
-      // AlertDialog sizes to its content's intrinsic width, and the release
-      // notes' unwrapped changelog lines would stretch it across the window.
+      notice: info.verified ? Notice.update : Notice.security,
+      title: Text(
+        downloading
+            ? 'Update in progress'
+            : isReadyToInstall && error != null
+            ? 'Installation interrupted'
+            : isReadyToInstall
+            ? 'Ready to install'
+            : error != null
+            ? 'Download interrupted'
+            : 'Update available',
+      ),
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 440),
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text('A new version of Pear Music is available!'),
-            const SizedBox(height: 12),
             Text(
-              'Current: v${widget.info.currentVersion}  ->  Latest: v${widget.info.latestVersion}',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.bold),
+              'Pear Music ${info.latestVersion}',
+              style: const TextStyle(
+                fontSize: 21,
+                fontWeight: FontWeight.bold,
+                color: Colors.white,
+              ),
             ),
-            if (!widget.info.verified) ...[
+            Text(
+              'Installed version ${info.currentVersion}',
+              style: const TextStyle(color: Colors.white60),
+            ),
+            if (!info.verified) ...[
               const SizedBox(height: 10),
               Text(
                 'This update could not be checked against its signature, so '
@@ -1357,20 +1446,25 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                 style: Theme.of(context).textTheme.labelSmall,
               ),
             ],
-            if (_downloading) ...[
+            if (downloading) ...[
               const SizedBox(height: 12),
-              LinearProgressIndicator(value: progressValue),
+              LinearProgressIndicator(
+                value: progressValue,
+                minHeight: 6,
+                color: const Color(0xff76e5c7),
+                backgroundColor: Colors.white12,
+              ),
               const SizedBox(height: 6),
               Text(
-                _totalBytes > 0
+                total > 0
                     ? 'Downloading update: $downloadedMb / $totalMb MB (${((progressValue ?? 0) * 100).round()}%)'
                     : 'Downloading update ($downloadedMb MB)...',
                 style: Theme.of(context).textTheme.labelSmall,
               ),
-            ] else if (_errorMessage != null) ...[
+            ] else if (error != null) ...[
               const SizedBox(height: 10),
               Text(
-                _errorMessage!,
+                error!,
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
                   color: Theme.of(context).colorScheme.error,
                 ),
@@ -1378,40 +1472,37 @@ class _UpdateDialogState extends State<_UpdateDialog> {
             ],
             if (isReadyToInstall) ...[
               const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.primaryContainer.withAlpha(80),
-                  borderRadius: BorderRadius.circular(PearGlassTokens.r(8)),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.check_circle_outline,
-                      size: 16,
-                      color: Theme.of(context).colorScheme.primary,
+              const Row(
+                children: [
+                  Icon(
+                    Icons.verified_outlined,
+                    size: 20,
+                    color: Color(0xff76e5c7),
+                  ),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Update package already downloaded and verified.',
+                      style: TextStyle(color: Color(0xff76e5c7)),
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Update package already downloaded and verified.',
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: Theme.of(context).colorScheme.primary,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ],
-            const SizedBox(height: 12),
+            const SizedBox(height: 20),
+            const Text(
+              'Release notes',
+              style: TextStyle(
+                fontWeight: FontWeight.w700,
+                color: Colors.white,
+              ),
+            ),
+            const SizedBox(height: 6),
             ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 140),
               child: SingleChildScrollView(
                 child: Text(
-                  widget.info.releaseNotes,
+                  info.releaseNotes,
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),
@@ -1420,26 +1511,12 @@ class _UpdateDialogState extends State<_UpdateDialog> {
         ),
       ),
       actions: [
-        if (_downloading)
-          TextButton(
-            onPressed: () {
-              setState(() => _cancelled = true);
-              if (!_cancelCompleter.isCompleted) {
-                _cancelCompleter.complete();
-              }
-              Navigator.pop(context);
-            },
-            child: const Text('Cancel'),
-          )
+        if (downloading)
+          TextButton(onPressed: onCancel, child: const Text('Cancel'))
         else ...[
-          if (_errorMessage != null)
+          if (error != null)
             TextButton(
-              onPressed: () {
-                launchUrl(
-                  Uri.parse(widget.info.htmlUrl),
-                  mode: LaunchMode.externalApplication,
-                );
-              },
+              onPressed: onRelease,
               child: const Text('Open release page'),
             ),
           TextButton(
@@ -1447,7 +1524,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
             child: const Text('Later'),
           ),
           FilledButton.icon(
-            onPressed: () => _handleUpdate(context),
+            onPressed: onUpdate,
             icon: Icon(buttonIcon),
             label: Text(buttonLabel),
           ),

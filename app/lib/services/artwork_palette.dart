@@ -14,6 +14,8 @@ import 'artwork_service.dart';
 import 'debug_log.dart';
 import 'http_client_factory.dart';
 
+typedef _CoverPixels = ({Uint8List rgba, int width, int height});
+
 /// Extracts a dominant, vibrant colour from a song's artwork and caches it per
 /// song. Used to theme the player (background tint, artwork glow, controls)
 /// around the album art, like Spotify / YouTube Music do.
@@ -259,16 +261,34 @@ class ArtworkPalette {
 
   static final Map<String, Future<(Color?, double?)>> _inFlightHttpExtracts = {};
 
+  // The palette and halftone consumers often request the same thumbnail
+  // together. Share the codec and readback, never retain completed pixels.
+  static final _pixelJobs = Map<Uint8List, Future<_CoverPixels?>>.identity();
+
+  @visibleForTesting
+  static int debugPixelDecodes = 0;
+
+  static Future<_CoverPixels?> _decodeSmallRgbaNative(Uint8List bytes) {
+    return _pixelJobs.putIfAbsent(bytes, () {
+      assert(() {
+        debugPixelDecodes++;
+        return true;
+      }());
+      return _readPixels(bytes).whenComplete(() {
+        _pixelJobs.remove(bytes);
+      });
+    });
+  }
+
   /// Decodes raw image bytes using the engine's native C++ codec directly at a
   /// small bounded width (~96 px -> ~36 KB RGBA), avoiding multi-MB pure-Dart
   /// isolate image decode allocations. Returns null if the native codec cannot
   /// decode (caller falls back to pure-Dart `compute`).
-  static Future<({Uint8List rgba, int width, int height})?>
-  _decodeSmallRgbaNative(Uint8List bytes, {int targetWidth = 96}) async {
+  static Future<_CoverPixels?> _readPixels(Uint8List bytes) async {
     ui.Codec? codec;
     ui.FrameInfo? frame;
     try {
-      codec = await ui.instantiateImageCodec(bytes, targetWidth: targetWidth);
+      codec = await ui.instantiateImageCodec(bytes, targetWidth: 96);
       frame = await codec.getNextFrame();
       final image = frame.image;
       final byteData = await image.toByteData(

@@ -1,4 +1,5 @@
 import '../widgets/pear_sheet.dart';
+import '../services/ambient_ticker.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
@@ -10,23 +11,27 @@ import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../controllers/app_controller.dart';
-import '../models/playlist.dart';
+import '../widgets/playlist_actions.dart';
 import '../models/song.dart';
 import '../services/identity_service.dart';
 import '../services/library_profile.dart';
 import '../theme/glass.dart';
 import '../theme/tokens.dart';
+import '../widgets/collection_icon.dart';
 import '../widgets/filter_pill.dart';
 import '../widgets/import_export_sheet.dart';
+import '../widgets/add_music.dart';
+import '../widgets/action_panel.dart';
+import '../widgets/player/playback_tool.dart';
+import '../widgets/transfer_surface.dart';
+import '../widgets/player/player_preview.dart';
 import '../widgets/pear_app_bar.dart';
 import '../widgets/pear_popup.dart';
 import '../widgets/song_tile.dart';
 import '../widgets/tactile_button.dart';
 import '../widgets/glow_room.dart';
 import '../widgets/pear_empty_state.dart';
-import '../widgets/pear_page_route.dart';
 import 'explore_screen.dart';
-import 'home_feed_screen.dart';
 import 'home_shell.dart';
 import 'playlists_screen.dart';
 
@@ -74,9 +79,14 @@ class _HomeScreenState extends State<HomeScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (PlayerPreview.of(context)?.selection == true) {
+      _selectedIds.addAll(context.read<AppController>().songs.take(3).map((s)=>s.id));
+      _isSelecting=_selectedIds.isNotEmpty;
+    }
     HomeScreen._searchRequests.addListener(_onSearchRequest);
     final pendingQuery = HomeScreen._searchRequests.value.trim();
     if (pendingQuery.isNotEmpty) {
+      HomeScreen._searchRequests.value = '';
       _searchController.text = pendingQuery;
       _searchQuery = pendingQuery;
     }
@@ -85,9 +95,13 @@ class _HomeScreenState extends State<HomeScreen>
   void _onSearchRequest() {
     final query = HomeScreen._searchRequests.value.trim();
     if (query.isEmpty || !mounted) return;
+    HomeScreen._searchRequests.value = '';
     _cancelSearchDebounce();
     _searchController.text = query;
-    setState(() => _searchQuery = query);
+    setState(() {
+      _view = _LibraryView.all;
+      _searchQuery = query;
+    });
   }
 
   @override
@@ -127,6 +141,8 @@ class _HomeScreenState extends State<HomeScreen>
     _searchDebounce?.cancel();
     _searchDebounce = null;
   }
+
+  bool get _android => Theme.of(context).platform == TargetPlatform.android;
 
   bool get _isDesktop =>
       !kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
@@ -175,29 +191,7 @@ class _HomeScreenState extends State<HomeScreen>
         .where((s) => _selectedIds.contains(s.id))
         .toList();
     final count = selectedSongs.length;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => PearAlertDialog(
-        title: Text('Remove $count ${count == 1 ? "song" : "songs"}?'),
-        content: const Text(
-          'This permanently deletes the selected songs from this device and '
-          'removes them from your library and playlists.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(ctx).colorScheme.error,
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Remove All'),
-          ),
-        ],
-      ),
-    );
+    final ok = await confirmLibraryChange(context, Notice.remove, count: count);
     if (ok == true) {
       await controller.removeSongs(selectedSongs);
       if (mounted) {
@@ -229,136 +223,12 @@ class _HomeScreenState extends State<HomeScreen>
     final selectedSongs = songs
         .where((s) => _selectedIds.contains(s.id))
         .toList();
-    final playlists = controller.library.playlists;
-    final playlist = await showPearPopup<Playlist>(
-      context: context,
-      showDragHandle: true,
-      maxWidth: 400,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              title: Text(
-                'Add ${selectedSongs.length} songs to playlist',
-                style: Theme.of(ctx).textTheme.titleMedium,
-              ),
-            ),
-            const Divider(height: 1),
-            if (playlists.isEmpty)
-              const ListTile(title: Text('No playlists created yet'))
-            else
-              ...playlists.map(
-                (p) => ListTile(
-                  leading: const Icon(Icons.queue_music),
-                  title: Text(p.name),
-                  subtitle: Text('${p.songIds.length} songs'),
-                  onTap: () => Navigator.pop(ctx, p),
-                ),
-              ),
-            ListTile(
-              leading: const Icon(Icons.add),
-              title: const Text('Create new playlist'),
-              onTap: () async {
-                Navigator.pop(ctx);
-                await _showCreatePlaylistDialog(controller, selectedSongs);
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-    if (playlist != null) {
-      final added = await _addAllToPlaylist(controller, playlist.id, selectedSongs);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              _addedMessage(added, selectedSongs.length, playlist.name),
-            ),
-          ),
-        );
-        setState(() {
-          _isSelecting = false;
-          _selectedIds.clear();
-        });
-      }
-    }
-  }
-
-  /// Adds [songs] through the controller, which also remembers online
-  /// songs (a playlist holds only ids, so an online song it cannot look up
-  /// later drops out of it). Returns how many were new to the playlist.
-  Future<int> _addAllToPlaylist(
-    AppController controller,
-    String playlistId,
-    List<Song> songs,
-  ) async {
-    var added = 0;
-    for (final song in songs) {
-      if (await controller.addSongToPlaylist(playlistId, song.id, song: song)) {
-        added++;
-      }
-    }
-    return added;
-  }
-
-  static String _addedMessage(int added, int selected, String playlist) {
-    String songs(int n) => n == 1 ? '1 song' : '$n songs';
-    if (added == selected) return 'Added ${songs(added)} to $playlist';
-    if (added == 0) {
-      return selected == 1
-          ? 'Already in $playlist'
-          : 'All ${songs(selected)} are already in $playlist';
-    }
-    return 'Added ${songs(added)} to $playlist '
-        '(${selected - added} already there)';
-  }
-
-  Future<void> _showCreatePlaylistDialog(
-    AppController controller,
-    List<Song> selectedSongs,
-  ) async {
-    final nameController = TextEditingController();
-    try {
-      final name = await showDialog<String>(
-        context: context,
-        builder: (ctx) => PearAlertDialog(
-          title: const Text('New Playlist'),
-          content: TextField(
-            controller: nameController,
-            autofocus: true,
-            decoration: const InputDecoration(hintText: 'Playlist name'),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, nameController.text.trim()),
-              child: const Text('Create'),
-            ),
-          ],
-        ),
-      );
-      if (name != null && name.isNotEmpty) {
-        final p = await controller.library.createPlaylist(name);
-        final added = await _addAllToPlaylist(controller, p.id, selectedSongs);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(_addedMessage(added, selectedSongs.length, p.name)),
-            ),
-          );
-          setState(() {
-            _isSelecting = false;
-            _selectedIds.clear();
-          });
-        }
-      }
-    } finally {
-      nameController.dispose();
+    final completed = await addSongsToPlaylist(context, controller, selectedSongs);
+    if (completed && mounted) {
+      setState(() {
+        _isSelecting = false;
+        _selectedIds.clear();
+      });
     }
   }
 
@@ -378,7 +248,8 @@ class _HomeScreenState extends State<HomeScreen>
       // list's findChildIndexCallback never sees a key.
       key: ValueKey(song.id),
       child: SongTile(
-        number: index + 1,
+        number: _android ? null : index + 1,
+        useRecordPrint: _android,
         song: song,
         queue: songs,
         sourceId: sourceId,
@@ -484,6 +355,7 @@ class _HomeScreenState extends State<HomeScreen>
         controller: _searchController,
         focusNode: _searchFocusNode,
         autofocus: autofocus,
+        textInputAction: TextInputAction.search,
         style: theme.textTheme.bodyMedium?.copyWith(fontSize: 14),
         decoration: InputDecoration(
           hintText: hint,
@@ -509,7 +381,7 @@ class _HomeScreenState extends State<HomeScreen>
             vertical: 0,
           ),
           filled: true,
-          fillColor: PearGlassTokens.field,
+          fillColor: PearSection.library.panel,
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(PearGlassTokens.r(14)),
             borderSide: BorderSide.none,
@@ -606,12 +478,12 @@ class _HomeScreenState extends State<HomeScreen>
             }),
           ),
           const SizedBox(width: 4),
-          Text(
-            '${_selectedIds.length} selected',
+          Flexible(child: Text(
+            '${_selectedIds.length} selected',maxLines:1,overflow:TextOverflow.ellipsis,
             style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w700,color:theme.colorScheme.primary,
             ),
-          ),
+          )),
         ],
       );
       final nothingSelected = _selectedIds.isEmpty;
@@ -664,26 +536,27 @@ class _HomeScreenState extends State<HomeScreen>
         if (!tall || wide || !_keyboardUp)
           Padding(
             padding: const EdgeInsets.only(right: 4),
-            child: wide
-                ? FilterPill(
+            child: Builder(builder: (button) => wide
+                ? TextButton.icon(
                     key: const ValueKey('add_music'),
-                    icon: Icons.add_rounded,
-                    label: 'Add music',
-                    isSelected: false,
-                    onTap: () => controller.addFilesFromPicker(),
+                    icon: const Icon(Icons.add_rounded),
+                    label: const Text('Add music'),
+                    onPressed: () => openAddMusic(button, controller,
+                        anchor: popupAnchorBelowRight(button)),
                   )
                 : TactileIconButton(
                     key: tall ? const ValueKey('add_music') : null,
                     tooltip: 'Add music',
                     icon: const Icon(Icons.add),
-                    onPressed: () => controller.addFilesFromPicker(),
-                  ),
+                    onPressed: () => openAddMusic(button, controller,
+                        anchor: popupAnchorBelowRight(button)),
+                  )),
           ),
         Builder(
           builder: (buttonContext) => TactileIconButton(
             tooltip: 'Import & export',
             icon: const Icon(Icons.swap_vert_rounded),
-            onPressed: () => _openImportExport(buttonContext, controller),
+            onPressed: () => openImportExport(buttonContext, controller),
           ),
         ),
       ];
@@ -779,7 +652,7 @@ class _HomeScreenState extends State<HomeScreen>
     final query = _searchQuery.trim();
     final lower = query.toLowerCase();
     final showPlaylists =
-        _view == _LibraryView.all || _view == _LibraryView.playlists;
+        !_isSelecting && (_view == _LibraryView.all || _view == _LibraryView.playlists);
     final showSongs =
         _view == _LibraryView.all || _view == _LibraryView.downloads;
     final playlists = [
@@ -787,6 +660,8 @@ class _HomeScreenState extends State<HomeScreen>
         for (final p in controller.playlists)
           if (p.name.toLowerCase().contains(lower)) p,
     ];
+    final hasPlaylists = showPlaylists &&
+        (playlists.isNotEmpty || 'liked songs'.contains(lower));
     final history = _view != _LibraryView.history
         ? const <Song>[]
         : [
@@ -805,103 +680,118 @@ class _HomeScreenState extends State<HomeScreen>
           : null,
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
-        // Sideways there is no height for two rows: search and chips share one.
-        if (MediaQuery.sizeOf(context).height < 500)
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 0, 6),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 280,
-                    child: _buildLibrarySearchField(
-                      autofocus: false,
-                      hint: 'Search your music or online',
-                    ),
+        SliverToBoxAdapter(
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final short = MediaQuery.sizeOf(context).height < 500;
+              final inline = (short && box.maxWidth >= 440) ||
+                  box.maxWidth >=
+                      660 * max(1.0, MediaQuery.textScalerOf(context).scale(14) / 14);
+              final search = _buildLibrarySearchField(
+                autofocus: false,
+                hint: 'Search your music or online',
+              );
+              void selectView(_LibraryView view) {
+                setState(() {
+                  _view = view;
+                  _isSelecting = false;
+                  _selectedIds.clear();
+                });
+              }
+              final filters = GlowRoom(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  clipBehavior: Clip.none,
+                  child: Row(
+                    children: [
+                      for (final v in _LibraryView.values) ...[
+                        if (v != _LibraryView.all) SizedBox(width: _android ? 14 : 6),
+                        if (_android)
+                          _BrowseTab(
+                            key: ValueKey('chip_${v.name}'),
+                            label: v.label,
+                            selected: _view == v,
+                            onTap: () => selectView(v),
+                          )
+                        else
+                          FilterPill(
+                            key: ValueKey('chip_${v.name}'),
+                            label: v.label,
+                            isSelected: _view == v,
+                            onTap: () => selectView(v),
+                          ),
+                      ],
+                    ],
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.only(right: 16),
-                      child: Row(
+                ),
+              );
+              return Padding(
+                padding: EdgeInsets.fromLTRB(16, short ? 4 : 8, 16, 8),
+                child: inline
+                    ? Row(
                         children: [
-                          for (final v in _LibraryView.values) ...[
-                            FilterPill(
-                              key: ValueKey('chip_${v.name}'),
-                              label: v.label,
-                              isSelected: _view == v,
-                              onTap: () => setState(() {
-                                _view = v;
-                                if (_isSelecting) {
-                                  _isSelecting = false;
-                                  _selectedIds.clear();
-                                }
-                              }),
-                            ),
-                            const SizedBox(width: 6),
-                          ],
+                          SizedBox(
+                            width: short ? 280 : (box.maxWidth * 0.42).clamp(280.0, 520.0),
+                            child: search,
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(child: filters),
                         ],
+                      )
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [search, const SizedBox(height: 12), filters],
                       ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          )
-        else ...[
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-            child: _buildLibrarySearchField(
-              autofocus: false,
-              hint: 'Search your music or online',
-            ),
+              );
+            },
           ),
         ),
-        SliverToBoxAdapter(
-          child: GlowRoom(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              clipBehavior: Clip.none,
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-              child: Row(
-                children: [
-                  for (final v in _LibraryView.values) ...[
-                    FilterPill(
-                      key: ValueKey('chip_${v.name}'),
-                      label: v.label,
-                      isSelected: _view == v,
-                      onTap: () => setState(() {
-                        _view = v;
-                        if (_isSelecting) {
-                          _isSelecting = false;
-                          _selectedIds.clear();
-                        }
-                      }),
-                    ),
-                    const SizedBox(width: 6),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ),
-        ],
         const SliverToBoxAdapter(child: SizedBox(height: 4)),
         if (query.isNotEmpty)
           SliverToBoxAdapter(
-            child: ListTile(
-              key: const ValueKey('search_online'),
-              leading: const Icon(Icons.travel_explore_rounded),
-              title: Text('Search online for "$query"'),
-              onTap: () {
-                ExploreScreen.requestSearch(query);
-                HomeShell.requestTab(2);
-              },
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Material(
+                color: PearSection.explore.panel,
+                borderRadius: BorderRadius.circular(12),
+                child: InkWell(
+                  key: const ValueKey('search_online'),
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () {
+                    _searchFocusNode.unfocus();
+                    ExploreScreen.requestSearch(query);
+                    HomeShell.requestTab(2);
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Row(children: [
+                      const Icon(Icons.travel_explore_rounded, color: Color(0xffa3cbff), size: 21),
+                      const SizedBox(width: 12),
+                      Expanded(child: Text('Search online for "$query"', maxLines: 1,
+                          overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600))),
+                      const SizedBox(width: 8),
+                      const Icon(Icons.arrow_forward_rounded, size: 18, color: Colors.white70),
+                    ]),
+                  ),
+                ),
+              ),
             ),
           ),
-        if (showPlaylists)
+        if (query.isNotEmpty && hasPlaylists)
+          const SliverToBoxAdapter(child: Padding(
+            padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: Text('Matching playlists', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+          )),
+        if (query.isNotEmpty && _view == _LibraryView.playlists && !hasPlaylists)
+          const SliverFillRemaining(
+            hasScrollBody: false,
+            child: PearEmptyState(
+              icon: Icons.queue_music_rounded,
+              title: 'No matching playlists',
+              message: 'Try a different playlist name.',
+            ),
+          )
+        else if (showPlaylists)
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
             sliver: SliverList.list(
@@ -911,9 +801,7 @@ class _HomeScreenState extends State<HomeScreen>
                     create: query.isEmpty
                         ? () => PlaylistsScreen.createPlaylist(context, controller)
                         : null,
-                    openLiked: () => Navigator.of(
-                      context,
-                    ).push(PearPageRoute(builder: (_) => const LikedPage())),
+                    openLiked: () => HomeShell.openCollection(context),
                     likedCount: controller.favoriteSongs.length,
                   ),
                   const SizedBox(height: 4),
@@ -934,24 +822,30 @@ class _HomeScreenState extends State<HomeScreen>
                 children: [
                   Expanded(
                     child: Text(
-                      '${songs.length} songs',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
+                      query.isEmpty ? '${songs.length} songs' : 'Songs  ${songs.length}',
+                      style: query.isNotEmpty
+                          ? const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)
+                          : theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
                     ),
                   ),
                   Builder(
-                    builder: (sortContext) => FilterPill(
-                      key: const ValueKey('pill_sort'),
-                      icon: Icons.sort_rounded,
-                      label: 'Sort: ${_sortLabel(controller.sortOption)}',
-                      isSelected: false,
-                      onTap: () => showLibrarySortSheet(
+                    builder: (sortContext) {
+                      void openSort() => showLibrarySortSheet(
                         context,
                         controller,
                         anchor: popupAnchorBelowLeft(sortContext),
-                      ),
-                    ),
+                      );
+                      final label = 'Sort: ${_sortLabel(controller.sortOption)}';
+                      return FilterPill(
+                        key: const ValueKey('pill_sort'),
+                        icon: Icons.sort_rounded,
+                        label: label,
+                        isSelected: false,
+                        onTap: openSort,
+                      );
+                    },
                   ),
                 ],
               ),
@@ -970,19 +864,15 @@ class _HomeScreenState extends State<HomeScreen>
                             actionLabel: 'Explore music',
                             onAction: () => HomeShell.requestTab(2),
                           )
-                        : _EmptyState(
-                            onAdd: () => controller.addFilesFromPicker(),
+                        : EmptyLibrary(
+                            onAdd: () => openAddMusic(context, controller),
                           ))
                   : PearEmptyState(
                     icon: Icons.search_off_rounded,
-                    title: 'Nothing in your library matches',
-                    message:
-                        'Check the spelling, or search online when you are connected.',
-                    actionLabel: 'Search online',
-                    onAction: () {
-                      ExploreScreen.requestSearch(query);
-                      HomeShell.requestTab(2);
-                    },
+                    title: hasPlaylists || _view == _LibraryView.downloads
+                        ? 'No matching songs'
+                        : 'Nothing in your library matches',
+                    message: 'Try a different title or artist.',
                   ),
             )
           else
@@ -998,12 +888,14 @@ class _HomeScreenState extends State<HomeScreen>
         ],
         if (_view == _LibraryView.history)
           if (history.isEmpty)
-            const SliverFillRemaining(
+            SliverFillRemaining(
               hasScrollBody: false,
               child: PearEmptyState(
                 icon: Icons.history_rounded,
-                title: 'Nothing played yet',
-                message: 'Songs you play show up here, newest first.',
+                title: query.isEmpty ? 'Nothing played yet' : 'No matches in history',
+                message: query.isEmpty
+                    ? 'Songs you play show up here, newest first.'
+                    : 'Try a different title or artist.',
               ),
             )
           else
@@ -1013,6 +905,7 @@ class _HomeScreenState extends State<HomeScreen>
                 itemExtent: PearRow.extent,
                 itemCount: history.length,
                 itemBuilder: (context, i) => SongTile(
+                  useRecordPrint: _android,
                   key: ValueKey('history_${history[i].id}'),
                   song: history[i],
                   queue: history,
@@ -1045,18 +938,19 @@ void showLibrarySortSheet(
   AppController controller, {
   Offset? anchor,
 }) {
-  showPearPopup<void>(
-    context: context,
-    showDragHandle: true,
-    maxWidth: 360,
-    anchor: anchor,
-    builder: (ctx) => SafeArea(
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const PearSheetTitle('Sort library'),
+  showActionPanel<void>(context,width:350,anchoredWidth:320,anchor:anchor,
+    builder:(desktop)=>Builder(builder:(ctx)=>Material(
+      color:const Color(0xff111d25),clipBehavior:Clip.antiAlias,
+      borderRadius:BorderRadius.vertical(top:const Radius.circular(20),bottom:Radius.circular(desktop?20:0)),
+      child: SafeArea(top:false,child:SingleChildScrollView(child:Column(
+        mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          Stack(children:[
+            Positioned.fill(child:ToolDots(controller.player)),
+            Padding(padding:const EdgeInsets.fromLTRB(20,12,8,8),child:Row(children:[
+              const Expanded(child:Text('Sort library',style:TextStyle(fontSize:22,fontWeight:FontWeight.w700,color:Colors.white))),
+              const ToolClose(),
+            ]))
+          ]),
             for (final (option, label) in [
               (SortOption.dateAdded, 'Date added'),
               (SortOption.size, 'File size'),
@@ -1064,6 +958,11 @@ void showLibrarySortSheet(
             ])
               PearSheetRow(
                 label: label,
+                icon:switch(option){
+                  SortOption.dateAdded=>Icons.schedule_rounded,
+                  SortOption.size=>Icons.data_usage_rounded,
+                  SortOption.title=>Icons.sort_by_alpha_rounded,
+                },
                 selected: controller.sortOption == option,
                 trailingIcon: controller.sortOption == option
                     ? Icons.check_rounded
@@ -1074,12 +973,8 @@ void showLibrarySortSheet(
                   Navigator.pop(ctx);
                 },
               ),
-            const SizedBox(height: 12),
-          ],
-        ),
-      ),
-    ),
-  );
+            const SizedBox(height:12),
+          ]))))));
 }
 
 String _sortLabel(SortOption option) {
@@ -1090,6 +985,35 @@ String _sortLabel(SortOption option) {
       return 'Title';
     case SortOption.size:
       return 'Size';
+  }
+}
+
+class _BrowseTab extends StatelessWidget {
+  const _BrowseTab({super.key, required this.label, required this.selected, required this.onTap});
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = Theme.of(context).colorScheme.primary;
+    return Semantics(
+      selected: selected,
+      button: true,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 44, minWidth: 40),
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 3),
+          decoration: BoxDecoration(
+            border: Border(bottom: BorderSide(width: 3, color: selected ? accent : Colors.transparent)),
+          ),
+          child: Text(label, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600,
+            color: selected ? accent : Colors.white60)),
+        ),
+      ),
+    );
   }
 }
 
@@ -1106,20 +1030,55 @@ class _LibraryShortcuts extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = Theme.of(context).colorScheme.primary;
     Widget action(IconData icon, String label, VoidCallback onTap, {bool liked = false}) {
+      if (Theme.of(context).platform == TargetPlatform.android) {
+        final accent = Theme.of(context).colorScheme.primary;
+        final tint = liked ? accent : const Color(0xffacafff);
+        return Material(
+          color: PearSection.library.panel,
+          borderRadius: BorderRadius.circular(16),
+          clipBehavior: Clip.antiAlias,
+          child: Ink(
+            decoration: BoxDecoration(gradient: LinearGradient(
+              begin: Alignment.bottomLeft, end: Alignment.topRight,
+              colors: [tint.withValues(alpha: .04), tint.withValues(alpha: .25)],
+            )),
+            child: InkWell(
+              key: liked ? const ValueKey('library_liked') : null,
+              onTap: onTap,
+              child: Stack(children: [
+                Positioned(right: -12, top: -12, child: Transform.rotate(
+                  angle: -.23, child: Icon(liked ? Icons.favorite_rounded : Icons.queue_music_rounded,
+                    size: 94, color: tint.withValues(alpha: .13)))),
+                Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Row(children: [
+                      Icon(icon, color: tint, size: 25),
+                      const Spacer(),
+                      if (liked && likedCount > 0) Text('$likedCount', style: TextStyle(color: tint)),
+                    ]),
+                    const SizedBox(height: 12),
+                    Text(label, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                  ]),
+                ),
+              ]),
+            ),
+          ),
+        );
+      }
       return Material(
-        color: PearGlassTokens.angularPanel,
-        borderRadius: BorderRadius.circular(PearRadius.field),
+        color: PearSection.library.panel,
+        shape: PearGlassTokens.angularShape(),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           key: liked ? const ValueKey('library_liked') : null,
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
             child: Row(
               children: [
-                Icon(icon, size: 20, color: accent),
+                CollectionIcon(icon),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(label, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
@@ -1158,16 +1117,16 @@ class _LibraryShortcuts extends StatelessWidget {
   }
 }
 
-class _EmptyState extends StatelessWidget {
+class EmptyLibrary extends StatelessWidget {
   final VoidCallback onAdd;
-  const _EmptyState({required this.onAdd});
+  const EmptyLibrary({super.key, required this.onAdd});
 
   @override
   Widget build(BuildContext context) {
     return PearEmptyState(
       icon: Icons.library_music_rounded,
-      title: 'Your music library is empty',
-      message: 'Add audio files from this device to fill it.',
+      title: 'Your library is empty',
+      message: 'Add music from this device to start listening.',
       actionLabel: 'Add music',
       onAction: onAdd,
     );
@@ -1175,16 +1134,28 @@ class _EmptyState extends StatelessWidget {
 }
 
 /// Opens the import & export sheet and runs whatever the user picks.
-Future<void> _openImportExport(
+Future<void> openImportExport(
   BuildContext context,
-  AppController controller,
-) async {
+  AppController controller, {
+  Offset? anchor,
+}) async {
   final action = await showImportExportSheet(
     context,
     controller,
-    anchor: popupAnchorBelowRight(context),
+    anchor: anchor ?? popupAnchorBelowRight(context),
   );
   if (action == null || !context.mounted) return;
+  if (PlayerPreview.of(context) != null) {
+    if (action == ImportExportAction.exportLibrary) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('File export is disabled in Pear Gallery.')),
+      );
+    } else {
+      await showTransferSample(context, controller,
+          playlist: action == ImportExportAction.importPlaylists);
+    }
+    return;
+  }
   switch (action) {
     case ImportExportAction.exportLibrary:
       await controller.exportLibraryProfile();
@@ -1229,25 +1200,27 @@ class _LibraryProfileImportDialogState
   DateTime _startedAt = DateTime.now();
   bool _timerStarted = false;
   Duration _elapsed = Duration.zero;
-  Timer? _clock;
+  void _tickElapsed(Duration _) {
+    if (!mounted || !_timerStarted) return;
+    setState(() => _elapsed = DateTime.now().difference(_startedAt));
+  }
+
   int _lastBytes = 0;
   DateTime _lastSample = DateTime.now();
   DateTime _lastUiUpdate = DateTime.fromMillisecondsSinceEpoch(0);
   bool _cancelRequested = false;
+  bool _committing = false;
 
   @override
   void initState() {
     super.initState();
-    _clock = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted || !_timerStarted) return;
-      setState(() => _elapsed = DateTime.now().difference(_startedAt));
-    });
+    AmbientTicker.seconds.addListener(_tickElapsed);
     WidgetsBinding.instance.addPostFrameCallback((_) => _run());
   }
 
   @override
   void dispose() {
-    _clock?.cancel();
+    AmbientTicker.seconds.removeListener(_tickElapsed);
     super.dispose();
   }
 
@@ -1307,8 +1280,12 @@ class _LibraryProfileImportDialogState
   }
 
   Future<void> _run() async {
+    if (!mounted) return;
     final navigator = Navigator.of(context);
     final result = await widget.controller.importLibraryProfile(
+      onCommitting: () {
+        if (mounted) setState(() => _committing = true);
+      },
       onStatus: (status) {
         if (!mounted) return;
         setState(() {
@@ -1355,82 +1332,37 @@ class _LibraryProfileImportDialogState
   /// offer that restart right away instead of letting the app carry the
   /// import's memory for the rest of the session.
   Future<void> _recommendRestart(NavigatorState navigator, int added) async {
-    final restart = await showDialog<bool>(
-      context: navigator.context,
-      builder: (dialogContext) => PearAlertDialog(
-        title: const Text('Import complete'),
-        content: Text(
-          'Added $added ${added == 1 ? 'song' : 'songs'}. Restart the app now '
-          'to release the memory used during the import, which keeps '
-          'playback smooth.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Later'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Restart now'),
-          ),
-        ],
-      ),
+    final restart = await showImportComplete(
+      navigator.context, widget.controller, added,
     );
     if (restart == true) {
       await widget.controller.restartApp();
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final small = theme.textTheme.bodySmall?.copyWith(
-      color: theme.colorScheme.onSurfaceVariant,
-    );
-    return PearAlertDialog(
-      title: const Text('Restoring library backup'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(_status, maxLines: 2, overflow: TextOverflow.ellipsis),
-          const SizedBox(height: 12),
-          LinearProgressIndicator(value: _count > 0 ? _index / _count : null),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              Text(
-                _count > 0 ? '$_index of $_count tracks' : 'Reading backup…',
-                style: small,
-              ),
-              const Spacer(),
-              Text(
-                _timerStarted ? 'elapsed ${_fmtDuration(_elapsed)}' : '',
-                style: small,
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Text(_detailLine, style: small),
-          const SizedBox(height: 6),
-          LinearProgressIndicator(
-            value: _totalBytes > 0
-                ? (_bytes / _totalBytes).clamp(0.0, 1.0).toDouble()
-                : null,
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: _cancelRequested
-              ? null
-              : () {
-                  setState(() => _cancelRequested = true);
-                  widget.controller.cancelLibraryProfileImport();
-                },
-          child: const Text('Cancel'),
-        ),
-      ],
-    );
+  void _requestCancel() {
+    if (_committing || _cancelRequested) return;
+    setState(() => _cancelRequested = true);
+    widget.controller.cancelLibraryProfileImport();
   }
+
+  @override
+  Widget build(BuildContext context) => PopScope<void>(
+    canPop: false,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) _requestCancel();
+    },
+    child: TransferProgress(
+      controller: widget.controller,
+      playlist: false,
+      status: _status,
+      done: _index,
+      total: _count,
+      elapsed: _timerStarted ? _fmtDuration(_elapsed) : null,
+      detail: _detailLine,
+      fileProgress: _totalBytes > 0 ? (_bytes / _totalBytes).clamp(0.0, 1.0) : null,
+      committing: _committing,
+      cancel: _cancelRequested ? null : _requestCancel,
+    ),
+  );
 }

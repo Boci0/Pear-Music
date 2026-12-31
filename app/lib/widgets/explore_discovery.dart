@@ -11,16 +11,14 @@ import '../services/youtube_search_service.dart';
 import '../theme/glass.dart';
 import '../theme/tokens.dart';
 import 'pear_network_artwork.dart';
+import 'record_print.dart';
 import 'youtube_song_tile.dart';
 
 /// Window width from which Explore lays out for a desktop: larger cards and
 /// chart rows in two columns.
 const double kExploreWideWidth = 900;
 
-/// The Explore page: a kicker and title,
-/// the search field, angular genre chips, then the page's own data as
-/// sections with spaced-capitals headers. It only draws what the screen
-/// hands it; loading, searching and the radio mix stay in the screen.
+/// Explore shares a search field and genre strip across discovery and results.
 class ExploreDiscoveryView extends StatelessWidget {
   const ExploreDiscoveryView({
     super.key,
@@ -41,8 +39,12 @@ class ExploreDiscoveryView extends StatelessWidget {
     required this.onPlayMix,
     required this.onReroll,
     this.currentSongId,
+    this.waitingForInput = false,
+    this.preview = false,
   });
 
+  final bool waitingForInput;
+  final bool preview;
   final Widget searchField;
   final List<String> genres;
   final String? selectedGenre;
@@ -75,69 +77,85 @@ class ExploreDiscoveryView extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide = constraints.maxWidth >= kExploreWideWidth;
+        final searching = query.isNotEmpty && selectedGenre == null;
         final side = wide ? 28.0 : 16.0;
         return CustomScrollView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           slivers: [
             SliverToBoxAdapter(
               child: Padding(
                 padding: EdgeInsets.fromLTRB(
                   side,
-                  pearShortScreen(context) ? 8 : (wide ? 28 : 16),
+                  pearShortScreen(context) ? 6 : 16,
                   side,
-                  0,
+                  10,
                 ),
-                child: _Header(wide: wide),
+                child: constraints.maxWidth >= 580
+                    ? Row(
+                        children: [
+                          _Header(search: searching),
+                          const SizedBox(width: 28),
+                          Expanded(child: searchField),
+                        ],
+                      )
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _Header(search: searching),
+                          const SizedBox(height: 16),
+                          searchField,
+                        ],
+                      ),
               ),
             ),
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(side, 16, side, 12),
-                child: searchField,
+            if (searching)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: side),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: ExploreSectionHeader(
+                          'Results',
+                          count: results.isEmpty ? null : results.length,
+                        ),
+                      ),
+                      ExploreChip(
+                        label: 'Live',
+                        icon: Icons.sensors_rounded,
+                        selected: liveOnly,
+                        onTap: onLiveTap,
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              SliverToBoxAdapter(
+                child: _GenreStrip(
+                  side: side,
+                  arrows: constraints.maxWidth >= 530,
+                  children: [
+                    ExploreChip(
+                      label: 'Live',
+                      icon: Icons.sensors_rounded,
+                      selected: liveOnly,
+                      onTap: onLiveTap,
+                    ),
+                    for (final genre in genres)
+                      ExploreChip(
+                        label: genre,
+                        selected: selectedGenre == genre,
+                        onTap: () => onGenreTap(genre),
+                      ),
+                  ],
+                ),
               ),
-            ),
-            SliverToBoxAdapter(child: _chips(side)),
             ..._body(context, wide, side, constraints.maxWidth),
             const SliverToBoxAdapter(child: SizedBox(height: 16)),
           ],
         );
       },
-    );
-  }
-
-  Widget _chips(double side) {
-    // Static horizontal edge fade prevents mood chips from clipping abruptly
-    // mid-word at the right edge while keeping zero per-frame GPU overhead.
-    return SizedBox(
-      height: 34,
-      child: ShaderMask(
-        blendMode: BlendMode.dstIn,
-        shaderCallback: (bounds) => const LinearGradient(
-          begin: Alignment.centerLeft,
-          end: Alignment.centerRight,
-          colors: [Colors.white, Colors.white, Colors.transparent],
-          stops: [0.0, 0.92, 1.0],
-        ).createShader(bounds),
-        child: ListView(
-          scrollDirection: Axis.horizontal,
-          padding: EdgeInsets.fromLTRB(side, 0, side + 12, 0),
-          children: [
-          ExploreChip(
-            label: 'Live',
-            icon: Icons.sensors_rounded,
-            selected: liveOnly,
-            onTap: onLiveTap,
-          ),
-          for (final genre in genres) ...[
-            const SizedBox(width: 8),
-            ExploreChip(
-              label: genre,
-              selected: selectedGenre == genre,
-              onTap: () => onGenreTap(genre),
-            ),
-          ],
-        ],
-        ),
-      ),
     );
   }
 
@@ -148,35 +166,38 @@ class ExploreDiscoveryView extends StatelessWidget {
     double width,
   ) {
     Widget boxed(Widget child) => SliverToBoxAdapter(
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(side, 16, side, 0),
-            child: child,
-          ),
-        );
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(side, 16, side, 0),
+        child: child,
+      ),
+    );
 
+    if (waitingForInput) {
+      return [
+        boxed(
+          const Text(
+            'Keep typing or press Search.',
+            style: TextStyle(color: Colors.white70),
+          ),
+        ),
+      ];
+    }
     if (isSearching && results.isEmpty) {
       return [
-        boxed(const ExploreStatePanel(
-          loading: true,
-          title: 'Searching music',
-        )),
+        boxed(const ExploreStatePanel.searching()),
       ];
     }
     if (error != null) {
       return [
-        boxed(ExploreStatePanel(
-          icon: Icons.error_outline_rounded,
-          title: 'Search failed',
-          message: error,
-          actionLabel: 'Retry',
-          onAction: onRetry,
-          isError: true,
-        )),
+        boxed(
+          ExploreStatePanel.searchError(error!, onRetry),
+        ),
       ];
     }
     if (results.isNotEmpty) {
       return [
-        boxed(ExploreSectionHeader('Results', count: results.length)),
+        if (selectedGenre != null || query.isEmpty)
+          boxed(ExploreSectionHeader('Results', count: results.length)),
         if (isSearching)
           SliverToBoxAdapter(
             child: Padding(
@@ -184,58 +205,85 @@ class ExploreDiscoveryView extends StatelessWidget {
               child: const LinearProgressIndicator(minHeight: 2),
             ),
           ),
-        _rows(results, wide, numbered: false),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              side - PearRowLook.rowInset,
+              10,
+              side - PearRowLook.rowInset,
+              6,
+            ),
+            child: IgnorePointer(
+              ignoring: preview,
+              child: YouTubeSongTile(
+                key: ValueKey('explore_${results.first.videoId}'),
+                result: results.first,
+                allResults: results,
+                isCurrent: exploreIsCurrent(results.first, currentSongId),
+                radioOnPlay: true,
+                featured: true,
+              ),
+            ),
+          ),
+        ),
+        if (results.length > 1) _rows(results, wide, numbered: false, start: 1),
       ];
     }
     if (query.isNotEmpty) {
       return [
-        boxed(ExploreStatePanel(
-          icon: Icons.search_off_rounded,
-          title: 'No songs found for "$query"',
-          message: 'Try different keywords or check spelling.',
-        )),
+        boxed(
+          ExploreStatePanel.noResults(query),
+        ),
       ];
     }
 
-    // Wide, the shelf is two whole rows of cards; the rest are the chart.
-    final shelfSize = wide
-        ? 2 * ExploreShelf.fitColumns(width - 2 * side, _wideCard)
+    // Fit a single row between desktop panels, two in an open wide window.
+    final fit = width >= 530;
+    final shelfSize = fit
+        ? (wide ? 2 : 1) * ExploreShelf.fitColumns(width - 2 * side, _wideCard)
         : shelfCount;
     final shelf = recommended.take(shelfSize).toList();
     final chart = recommended.skip(shelfSize).toList();
     return [
-      boxed(_QuickMix(
-        seedLabel: seedLabel,
-        onPlay: recommended.isEmpty ? null : onPlayMix,
-        onReroll: isLoadingRecommendations ? null : onReroll,
-        // Avoid stacked double spinners when the empty-state panel below is
-        // already showing the primary loading indicator.
-        loading: isLoadingRecommendations && recommended.isNotEmpty,
-      )),
+      boxed(
+        _QuickMix(
+          seedLabel: seedLabel,
+          onPlay: recommended.isEmpty ? null : onPlayMix,
+          onReroll: isLoadingRecommendations ? null : onReroll,
+          // Avoid stacked double spinners when the empty-state panel below is
+          // already showing the primary loading indicator.
+          loading: isLoadingRecommendations && recommended.isNotEmpty,
+        ),
+      ),
       if (isLoadingRecommendations && recommended.isEmpty)
-        boxed(const ExploreStatePanel(
-          loading: true,
-          title: 'Finding music for you',
-        ))
+        boxed(
+          const ExploreStatePanel(
+            loading: true,
+            title: 'Finding music for you',
+          ),
+        )
       else if (recommended.isEmpty)
-        boxed(const ExploreStatePanel(
-          icon: Icons.wifi_off_rounded,
-          title: 'No recommendations found',
-          message: 'Check your connection, or try searching above.',
-        ))
+        boxed(
+          const ExploreStatePanel(
+            icon: Icons.wifi_off_rounded,
+            title: 'No recommendations found',
+            message: 'Check your connection, or try searching above.',
+          ),
+        )
       else ...[
         boxed(const ExploreSectionHeader('For you')),
         SliverToBoxAdapter(
           child: ExploreShelf(
+            preview: preview,
             items: shelf,
-            cardSize: wide ? _wideCard : 132,
-            fit: wide,
+            cardSize: fit ? _wideCard : 132,
+            fit: fit,
             padding: side,
             currentSongId: currentSongId,
           ),
         ),
         if (chart.isNotEmpty) ...[
-          boxed(ExploreSectionHeader('Up next', count: chart.length)),
+          boxed(ExploreSectionHeader('More to explore', count: chart.length)),
           _rows(chart, wide, numbered: true, firstNumber: shelf.length + 1),
         ],
       ],
@@ -247,15 +295,19 @@ class ExploreDiscoveryView extends StatelessWidget {
     bool wide, {
     required bool numbered,
     int firstNumber = 1,
+    int start = 0,
   }) {
     Widget row(int index) {
       final item = items[index];
-      final tile = YouTubeSongTile(
-        key: ValueKey('explore_${item.videoId}'),
-        result: item,
-        allResults: items,
-        isCurrent: exploreIsCurrent(item, currentSongId),
-        radioOnPlay: true,
+      final tile = IgnorePointer(
+        ignoring: preview,
+        child: YouTubeSongTile(
+          key: ValueKey('explore_${item.videoId}'),
+          result: item,
+          allResults: items,
+          isCurrent: exploreIsCurrent(item, currentSongId),
+          radioOnPlay: true,
+        ),
       );
       if (!numbered) return tile;
       return Row(
@@ -287,8 +339,8 @@ class ExploreDiscoveryView extends StatelessWidget {
           mainAxisExtent: PearRow.extent,
           crossAxisSpacing: 12,
         ),
-        itemCount: items.length,
-        itemBuilder: (context, index) => row(index),
+        itemCount: items.length - start,
+        itemBuilder: (context, index) => row(index + start),
       ),
     );
   }
@@ -301,44 +353,132 @@ bool exploreIsCurrent(YouTubeSearchResult item, String? currentSongId) =>
         RecommendationService.extractVideoId(currentSongId) == item.videoId);
 
 TextStyle _caps(double size, Color color) => TextStyle(
-      fontSize: size,
-      fontWeight: FontWeight.w800,
-      letterSpacing: 2.2,
-      color: color,
-    );
+  fontSize: size,
+  fontWeight: FontWeight.w800,
+  letterSpacing: 2.2,
+  color: color,
+);
 
 class _Header extends StatelessWidget {
-  const _Header({required this.wide});
+  const _Header({required this.search});
+  final bool search;
 
-  final bool wide;
+  @override
+  Widget build(BuildContext context) => Text(
+    search ? 'SEARCH' : 'EXPLORE',
+    style: const TextStyle(
+      fontSize: 20,
+      fontWeight: FontWeight.w700,
+      letterSpacing: .4,
+    ),
+  );
+}
+
+class _GenreStrip extends StatefulWidget {
+  const _GenreStrip({
+    required this.side,
+    required this.arrows,
+    required this.children,
+  });
+  final double side;
+  final bool arrows;
+  final List<Widget> children;
+  @override
+  State<_GenreStrip> createState() => _GenreStripState();
+}
+
+class _GenreStripState extends State<_GenreStrip> {
+  final scroll = ScrollController();
+  bool before = false;
+  bool after = false;
+
+  @override
+  void dispose() {
+    scroll.dispose();
+    super.dispose();
+  }
+
+  bool update(ScrollMetrics metrics) {
+    final left = metrics.extentBefore > .5;
+    final right = metrics.extentAfter > .5;
+    if (mounted && (before != left || after != right)) {
+      setState(() {
+        before = left;
+        after = right;
+      });
+    }
+    return false;
+  }
+
+  void move(int direction) {
+    if (!scroll.hasClients) return;
+    final position = scroll.position;
+    scroll.animateTo(
+      (position.pixels + direction * position.viewportDimension * .75).clamp(
+        0.0,
+        position.maxScrollExtent,
+      ),
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOut,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final accent = theme.colorScheme.primary;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('EXPLORE', style: _caps(11, accent)),
-        const SizedBox(height: 6),
-        Text(
-          'Find something new',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: (wide
-                  ? theme.textTheme.headlineMedium
-                  : pearShortScreen(context)
-                  ? theme.textTheme.titleLarge
-                  : theme.textTheme.headlineSmall)
-              ?.copyWith(fontWeight: FontWeight.w800),
-        ),
-      ],
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: widget.side),
+      child: Row(
+        children: [
+          Expanded(
+            child: NotificationListener<ScrollMetricsNotification>(
+              onNotification: (event) => update(event.metrics),
+              child: NotificationListener<ScrollUpdateNotification>(
+                onNotification: (event) => update(event.metrics),
+                child: ShaderMask(
+                  blendMode: BlendMode.dstIn,
+                  shaderCallback: (bounds) => LinearGradient(
+                    colors: [
+                      before ? Colors.transparent : Colors.white,
+                      Colors.white,
+                      Colors.white,
+                      after ? Colors.transparent : Colors.white,
+                    ],
+                    stops: const [0, .055, .945, 1],
+                  ).createShader(bounds),
+                  child: SingleChildScrollView(
+                    controller: scroll,
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (var i = 0; i < widget.children.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 8),
+                          widget.children[i],
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (widget.arrows && (before || after)) ...[
+            IconButton(
+              tooltip: 'Previous genres',
+              onPressed: before ? () => move(-1) : null,
+              icon: const Icon(Icons.chevron_left_rounded),
+            ),
+            IconButton(
+              tooltip: 'More genres',
+              onPressed: after ? () => move(1) : null,
+              icon: const Icon(Icons.chevron_right_rounded),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
 
-/// A genre or mood chip: square with one cut corner, filled with the
-/// accent when selected.
 class ExploreChip extends StatelessWidget {
   const ExploreChip({
     super.key,
@@ -358,41 +498,43 @@ class ExploreChip extends StatelessWidget {
     final accent = Theme.of(context).colorScheme.primary;
     final ink = selected
         ? (accent.computeLuminance() > 0.35
-            ? PearGlassTokens.rail
-            : Colors.white)
+              ? PearGlassTokens.rail
+              : Colors.white)
         : Colors.white70;
     final shape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(8),
-      side: selected
-          ? BorderSide.none
-          : BorderSide(
-              color: PearGlassTokens.hairlineTint.withValues(
-                alpha: PearGlassTokens.edge,
-              ),
-            ),
+      borderRadius: BorderRadius.circular(10),
     );
     return Semantics(
       button: true,
       selected: selected,
       child: Material(
-        color: selected
-            ? accent
-            : PearGlassTokens.angularPanel,
+        color: selected ? accent : Colors.transparent,
         shape: shape,
         child: InkWell(
           mouseCursor: WidgetStateMouseCursor.clickable,
           customBorder: shape,
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (icon != null) ...[
-                  Icon(icon, size: 14, color: ink),
+                  Icon(
+                    icon,
+                    size: 18,
+                    color: selected ? ink : const Color(0xffff997e),
+                  ),
                   const SizedBox(width: 6),
                 ],
-                Text(label.toUpperCase(), style: _caps(10.5, ink)),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: ink,
+                  ),
+                ),
               ],
             ),
           ),
@@ -402,8 +544,6 @@ class ExploreChip extends StatelessWidget {
   }
 }
 
-/// A section header in spaced capitals over a broken baseline hairline rule,
-/// with an optional count chip.
 class ExploreSectionHeader extends StatelessWidget {
   const ExploreSectionHeader(this.label, {super.key, this.count});
 
@@ -412,10 +552,26 @@ class ExploreSectionHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = Theme.of(context).colorScheme.primary;
-    return PearSectionHeader(
-      label: label,
-      badge: count != null ? PearCountChip('$count', color: accent) : null,
+    return Row(
+      children: [
+        Flexible(
+          child: Text(
+            label,
+            style: const TextStyle(
+              fontSize: 21,
+              letterSpacing: -.6,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        if (count != null) ...[
+          const SizedBox(width: 10),
+          Text(
+            '$count',
+            style: const TextStyle(fontSize: 14, color: Colors.white60),
+          ),
+        ],
+      ],
     );
   }
 }
@@ -435,69 +591,176 @@ class _QuickMix extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final accent = theme.colorScheme.primary;
-    return PearGlass(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(18, 16, 12, 16),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('QUICK RADIO MIX', style: _caps(10.5, accent)),
-                  const SizedBox(height: 6),
-                  Text(
-                    seedLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                ],
-              ),
-            ),
-            if (loading)
-              const Padding(
-                padding: EdgeInsets.all(12),
-                child: SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-              )
-            else
-              IconButton(
-                tooltip: 'Re-roll recommendations',
-                onPressed: onReroll,
-                icon: const Icon(Icons.refresh_rounded, size: 20),
-              ),
-            const SizedBox(width: 4),
-            FilledButton.icon(
-              onPressed: onPlay,
-              style: FilledButton.styleFrom(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
+    return LayoutBuilder(
+      builder: (context, box) {
+        final roomy = box.maxWidth >= 500;
+        final inset = roomy ? 24.0 : 16.0;
+        final right = math.min(box.maxWidth * .26, 172.0);
+        return Material(
+          color: PearSection.explore.panel,
+          borderRadius: BorderRadius.circular(16),
+          clipBehavior: Clip.antiAlias,
+          child: Stack(
+            children: [
+              const Positioned.fill(
+                child: IgnorePointer(
+                  child: CustomPaint(painter: _RadioPrint()),
                 ),
               ),
-              icon: const Icon(Icons.play_arrow_rounded, size: 20),
-              label: const Text('Play'),
-            ),
-          ],
-        ),
-      ),
+              Padding(
+                padding: EdgeInsets.fromLTRB(inset, inset, right, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Quick radio mix',
+                      style: TextStyle(
+                        fontSize: roomy ? 30 : 23,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -.8,
+                        height: 1.1,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      seedLabel,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        color: Color(0xffcfddf2),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Flexible(
+                          child: FilledButton.icon(
+                            onPressed: onPlay,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: Colors.white,
+                              foregroundColor: PearSection.explore.panel,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                              ),
+                              minimumSize: const Size(0, 38),
+                            ),
+                            icon: const Icon(
+                              Icons.play_arrow_rounded,
+                              size: 22,
+                            ),
+                            label: const Text(
+                              'Play mix',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        if (loading)
+                          const Padding(
+                            padding: EdgeInsets.all(12),
+                            child: SizedBox.square(
+                              dimension: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                          )
+                        else
+                          IconButton(
+                            tooltip: 'Re-roll recommendations',
+                            onPressed: onReroll,
+                            icon: const Icon(
+                              Icons.refresh_rounded,
+                              size: 22,
+                              color: Colors.white,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }
 
-/// A shelf of square cards; tapping one starts a radio from it, like a
-/// recommendation row. On a phone it scrolls sideways; with [fit] the cards
-/// fill whole rows edge to edge instead.
+/// A printed record with a split-colour label. Its crop follows the card width.
+class _RadioPrint extends CustomPainter {
+  const _RadioPrint();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bounds = Offset.zero & size;
+    final center = Offset(
+      size.width - math.min(118.0, size.width * .12),
+      size.height * .58,
+    );
+    final radius = math.min(size.height * 1.15, size.width * .265);
+    final paint = Paint()
+      ..shader = const LinearGradient(
+        colors: [Color(0xff192e50), Color(0xff345c95), Color(0xff83b5e9)],
+        stops: [0, .62, 1],
+      ).createShader(bounds);
+    canvas.drawRect(bounds, paint);
+    paint.shader = null;
+    canvas.drawCircle(
+      center,
+      radius + 7,
+      paint..color = const Color(0xff669bd5),
+    );
+    final disc = Rect.fromCircle(center: center, radius: radius);
+    paint.shader = const SweepGradient(
+      colors: [
+        Color(0xff101f38),
+        Color(0xff385881),
+        Color(0xff0c172a),
+        Color(0xff172945),
+        Color(0xff42678f),
+        Color(0xff0c172a),
+        Color(0xff101f38),
+      ],
+    ).createShader(disc);
+    canvas.drawCircle(center, radius, paint);
+    paint
+      ..shader = null
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1
+      ..color = const Color(0x28bbcfee);
+    for (double r = radius * .44; r < radius - 3; r += 4) {
+      canvas.drawCircle(center, r, paint);
+    }
+    paint
+      ..style = PaintingStyle.fill
+      ..color = const Color(0xffffb581);
+    canvas.drawCircle(center, radius * .37, paint);
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: radius * .37),
+      -.6,
+      math.pi,
+      true,
+      paint..color = const Color(0xffe96657),
+    );
+    canvas.drawCircle(
+      center,
+      radius * .048,
+      paint..color = const Color(0xff17243a),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_RadioPrint oldDelegate) => false;
+}
+
 class ExploreShelf extends StatelessWidget {
   const ExploreShelf({
     super.key,
     required this.items,
+    this.preview = false,
     required this.cardSize,
     required this.padding,
     this.currentSongId,
@@ -505,6 +768,7 @@ class ExploreShelf extends StatelessWidget {
   });
 
   final List<YouTubeSearchResult> items;
+  final bool preview;
 
   /// The card's width when scrolling; with [fit], its least width.
   final double cardSize;
@@ -534,10 +798,13 @@ class ExploreShelf extends StatelessWidget {
               runSpacing: 16,
               children: [
                 for (final item in items)
-                  ExploreCard(
-                    result: item,
-                    size: size,
-                    isCurrent: exploreIsCurrent(item, currentSongId),
+                  IgnorePointer(
+                    ignoring: preview,
+                    child: ExploreCard(
+                      result: item,
+                      size: size,
+                      isCurrent: exploreIsCurrent(item, currentSongId),
+                    ),
                   ),
               ],
             ),
@@ -548,16 +815,19 @@ class ExploreShelf extends StatelessWidget {
     return SizedBox(
       // The top gap, the square, then two lines of text under it with room
       // for larger system text.
-      height: cardSize + 12 + 72,
+      height: cardSize + 36 + MediaQuery.textScalerOf(context).scale(32) * 1.5,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: EdgeInsets.fromLTRB(padding, 12, padding, 0),
         itemCount: items.length,
         separatorBuilder: (_, _) => const SizedBox(width: _gap),
-        itemBuilder: (context, index) => ExploreCard(
-          result: items[index],
-          size: cardSize,
-          isCurrent: exploreIsCurrent(items[index], currentSongId),
+        itemBuilder: (context, index) => IgnorePointer(
+          ignoring: preview,
+          child: ExploreCard(
+            result: items[index],
+            size: cardSize,
+            isCurrent: exploreIsCurrent(items[index], currentSongId),
+          ),
         ),
       ),
     );
@@ -606,18 +876,16 @@ class _ExploreCardState extends State<ExploreCard> {
     final isCurrent = widget.isCurrent;
     final theme = Theme.of(context);
     final accent = theme.colorScheme.primary;
-    final radius = BorderRadius.circular(8);
+    final radius = BorderRadius.circular(12);
     final shape = RoundedRectangleBorder(
       borderRadius: radius,
-      side: BorderSide(
-        color: isCurrent ? accent : PearGlassTokens.cardRim,
-        width: isCurrent ? 1.5 : 1,
-      ),
+      side: isCurrent ? BorderSide(color: accent, width: 2) : BorderSide.none,
     );
     final thumb = result.thumbnailUrl;
-    final placeholder = ColoredBox(
-      color: PearGlassTokens.angularPanel,
-      child: Icon(Icons.music_note, color: accent, size: size / 4),
+    final placeholder = RecordPrint(
+      'stream_${result.videoId}',
+      size: size,
+      radius: 0,
     );
     return SizedBox(
       width: size,
@@ -655,34 +923,29 @@ class _ExploreCardState extends State<ExploreCard> {
                 fontSize: 13.5,
                 fontWeight: FontWeight.w600,
                 letterSpacing: -0.15,
-                color: isCurrent ? accent : Colors.white.withValues(alpha: 0.92),
+                color: isCurrent
+                    ? accent
+                    : Colors.white.withValues(alpha: 0.92),
               ),
             ),
             const SizedBox(height: 2),
-            Text.rich(
-              TextSpan(
-                children: [
-                  TextSpan(
-                    text: result.displaySource,
-                    style: TextStyle(
-                      fontWeight: result.isExternalSource
-                          ? FontWeight.w600
-                          : FontWeight.w500,
-                      color: result.isExternalSource
-                          ? accent.withValues(alpha: 0.9)
-                          : theme.colorScheme.onSurfaceVariant
-                              .withValues(alpha: 0.85),
-                    ),
-                  ),
-                  if (result.author.isNotEmpty)
-                    TextSpan(text: ' · ${result.author}'),
-                ],
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodySmall?.copyWith(
-                fontSize: 12,
-                color: theme.colorScheme.onSurfaceVariant,
+            Tooltip(
+              message: [
+                result.author,
+                result.displaySource,
+              ].where((s) => s.isNotEmpty).join(' · '),
+              child: Text(
+                result.author.isEmpty
+                    ? result.displaySource
+                    : result.isExternalSource
+                    ? '${result.displaySource} · ${result.author}'
+                    : result.author,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontSize: 12,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
               ),
             ),
           ],
@@ -695,6 +958,28 @@ class _ExploreCardState extends State<ExploreCard> {
 /// Loading, empty and error read-outs: a Graphite panel with an icon or a
 /// spinner, a line of text and an optional action.
 class ExploreStatePanel extends StatelessWidget {
+  const ExploreStatePanel.searching({Key? key})
+      : this(key: key, loading: true, title: 'Searching music');
+
+  const ExploreStatePanel.noResults(String query, {Key? key})
+      : this(
+          key: key,
+          icon: Icons.search_off_rounded,
+          title: 'No songs found for "$query"',
+          message: 'Try different keywords or check spelling.',
+        );
+
+  const ExploreStatePanel.searchError(String message, VoidCallback retry, {Key? key})
+      : this(
+          key: key,
+          icon: Icons.error_outline_rounded,
+          title: 'Search failed',
+          message: message,
+          actionLabel: 'Retry',
+          onAction: retry,
+          isError: true,
+        );
+
   const ExploreStatePanel({
     super.key,
     required this.title,
@@ -719,48 +1004,51 @@ class ExploreStatePanel extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final tone = isError ? scheme.error : scheme.primary;
-    return PearGlass(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
-        child: Column(
-          children: [
-            if (loading)
-              const SizedBox(
-                width: 28,
-                height: 28,
-                child: CircularProgressIndicator(strokeWidth: 2.4),
-              )
-            else if (icon != null)
-              Icon(icon, size: 36, color: tone),
-            const SizedBox(height: 14),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (loading)
+            SizedBox(
+              width: 104,
+              height: 4,
+              child: LinearProgressIndicator(
+                color: tone,
+                backgroundColor: Colors.white12,
+              ),
+            )
+          else if (icon != null)
+            Icon(icon, size: 44, color: tone),
+          const SizedBox(height: 14),
+          Text(
+            title.toUpperCase(),
+            textAlign: TextAlign.center,
+            style: _caps(14, isError ? scheme.error : Colors.white),
+          ),
+          if (message != null) ...[
+            const SizedBox(height: 8),
             Text(
-              title.toUpperCase(),
+              message!,
               textAlign: TextAlign.center,
-              style: _caps(12, isError ? scheme.error : Colors.white),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
             ),
-            if (message != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                message!,
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodySmall
-                    ?.copyWith(color: scheme.onSurfaceVariant),
-              ),
-            ],
-            if (actionLabel != null) ...[
-              const SizedBox(height: 16),
-              FilledButton.tonal(
-                onPressed: onAction,
-                style: FilledButton.styleFrom(
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                ),
-                child: Text(actionLabel!),
-              ),
-            ],
           ],
-        ),
+          if (actionLabel != null) ...[
+            const SizedBox(height: 16),
+            FilledButton.tonal(
+              onPressed: onAction,
+              style: FilledButton.styleFrom(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+              ),
+              child: Text(actionLabel!),
+            ),
+          ],
+        ],
       ),
     );
   }

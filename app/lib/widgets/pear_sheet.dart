@@ -2,10 +2,27 @@ import 'package:flutter/material.dart';
 
 import '../theme/glass.dart';
 import 'pear_popup.dart';
+import 'package:provider/provider.dart';
+import '../services/player_service.dart';
+import 'player/playback_tool.dart';
+import 'player/player_preview.dart';
 
-/// The Graphite dialog every confirmation, prompt and notice shares: an
-/// angular panel with a spaced-capitals title. Takes the same arguments as an
-/// [AlertDialog].
+enum Notice {
+  remove(Icons.delete_outline_rounded, 0xffff998c),
+  history(Icons.history_rounded, 0xffffbd87),
+  cache(Icons.cleaning_services_outlined, 0xff83d4ff),
+  preset(Icons.graphic_eq_rounded, 0xff72f0bd),
+  sources(Icons.hub_outlined, 0xffa8baff),
+  update(Icons.system_update_alt_rounded, 0xff74efd1),
+  security(Icons.gpp_maybe_outlined, 0xffffbd73),
+  sound(Icons.multitrack_audio_rounded, 0xffcbb2ff);
+
+  const Notice(this.icon, this.tint);
+  final int tint;
+  final IconData icon;
+  Color get accent => Color(tint);
+}
+
 class PearAlertDialog extends StatelessWidget {
   const PearAlertDialog({
     super.key,
@@ -13,40 +30,158 @@ class PearAlertDialog extends StatelessWidget {
     this.content,
     this.actions,
     this.scrollable = false,
+    this.notice = Notice.history,
   });
-
   final Widget title;
   final Widget? content;
   final List<Widget>? actions;
   final bool scrollable;
-
+  final Notice notice;
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: PearGlassTokens.angularPanel,
-      surfaceTintColor: Colors.transparent,
-      shape: PearGlassTokens.angularShape(),
-      scrollable: scrollable,
-      titlePadding: const EdgeInsets.fromLTRB(22, 20, 22, 0),
-      contentPadding: const EdgeInsets.fromLTRB(22, 12, 22, 4),
-      actionsPadding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
-      title: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          DefaultTextStyle.merge(
-            style: const TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.4,
-            ),
-            child: title,
+    final player = context.read<PlayerService?>();
+    final accent = notice.accent;
+    final phone = Theme.of(context).platform == TargetPlatform.android;
+    final broad = notice == Notice.sources || notice == Notice.update;
+    final base = Theme.of(context);
+    return Theme(
+      data: base.copyWith(
+        textButtonTheme: TextButtonThemeData(
+          style: TextButton.styleFrom(
+            foregroundColor: Colors.white70,
+            minimumSize: const Size(70, 46),
           ),
-        ],
+        ),
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+            backgroundColor: accent,
+            foregroundColor: const Color(0xff121519),
+            minimumSize: const Size(100, 46),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+        ),
+        iconTheme: IconThemeData(color: accent),
       ),
-      content: content,
-      actions: actions,
+      child: AlertDialog(
+        alignment: phone ? Alignment.bottomCenter : Alignment.center,
+        constraints: BoxConstraints(
+          minWidth: phone ? 440 : 408,
+          maxWidth: broad ? 540 : 440,
+        ),
+        insetPadding: phone ? EdgeInsets.zero : const EdgeInsets.all(16),
+        backgroundColor: const Color(0xff131722),
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(phone ? 26 : 19),
+            bottom: Radius.circular(phone ? 0 : 19),
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        scrollable: true,
+        titlePadding: EdgeInsets.zero,
+        contentPadding: EdgeInsets.fromLTRB(
+          broad ? 16 : 24,
+          6,
+          broad ? 16 : 24,
+          10,
+        ),
+        actionsPadding: const EdgeInsets.fromLTRB(16, 10, 20, 20),
+        title: Stack(
+          children: [
+            if (player != null) Positioned.fill(child: ToolDots(player)),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(22, 26, 22, 16),
+              child: Row(
+                children: [
+                  Icon(notice.icon, color: accent, size: 32),
+                  const SizedBox(width: 15),
+                  Expanded(
+                    child: DefaultTextStyle.merge(
+                      style: TextStyle(
+                        fontFamily: phone ? "Roboto" : "Segoe UI",
+                        fontSize: 22,
+                        height: 1.16,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -.55,
+                        color: Colors.white,
+                      ),
+                      child: title,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        content: content == null
+            ? null
+            : DefaultTextStyle.merge(
+                style: const TextStyle(
+                  color: Color(0xffcad0de),
+                  fontSize: 15,
+                  height: 1.45,
+                ),
+                child: content!,
+              ),
+        actions: actions,
+      ),
     );
   }
+}
+
+Future<bool> confirmLibraryChange(
+  BuildContext context,
+  Notice type, {
+  String? song,
+  int? count,
+}) async {
+  final (title, body, verb) = switch (type) {
+    Notice.history => (
+      'Clear listening history?',
+      'Your songs, favorites and playlists will stay in your library.',
+      'Clear',
+    ),
+    Notice.cache => (
+      'Clear streaming cache?',
+      'Remove temporary radio and streaming files. Songs saved to your library will stay on this device.',
+      'Clear cache',
+    ),
+    Notice.remove when song != null => (
+      'Remove "$song"?',
+      'This permanently deletes the song from this device and removes it from your library and playlists.',
+      'Remove',
+    ),
+    Notice.remove => (
+      'Remove $count ${count == 1 ? "song" : "songs"}?',
+      'This permanently deletes the selected songs from this device and removes them from your library and playlists.',
+      'Remove All',
+    ),
+    _ => throw ArgumentError.value(type),
+  };
+  final ok = await showDialog<bool>(
+    context: context,
+    useRootNavigator: PlayerPreview.of(context) == null,
+    builder: (ctx) => PearAlertDialog(
+      notice: type,
+      title: Text(title),
+      content: Text(body),
+      actions: [
+        TextButton(
+          autofocus: true,
+          onPressed: () => Navigator.pop(ctx, false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          child: Text(verb),
+        ),
+      ],
+    ),
+  );
+  return ok == true;
 }
 
 /// A sheet's heading: an optional picture ([leading], a song's cover), a
@@ -476,16 +611,33 @@ Future<String?> showPearContextMenu(
   if (overlay == null) return Future.value();
   final items = <PopupMenuEntry<String>>[];
   for (final e in entries) {
-    if (e.separatorBefore) items.add(const PopupMenuDivider(height: 9));
     items.add(
       PopupMenuItem<String>(
         value: e.value,
-        height: 38,
-        child: Text(
-          e.label,
-          softWrap: false,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(color: e.color, fontSize: 14),
+        height: 44,
+        child: Row(
+          children: [
+            Icon(
+              switch (e.value) {
+                'play' => Icons.play_arrow_rounded,
+                'play_next' => Icons.skip_next_rounded,
+                'add_to_queue' => Icons.queue_music_rounded,
+                'remove' => Icons.playlist_remove_rounded,
+                _ => Icons.music_note_rounded,
+              },
+              size: 20,
+              color: e.color ?? const Color(0xffc9b6ff),
+            ),
+            const SizedBox(width: 12),
+            Flexible(
+              child: Text(
+                e.label,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: e.color, fontSize: 14),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -493,13 +645,13 @@ Future<String?> showPearContextMenu(
   return showMenu<String>(
     context: context,
     position: RelativeRect.fromRect(
-      position & const Size(1, 1),
+      overlay.globalToLocal(position) & const Size(1, 1),
       Offset.zero & overlay.size,
     ),
     items: items,
-    color: PearGlassTokens.angularPanel,
+    color: const Color(0xff1d192b),
     surfaceTintColor: Colors.transparent,
-    shape: PearGlassTokens.angularShape(),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
     constraints: const BoxConstraints(minWidth: 220),
   );
 }

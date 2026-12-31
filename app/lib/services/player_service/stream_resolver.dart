@@ -118,12 +118,16 @@ class StreamCachePort {
       StreamCacheManager.takeFetchFailure(videoId);
 }
 
-/// Resolves and opens a streamed [Song] (disk cache -> local library copy ->
+/// Resolves and opens a streamed [Song] (local library copy -> disk cache ->
 /// RAM cache -> concurrent stream/download -> single retry -> live fallback).
 class StreamPlaybackResolver {
   const StreamPlaybackResolver({this.cache = const StreamCachePort()});
 
   final StreamCachePort cache;
+
+  static String videoIdFor(Song song) =>
+      RecommendationService.extractVideoId(song.id) ??
+      song.id.replaceFirst('stream_', '');
 
   /// Resolves [song] and opens its [AudioSource] via [openSource].
   ///
@@ -134,6 +138,8 @@ class StreamPlaybackResolver {
     required Song song,
     required LibraryService library,
     required Stopwatch stopwatch,
+    void Function()? onLink,
+    void Function()? onFirstData,
     required Duration earlyStreamOpenTimeout,
     required bool Function() isStale,
     required Future<void> Function(AudioSource source, {Duration? timeout})
@@ -148,104 +154,69 @@ class StreamPlaybackResolver {
     Future<void> Function()? abandonPendingOpen,
     Duration retryDelay = const Duration(milliseconds: 500),
   }) async {
-    final videoId =
-        RecommendationService.extractVideoId(song.id) ??
-        song.id.replaceFirst('stream_', '');
-
-    // Direct audio/radio URLs (.mp3, .flac, .m3u8, etc.) play natively
-    // without touching yt-dlp or the disk cache.
-    var extEntry = ExternalSourceService.lookup(videoId);
-    if (extEntry == null && ExternalSourceService.isExternalId(videoId)) {
-      onBuffering(buffering: true, videoId: videoId);
-      extEntry = await ExternalSourceService.recoverMissingEntry(
-        videoId,
-        title: song.title,
-        artist: song.artist,
-      );
-      if (isStale()) return const StreamResolutionSuperseded();
-    }
-    if (extEntry != null && extEntry.isDirectStream) {
-      DebugLog.write('[player] Opening direct audio stream: ${extEntry.url}');
-      onMetadata(
-        StreamLoadMetadata(
-          routeType: directRouteType,
-          elapsedMs: stopwatch.elapsedMilliseconds,
-          loadedFormat: 'direct',
-        ),
-      );
-      await openSource(
-        AudioSource.uri(
-          Uri.parse(extEntry.url),
-          headers: extEntry.headers.isEmpty ? null : extEntry.headers,
-        ),
-      );
-      if (isStale()) return const StreamResolutionSuperseded();
-      onOpened();
-      return const StreamResolutionOpened();
-    }
+    final videoId = videoIdFor(song);
+    if (isStale()) return const StreamResolutionSuperseded();
     DebugLog.write(
       '[player] Stream path: checking active preload for $videoId',
     );
     cache.cancelPreload(exceptVideoId: videoId);
     cache.cancelActiveDownload(exceptVideoId: videoId);
-    DebugLog.write(
-      '[player] Resolved videoId=$videoId, checking disk cache...',
-    );
 
-    File? cachedFile = await cache.getCachedFile(videoId);
-    if (cachedFile != null) unawaited(cache.markPlayed(cachedFile));
-    if (cachedFile == null) {
-      for (final s in library.findByVideoId(videoId)) {
-        if (library.hasSongFile(s)) {
-          final file = library.songFile(s);
-          if (await file.exists()) {
-            cachedFile = file;
-            DebugLog.write(
-              '[player] Found local library audio for $videoId: ${file.path}',
-            );
-            break;
-          }
-        }
-      }
-    }
-    if (isStale()) return const StreamResolutionSuperseded();
-
-    final ramBuf = cachedFile == null
-        ? cache.getRamCachedBuffer(videoId)
-        : null;
-
-    if (cachedFile != null && await cachedFile.exists()) {
+    Future<StreamResolutionOutcome?> openFile(
+      File file, {
+      required bool saved,
+    }) async {
+      final stat = await file.stat();
+      if (isStale()) return const StreamResolutionSuperseded();
+      if (stat.type != FileSystemEntityType.file || stat.size == 0) return null;
+      if (!saved) unawaited(cache.markPlayed(file));
       onMetadata(
         StreamLoadMetadata(
-          routeType: cachedRouteType,
+          routeType: saved ? StreamRouteType.local : cachedRouteType,
           elapsedMs: stopwatch.elapsedMilliseconds,
-          loadedFile: cachedFile,
-          loadedFileSize: await cachedFile.length(),
-          loadedFormat: p.extension(cachedFile.path).replaceFirst('.', ''),
+          loadedFile: file,
+          loadedFileSize: stat.size,
+          loadedFormat: p.extension(file.path).replaceFirst('.', ''),
         ),
       );
-      DebugLog.write(
-        '[player] DISK CACHE HIT (${stopwatch.elapsedMilliseconds}ms): '
-        '"${song.title}" [$videoId] file=${cachedFile.path}',
-      );
+      if (isStale()) return const StreamResolutionSuperseded();
       try {
-        await openSource(AudioSource.file(cachedFile.path));
-        onOpened();
-        return const StreamResolutionOpened();
+        await openSource(AudioSource.file(file.path));
       } on PlayerInterruptedException {
-        DebugLog.write(
-          '[player] Cached file load was superseded; keeping it in the cache',
-        );
         rethrow;
       } catch (e) {
-        DebugLog.write(
-          '[player] Cached file unplayable or corrupt: $e. Evicting from cache.',
-        );
-        await cache.evictUnplayable(cachedFile);
+        if (isStale()) return const StreamResolutionSuperseded();
+        // Only disposable cache entries can be evicted on a decoder error.
+        if (!saved) await cache.evictUnplayable(file);
         rethrow;
+      }
+      if (isStale()) return const StreamResolutionSuperseded();
+      onOpened();
+      return const StreamResolutionOpened();
+    }
+
+    // Playlists and history can keep the online ID after a download. Probe
+    // actual files before any external lookup, even after a partial folder scan.
+    final matches = library.findByVideoId(videoId);
+    if (matches.isNotEmpty) {
+      for (final copy in matches.toList(growable: false)) {
+        final result = await openFile(library.songFile(copy), saved: true);
+        if (result != null) return result;
       }
     }
 
+    // Registered radio and direct audio URLs never populate the stream
+    // cache. A saved library file above still takes precedence.
+    var extEntry = ExternalSourceService.lookup(videoId);
+    final direct = extEntry?.isDirectStream ?? false;
+    final cachedFile = direct ? null : await cache.getCachedFile(videoId);
+    if (isStale()) return const StreamResolutionSuperseded();
+    if (cachedFile != null) {
+      final result = await openFile(cachedFile, saved: false);
+      if (result != null) return result;
+    }
+
+    final ramBuf = direct ? null : cache.getRamCachedBuffer(videoId);
     if (ramBuf != null) {
       final ramSource = RamAudioSource(
         buffer: ramBuf,
@@ -275,6 +246,37 @@ class StreamPlaybackResolver {
       }
     }
 
+    // Direct audio/radio URLs (.mp3, .flac, .m3u8, etc.) play natively
+    // when there is no offline copy.
+    if (extEntry == null && ExternalSourceService.isExternalId(videoId)) {
+      onBuffering(buffering: true, videoId: videoId);
+      extEntry = await ExternalSourceService.recoverMissingEntry(
+        videoId,
+        title: song.title,
+        artist: song.artist,
+      );
+      if (isStale()) return const StreamResolutionSuperseded();
+    }
+    if (extEntry != null && extEntry.isDirectStream) {
+      DebugLog.write('[player] Opening direct audio stream: ${extEntry.url}');
+      onMetadata(
+        StreamLoadMetadata(
+          routeType: directRouteType,
+          elapsedMs: stopwatch.elapsedMilliseconds,
+          loadedFormat: 'direct',
+        ),
+      );
+      await openSource(
+        AudioSource.uri(
+          Uri.parse(extEntry.url),
+          headers: extEntry.headers.isEmpty ? null : extEntry.headers,
+        ),
+      );
+      if (isStale()) return const StreamResolutionSuperseded();
+      onOpened();
+      return const StreamResolutionOpened();
+    }
+
     // Fast pure-Dart audio stream resolution for Bilibili and SoundCloud
     // (~400-900ms, zero yt-dlp cold start). Falls through to yt-dlp on failure.
     var attemptedFastExternal = false;
@@ -292,6 +294,7 @@ class StreamPlaybackResolver {
           : await ExternalSourceService.resolveFastStream(videoId);
       if (isStale()) return const StreamResolutionSuperseded();
       if (fast != null && fast.url.isNotEmpty) {
+        onLink?.call();
         RamAudioSource? fastRamSource;
         GrowingFileAudioSource? fastGrowingSource;
         Future<File?>? pendingExtDownload;
@@ -306,6 +309,7 @@ class StreamPlaybackResolver {
             );
             if (isStale()) return const StreamResolutionSuperseded();
             if (hls != null) {
+              if (hls.buffer.length > 0) onFirstData?.call();
               fastRamSource = RamAudioSource(
                 buffer: hls.buffer,
                 contentType: 'audio/mp4',
@@ -334,19 +338,21 @@ class StreamPlaybackResolver {
             try {
               cacheDir = await StreamCacheManager.getCacheDirectory();
             } catch (_) {}
-            final started = await ExternalSourceService.startHeaderedAudioStream(
-              videoId: videoId,
-              url: fast.url,
-              ext: fast.ext,
-              headers: fast.headers,
-              fallbackUrls: fast.fallbackUrls,
-              cacheDir: cacheDir,
-              isStale: isStale,
-            );
+            final started =
+                await ExternalSourceService.startHeaderedAudioStream(
+                  videoId: videoId,
+                  url: fast.url,
+                  ext: fast.ext,
+                  headers: fast.headers,
+                  fallbackUrls: fast.fallbackUrls,
+                  cacheDir: cacheDir,
+                  isStale: isStale,
+                );
             if (isStale()) return const StreamResolutionSuperseded();
             if (started == null) {
               throw StateError('headered audio stream returned empty');
             }
+            if ((started.ramBuffer?.length ?? 0) > 0) onFirstData?.call();
             if (started.ramBuffer != null) {
               final buf = started.ramBuffer!;
               fastRamSource = RamAudioSource(
@@ -443,7 +449,11 @@ class StreamPlaybackResolver {
       videoId,
       skipFastExternal: attemptedFastExternal,
       onStreamUrl: (stream) {
-        if (!linkReady.isCompleted) linkReady.complete(stream);
+        if (!linkReady.isCompleted) {
+          if (stream.url.isNotEmpty) onLink?.call();
+          if ((stream.ramBuffer?.length ?? 0) > 0) onFirstData?.call();
+          linkReady.complete(stream);
+        }
       },
     );
     unawaited(
@@ -500,19 +510,25 @@ class StreamPlaybackResolver {
           final fallback = Completer<void>();
           Timer? grace;
           var settled = false;
-          unawaited(download.then<void>((file) {
-            if (settled) return;
-            if (file != null && abandonPendingOpen != null) {
-              grace = Timer(const Duration(milliseconds: 400), () {
-                fallback.complete();
-              });
-            } else if (file == null && !(ramBuffer?.isComplete ?? false) &&
-                !cache.isStreamCachedSync(videoId)) {
-              fallback.complete();
-            }
-          }, onError: (Object _) {
-            if (!settled) fallback.complete();
-          }));
+          unawaited(
+            download.then<void>(
+              (file) {
+                if (settled) return;
+                if (file != null && abandonPendingOpen != null) {
+                  grace = Timer(const Duration(milliseconds: 400), () {
+                    fallback.complete();
+                  });
+                } else if (file == null &&
+                    !(ramBuffer?.isComplete ?? false) &&
+                    !cache.isStreamCachedSync(videoId)) {
+                  fallback.complete();
+                }
+              },
+              onError: (Object _) {
+                if (!settled) fallback.complete();
+              },
+            ),
+          );
           try {
             final useCache = await Future.any<bool>([
               opening.then((_) => false),
@@ -538,8 +554,9 @@ class StreamPlaybackResolver {
               routeType: directRouteType,
               elapsedMs: stopwatch.elapsedMilliseconds,
               loadedFile: null,
-              loadedFileSize:
-                  ramBuffer?.isComplete == true ? ramBuffer!.length : null,
+              loadedFileSize: ramBuffer?.isComplete == true
+                  ? ramBuffer!.length
+                  : null,
               loadedFormat: link.ext,
               ramSource: ramSource,
               growingSource: growing,
@@ -592,12 +609,12 @@ class StreamPlaybackResolver {
       }
     }
 
-    onBuffering(buffering: false, videoId: null);
     if (isStale()) {
       DebugLog.write('[player] Token stale after download, aborting');
       return const StreamResolutionSuperseded();
     }
 
+    onBuffering(buffering: false, videoId: null);
     if (downloadedFile != null && await downloadedFile.exists()) {
       final len = await downloadedFile.length();
       if (isStale()) return const StreamResolutionSuperseded();

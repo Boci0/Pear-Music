@@ -131,6 +131,29 @@ void main() {
     return (app: app, player: player);
   }
 
+  for (final size in const [Size(390, 840), Size(850, 390), Size(1440, 900)]) {
+    testWidgets('tab content stays aligned throughout a switch at $size', (tester) async {
+      setViewport(tester, size);
+      debugDefaultTargetPlatformOverride = size.width >= 900
+          ? TargetPlatform.windows
+          : TargetPlatform.android;
+      try {
+        await tester.pumpWidget(await buildShell());
+        await tester.pumpAndSettle();
+        HomeShell.requestTab(0);
+        await tester.pump();
+        final page = find.byType(HomeScreen);
+        final start = tester.getRect(page);
+        await tester.pump(const Duration(milliseconds: 70));
+        expect(tester.getRect(page), start);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(tester.getRect(page), start);
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+  }
+
   testWidgets('a side system inset does not narrow the Now Playing pane', (
     tester,
   ) async {
@@ -179,7 +202,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const ValueKey('now_playing_panel')), findsOneWidget);
-    expect(find.text('QUEUE'), findsOneWidget);
+    expect(find.text('Up next'), findsOneWidget);
+    expect(find.text('QUEUE'), findsNothing);
     expect(find.text('1 / 3'), findsOneWidget);
     // The playing track stays in the list instead of being consumed, and the
     // upcoming tracks keep their queue positions. The playing title also

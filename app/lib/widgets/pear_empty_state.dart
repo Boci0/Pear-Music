@@ -1,7 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../theme/glass.dart';
-
 /// The redesign's empty screen: an icon in a Graphite panel, a title in
 /// spaced capitals, one line of help and an optional action.
 class PearEmptyState extends StatelessWidget {
@@ -33,15 +31,44 @@ class PearEmptyState extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            DecoratedBox(
-              decoration: ShapeDecoration(
-                color: PearGlassTokens.angularPanel,
-                shape: PearGlassTokens.angularShape(),
-              ),
-              child: SizedBox(
-                width: 72,
-                height: 72,
-                child: Icon(icon, size: 32, color: primary),
+            SizedBox(
+              width: 148,
+              height: 100,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  for (final direction in [-1, 1])
+                    Transform.translate(
+                      offset: Offset(33.0 * direction, 4),
+                      child: Transform.rotate(
+                        angle: .22 * direction,
+                        child: Container(
+                          width: 57,
+                          height: 65,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(12),
+                            color: primary.withValues(alpha: .11),
+                          ),
+                        ),
+                      ),
+                    ),
+                  Container(
+                    width: 76,
+                    height: 80,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(17),
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          primary,
+                          Color.lerp(primary, const Color(0xff145271), .65)!,
+                        ],
+                      ),
+                    ),
+                    child: Icon(icon, size: 36, color: const Color(0xff0b1d22)),
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 20),
@@ -49,8 +76,8 @@ class PearEmptyState extends StatelessWidget {
               title.toUpperCase(),
               textAlign: TextAlign.center,
               style: const TextStyle(
-                fontSize: 13,
-                letterSpacing: 2.4,
+                fontSize: 16,
+                letterSpacing: 1.1,
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -59,21 +86,22 @@ class PearEmptyState extends StatelessWidget {
               message,
               textAlign: TextAlign.center,
               style: theme.textTheme.bodyMedium?.copyWith(
-                fontSize: 13,
+                fontSize: 15,
                 color: theme.colorScheme.onSurfaceVariant.withValues(
-                  alpha: 0.7,
+                  alpha: 0.9,
                 ),
               ),
             ),
             if (actionLabel != null && onAction != null) ...[
               const SizedBox(height: 20),
-              OutlinedButton(
+              FilledButton(
                 onPressed: onAction,
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: primary,
-                  side: BorderSide(color: primary.withValues(alpha: 0.6)),
+                style: FilledButton.styleFrom(
+                  backgroundColor: primary,
+                  foregroundColor: const Color(0xff0b1d22),
+                  minimumSize: const Size(144, 48),
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(PearGlassTokens.r(8)),
+                    borderRadius: BorderRadius.circular(13),
                   ),
                 ),
                 child: Text(

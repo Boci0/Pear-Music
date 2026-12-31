@@ -1,126 +1,177 @@
-import 'pear_sheet.dart';
 import 'package:flutter/material.dart';
-
 import '../controllers/app_controller.dart';
 import '../services/youtube_service.dart';
-import '../theme/tokens.dart';
-import 'pear_popup.dart';
+import 'action_panel.dart';
+import 'player/player_preview.dart';
+import 'transfer_surface.dart';
 
-/// What the user picked on the import & export sheet.
 enum ImportExportAction { exportLibrary, importLibrary, importPlaylists }
 
-/// Opens the import & export sheet: one place for the library backup and
-/// playlist files, each option spelling out what it moves. Returns the
-/// picked action, or null when the sheet was dismissed.
 Future<ImportExportAction?> showImportExportSheet(
   BuildContext context,
   AppController controller, {
   Offset? anchor,
 }) {
-  return showPearPopup<ImportExportAction>(
-    context: context,
-    showDragHandle: true,
-    isScrollControlled: true,
-    maxWidth: 420,
+  // Resolve the summary once, including deduplication of linked tracks.
+  final summary = controller.libraryBackupSummary;
+  final hearts = summary.favorites + summary.onlineFavorites;
+  final empty = summary.songs == 0 && hearts == 0;
+  String plural(int count, String noun) =>
+      '$count $noun${count == 1 ? "" : "s"}';
+  return showActionPanel<ImportExportAction>(
+    context,
     anchor: anchor,
-    anchorAlignRight: true,
-    builder: (_) => _ImportExportSheet(controller: controller),
+    width: 424,
+    anchoredWidth: 404,
+    builder: (desktop) => Builder(
+      builder: (ctx) {
+        Widget action(
+          String key,
+          ImportExportAction choice,
+          IconData icon,
+          Color color,
+          String label,
+          String detail, {
+          bool enabled = true,
+          String? note,
+        }) => InkWell(
+          key: ValueKey('import_export_$key'),
+          onTap: enabled ? () => Navigator.pop(ctx, choice) : null,
+          hoverColor: color.withValues(alpha: .08),
+          focusColor: color.withValues(alpha: .12),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(22, 15, 20, 15),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(icon, size: 25, color: enabled ? color : Colors.white38),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w600,
+                          color: enabled ? Colors.white : Colors.white60,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        detail,
+                        style: TextStyle(
+                          color:
+                              enabled &&
+                                  choice == ImportExportAction.exportLibrary
+                              ? color
+                              : Colors.white70,
+                          height: 1.35,
+                          fontSize: 14,
+                        ),
+                      ),
+                      if (note != null) ...[
+                        const SizedBox(height: 5),
+                        Text(
+                          note,
+                          style: const TextStyle(
+                            color: Colors.white60,
+                            fontSize: 13,
+                            height: 1.4,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+        return TransferSurface(
+          controller: controller,
+          title: 'Import and export',
+          sheet: !desktop,
+          close: true,
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                action(
+                  'export_library',
+                  ImportExportAction.exportLibrary,
+                  Icons.file_upload_outlined,
+                  transferMint,
+                  'Export backup',
+                  empty
+                      ? 'Nothing to back up yet. Add a song from a link or like an online track.'
+                      : [
+                          if (summary.songs > 0)
+                            plural(summary.songs, 'linked song'),
+                          if (hearts > 0) plural(hearts, 'favorite'),
+                        ].join('  ·  '),
+                  enabled: !empty,
+                  note: summary.localOnly > 0
+                      ? '${plural(summary.localOnly, "local file")} ${summary.localOnly == 1 ? "stays" : "stay"} on this device.'
+                      : null,
+                ),
+                action(
+                  'import_library',
+                  ImportExportAction.importLibrary,
+                  Icons.restore_rounded,
+                  transferSky,
+                  'Restore backup',
+                  controller.isProfileImporting
+                      ? 'A restore is already running'
+                      : 'Download missing songs and restore favorites from a Pear Music backup.',
+                  enabled: !controller.isProfileImporting,
+                ),
+                action(
+                  'import_playlists',
+                  ImportExportAction.importPlaylists,
+                  Icons.playlist_add_rounded,
+                  const Color(0xffc8afff),
+                  'Import playlists',
+                  controller.isPlaylistImporting
+                      ? 'A playlist import is already running'
+                      : 'Open .m3u or .m3u8 files from any player.',
+                  enabled: !controller.isPlaylistImporting,
+                  note: 'To export a playlist, open its menu in Playlists.',
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    ),
   );
 }
 
-class _ImportExportSheet extends StatelessWidget {
-  final AppController controller;
-
-  const _ImportExportSheet({required this.controller});
-
-  static String _plural(int n, String word) => '$n $word${n == 1 ? '' : 's'}';
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final muted = theme.colorScheme.onSurfaceVariant;
-    final summary = controller.libraryBackupSummary;
-    final hearts = summary.favorites + summary.onlineFavorites;
-    final backupEmpty = summary.songs == 0 && summary.onlineFavorites == 0;
-
-    final exportDetail = backupEmpty
-        ? 'Nothing to back up yet: add songs from links or heart online songs'
-        : [
-            _plural(summary.songs, 'song'),
-            if (hearts > 0) _plural(hearts, 'favorite'),
-          ].join(' · ');
-
-    // shortcut: the board's in-sheet progress card is not built; imports
-    // keep their own progress dialog.
-    return SafeArea(
-      top: false,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.only(bottom: PearSpacing.lg),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const PearSheetTitle('Import and export'),
-            const PearSheetLabel('Backup', first: true),
-            PearSheetRow(
-              key: const ValueKey('import_export_export_library'),
-              label: 'Export backup',
-              detail: exportDetail,
-              onTap: backupEmpty
-                  ? null
-                  : () => Navigator.pop(
-                        context,
-                        ImportExportAction.exportLibrary,
-                      ),
-            ),
-            PearSheetRow(
-              key: const ValueKey('import_export_import_library'),
-              label: 'Restore backup',
-              detail: controller.isProfileImporting
-                  ? 'A restore is already running'
-                  : 'Downloads every song in a backup and restores its hearts',
-              onTap: controller.isProfileImporting
-                  ? null
-                  : () => Navigator.pop(
-                        context,
-                        ImportExportAction.importLibrary,
-                      ),
-            ),
-            if (summary.localOnly > 0)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-                child: Text(
-                  '${_plural(summary.localOnly, 'song')} added from files '
-                  'stay on this device and are not in the backup.',
-                  style: theme.textTheme.bodySmall?.copyWith(color: muted),
-                ),
-              ),
-            const PearSheetLabel('Bring in'),
-            PearSheetRow(
-              key: const ValueKey('import_export_import_playlists'),
-              label: 'Import playlists',
-              detail:
-                  '.m3u or .m3u8 files from Pear Music or any other player',
-              onTap: controller.isPlaylistImporting
-                  ? null
-                  : () => Navigator.pop(
-                        context,
-                        ImportExportAction.importPlaylists,
-                      ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-              child: Text(
-                'To export a playlist, open its menu in the Playlists tab.',
-                style: theme.textTheme.bodySmall?.copyWith(color: muted),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
+/// Gallery uses the production controls without opening a picker or downloading.
+Future<void> showTransferSample(
+  BuildContext context,
+  AppController controller, {
+  required bool playlist,
+}) => showDialog<void>(
+  context: context,
+  useRootNavigator: false,
+  barrierDismissible: false,
+  builder: (ctx) => TransferProgress(
+    controller: controller,
+    playlist: playlist,
+    status: playlist
+        ? 'After dark · Night Bus'
+        : 'Fetching 17 of 24: Tidal Pool',
+    done: playlist ? 9 : 16,
+    total: playlist ? 16 : 24,
+    elapsed: playlist ? null : '1:28',
+    detail: playlist ? null : '4.1 MB of 8.2 MB at 1.3 MB/s',
+    fileProgress: playlist ? null : .5,
+    cancel: () => Navigator.pop(ctx),
+  ),
+);
 
 /// Picks playlist files and imports them behind a progress dialog with a
 /// Cancel button, so matching a long list never looks frozen.
@@ -128,6 +179,9 @@ Future<void> showPlaylistImportDialog(
   BuildContext context,
   AppController controller,
 ) {
+  if (PlayerPreview.of(context) != null) {
+    return showTransferSample(context, controller, playlist: true);
+  }
   if (controller.isPlaylistImporting) return Future.value();
   return showDialog<void>(
     context: context,
@@ -147,6 +201,7 @@ class _PlaylistImportDialog extends StatefulWidget {
 
 class _PlaylistImportDialogState extends State<_PlaylistImportDialog> {
   final DownloadCancellation _cancel = DownloadCancellation();
+  bool _committing = false;
   String _status = 'Choosing playlist files…';
   int _done = 0;
   int _total = 0;
@@ -159,9 +214,13 @@ class _PlaylistImportDialogState extends State<_PlaylistImportDialog> {
   }
 
   Future<void> _run() async {
+    if (!mounted) return;
     final navigator = Navigator.of(context);
     await widget.controller.importPlaylistsFromM3u(
       cancel: _cancel,
+      onCommitting: () {
+        if (mounted) setState(() => _committing = true);
+      },
       onStatus: (status) {
         _status = status;
         _refresh();
@@ -184,41 +243,24 @@ class _PlaylistImportDialogState extends State<_PlaylistImportDialog> {
     setState(() {});
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return PearAlertDialog(
-      title: const Text('Importing playlists'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(_status, maxLines: 2, overflow: TextOverflow.ellipsis),
-          const SizedBox(height: PearSpacing.md),
-          ClipRRect(
-            borderRadius: PearRadius.pillAll,
-            child: LinearProgressIndicator(
-              minHeight: 6,
-              value: _total > 0 ? _done / _total : null,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            _total > 0 ? '$_done of $_total songs' : 'Reading files…',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: _cancel.isCancelled
-              ? null
-              : () => setState(_cancel.cancel),
-          child: const Text('Cancel'),
-        ),
-      ],
-    );
+  void _requestCancel() {
+    if (!_committing && !_cancel.isCancelled) setState(_cancel.cancel);
   }
+
+  @override
+  Widget build(BuildContext context) => PopScope<void>(
+    canPop: false,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) _requestCancel();
+    },
+    child: TransferProgress(
+      controller: widget.controller,
+      playlist: true,
+      status: _status,
+      done: _done,
+      total: _total,
+      committing: _committing,
+      cancel: _cancel.isCancelled ? null : _requestCancel,
+    ),
+  );
 }

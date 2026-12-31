@@ -35,7 +35,32 @@ import 'settings_screen.dart';
 
 /// Root shell with unified mobile-first layout (bottom navigation bar + mini player).
 class HomeShell extends StatefulWidget {
-  const HomeShell({super.key});
+  static const tabDuration = Duration(milliseconds: 260);
+  static const tabCurve = Curves.easeOutCubic;
+  const HomeShell({super.key, this.initialTab = 5, this.initialCollection})
+      : assert(initialTab >= 0 && initialTab <= 5),
+        assert(initialCollection == null || initialTab == 1);
+
+  final String? initialCollection;
+
+  /// Keep the desktop player visible when opening a collection from Library.
+  static void openCollection(BuildContext context, {String? playlistId}) {
+    final page = playlistId == null
+        ? const LikedPage()
+        : PlaylistDetailScreen(playlistId: playlistId);
+    final name = playlistId ?? WideRail.liked;
+    final shell = context.findAncestorStateOfType<_HomeShellState>();
+    if (shell != null && usesWideShell(MediaQuery.sizeOf(context))) {
+      shell._openInPlaylists(page, name);
+      return;
+    }
+    Navigator.of(context).push(PearPageRoute(
+      builder: (_) => page,
+      settings: RouteSettings(name: name),
+    ));
+  }
+
+  final int initialTab;
 
   /// Whether a window of [size] gets the wide shell (menu bar, side rail).
   /// Desktop operating systems always do at 900+ px. Other platforms (phones
@@ -101,7 +126,7 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell>
     with SingleTickerProviderStateMixin {
   /// The screen shown. The app starts on Home, and back leads there.
-  int _index = _homeTab;
+  late int _index = widget.initialTab;
 
   /// Screen index of the Home tab. It sits after the other five tabs so
   /// their indexes and the control port keep working unchanged.
@@ -142,23 +167,12 @@ class _HomeShellState extends State<HomeShell>
   );
   String? _railPlaylist;
 
-  /// Phone tabs fade and rise together. The desktop uses the slide alone.
-  late final AnimationController _tabFade = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 260),
-    value: 1,
-  );
+  /// Compact tabs fade in place. Desktop changes tabs without an offscreen layer.
+  late final AnimationController _tabFade;
   late final Animation<double> _tabFadeCurve = CurvedAnimation(
     parent: _tabFade,
-    curve: Curves.easeOutCubic,
+    curve: HomeShell.tabCurve,
   );
-
-  /// The new tab rises a few pixels as it fades in, so switching tabs has a
-  /// little motion rather than only a cross-fade.
-  late final Animation<Offset> _tabRise = Tween<Offset>(
-    begin: const Offset(0, 0.012),
-    end: Offset.zero,
-  ).animate(_tabFadeCurve);
 
   /// One shared content width for every tab. Same cap means every tab's
   /// header and content dock to the same edges and end at the same x, so no
@@ -189,10 +203,13 @@ class _HomeShellState extends State<HomeShell>
 
   List<Widget> get _screens => [
     _index == 0 || _mountedStatefulTabs.contains(0)
-        ? const PearContentFrame(maxWidth: _contentMaxWidth, child: HomeScreen())
+        ? const PearContentFrame(
+            section: PearSection.library,
+            maxWidth: _contentMaxWidth, child: HomeScreen())
         : const SizedBox.shrink(),
     _index == 1 || _mountedStatefulTabs.contains(1)
         ? PearContentFrame(
+            section: PearSection.playlists,
             maxWidth: _contentMaxWidth,
             child: Navigator(
               key: _playlistsNavKey,
@@ -204,24 +221,28 @@ class _HomeShellState extends State<HomeShell>
         : const SizedBox.shrink(),
     _index == 2 || _mountedStatefulTabs.contains(2)
         ? PearContentFrame(
+            section: PearSection.explore,
             maxWidth: _contentMaxWidth,
             child: ExploreScreen(isActive: _index == 2),
           )
         : const SizedBox.shrink(),
     _index == 3
         ? const PearContentFrame(
+            section: PearSection.history,
             maxWidth: _contentMaxWidth,
             child: HistoryScreen(),
           )
         : const SizedBox.shrink(),
     _index == 4
         ? const PearContentFrame(
+            section: PearSection.settings,
             maxWidth: _contentMaxWidth,
             child: SettingsScreen(),
           )
         : const SizedBox.shrink(),
     _index == 5
         ? PearContentFrame(
+            section: PearSection.home,
             maxWidth: _contentMaxWidth,
             child: HomeFeedScreen(onOpenTab: _onDestinationSelected),
           )
@@ -231,6 +252,11 @@ class _HomeShellState extends State<HomeShell>
   @override
   void initState() {
     super.initState();
+    _tabFade = AnimationController(
+      vsync: this,
+      duration: HomeShell.tabDuration,
+      value: 1,
+    );
     SessionDiagnostics.init();
     const MethodChannel('com.peerm.peerm_app/memory').setMethodCallHandler((
       call,
@@ -258,6 +284,18 @@ class _HomeShellState extends State<HomeShell>
     HomeShell._tabRequests.addListener(_onTabRequest);
     HomeShell._panelRequests.addListener(_onPanelRequest);
     HomeShell._popInnerPage = _popPlaylistsPage;
+    final initial = widget.initialCollection;
+    if (initial != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _openInPlaylists(
+          initial == WideRail.liked
+              ? const LikedPage()
+              : PlaylistDetailScreen(playlistId: initial),
+          initial,
+        );
+      });
+    }
   }
 
   /// Keyboard navigation shortcuts that work from anywhere in the window
@@ -381,6 +419,18 @@ class _HomeShellState extends State<HomeShell>
         _paneSlotWidthFor(size, video: paneVideo, folded: paneFolded) +
         MediaQuery.paddingOf(context).horizontal;
 
+    // The shell sits between the dots and the controls. Tint its existing
+    // surface so the player route and Theater retain the full effect.
+    final dotsEnabled = context.select<AppController, bool>(
+      (c) => c.identity.reactiveDotsEnabled,
+    );
+    final dotIntensity = theater ? 1.0 : switch (_index) {
+      _homeTab => 0.50,
+      0 || 2 || 3 => 0.40, // Library, Explore and History
+      4 => 0.25, // Settings
+      _ => 1.0,
+    };
+
     return PopScope(
       canPop:
           _index == _homeTab &&
@@ -394,6 +444,9 @@ class _HomeShellState extends State<HomeShell>
         }
       },
       child: Scaffold(
+        backgroundColor: dotsEnabled && dotIntensity < 1
+            ? Theme.of(context).colorScheme.surface.withValues(alpha: 1 - dotIntensity)
+            : null,
         body: landscapeRail
             ? Row(
                 children: [
@@ -411,10 +464,7 @@ class _HomeShellState extends State<HomeShell>
                   Expanded(
                     child: FadeTransition(
                       opacity: _tabFadeCurve,
-                      child: SlideTransition(
-                        position: _tabRise,
-                        child: IndexedStack(index: _index, children: _screens),
-                      ),
+                      child: IndexedStack(index: _index, children: _screens),
                     ),
                   ),
                 ],
@@ -427,6 +477,7 @@ class _HomeShellState extends State<HomeShell>
                     // space (mirror of the status bar at the bottom).
                     const PearGlass(
                       edge: PearGlassEdge.bottom,
+                      showBorder: false,
                       child: Padding(
                         padding: EdgeInsets.symmetric(vertical: 4),
                         child: PearMenuBar(),
@@ -480,13 +531,7 @@ class _HomeShellState extends State<HomeShell>
                                     child: Stack(
                                       children: [
                                         Positioned.fill(
-                                          child: SlideTransition(
-                                            position: _tabRise,
-                                            child: IndexedStack(
-                                              index: _index,
-                                              children: _screens,
-                                            ),
-                                          ),
+                                          child: IndexedStack(index: _index, children: _screens),
                                         ),
                                         if (!useNowPlayingPane)
                                           Positioned(
@@ -569,10 +614,7 @@ class _HomeShellState extends State<HomeShell>
                 )
             : FadeTransition(
                 opacity: _tabFadeCurve,
-                child: SlideTransition(
-                  position: _tabRise,
-                  child: IndexedStack(index: _index, children: _screens),
-                ),
+                child: IndexedStack(index: _index, children: _screens),
               ),
         bottomNavigationBar: isWide || landscapeRail
             ? null
@@ -647,9 +689,11 @@ class _HomeShellState extends State<HomeShell>
     if (i == 1 && _index == 1) {
       _playlistsNavKey.currentState?.popUntil((route) => route.isFirst);
     }
-    // Fading a whole desktop viewport needs an offscreen render target.
-    // Keep the slide, but reserve the fade for the smaller phone shell.
-    if (_index != i) _tabFade.forward(from: 0);
+    if (_index != i &&
+        !HomeShell.usesWideShell(MediaQuery.sizeOf(context)) &&
+        !MediaQuery.disableAnimationsOf(context)) {
+      _tabFade.forward(from: 0);
+    }
     setState(() => _index = i);
   }
 }

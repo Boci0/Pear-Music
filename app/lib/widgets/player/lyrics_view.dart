@@ -11,6 +11,8 @@ import '../../services/loudness_service.dart';
 import '../../services/lyrics_service.dart';
 import '../../services/player_service.dart';
 import 'lyric_sync_sheet.dart';
+import 'player_preview.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 
 /// Synchronized lyric display: the current line, centred in the card, lights
 /// up word by word as it is sung (by the lyrics' own word timing when they
@@ -49,6 +51,11 @@ class _LyricsViewState extends State<LyricsView>
     with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   List<LyricLine> _lyrics = const [];
   bool _isLoading = false;
+  bool _browsing = false;
+  bool _sample = false;
+  bool _timed = false;
+  Size? _lastViewport;
+  double? _lastFontSize;
   int _activeIndex = -1;
   StreamSubscription<Duration>? _positionSub;
 
@@ -366,6 +373,18 @@ class _LyricsViewState extends State<LyricsView>
 
   Future<void> _loadLyrics() async {
     _lyricsRequested = true;
+    _browsing = false;
+    final preview = PlayerPreview.of(context);
+    if (preview != null && preview.lines.isNotEmpty) {
+      _sample = true;
+      _timed = false;
+      _lyrics = [
+        for (final text in preview.lines)
+          LyricLine(timestamp: Duration.zero, text: text, timed: false),
+      ];
+      _activeIndex = _lyrics.length ~/ 2;
+      return;
+    }
     setState(() {
       _isLoading = true;
       _lyrics = const [];
@@ -397,6 +416,7 @@ class _LyricsViewState extends State<LyricsView>
 
     setState(() {
       _lyrics = lyrics;
+      _timed = lyrics.any((line) => line.timed);
       _isLoading = false;
     });
 
@@ -428,7 +448,7 @@ class _LyricsViewState extends State<LyricsView>
   }
 
   void _snapToCurrentPosition() {
-    if (_lyrics.isEmpty) return;
+    if (_sample || _lyrics.isEmpty) return;
     final currentPos = widget.player.position ?? Duration.zero;
     _anchorAt(currentPos);
     final index = LyricsService.findActiveIndex(_lyrics, currentPos);
@@ -483,116 +503,122 @@ class _LyricsViewState extends State<LyricsView>
     // (red, pink, orange) read poorly with white text even though the
     // decorative tinting heuristic calls them dark. The heuristic is only a
     // guess, so the Lyrics Options sheet lets the user force the text colour.
-    final isLight = LyricsDisplay.resolveDarkText(
-      mode: LyricsDisplay.mode.value,
-      artworkPrefersDarkText: ArtworkPalette.prefersDarkText(widget.song),
-    );
+    final isLight =
+        !widget.scrolling &&
+        LyricsDisplay.resolveDarkText(
+          mode: LyricsDisplay.mode.value,
+          artworkPrefersDarkText: ArtworkPalette.prefersDarkText(widget.song),
+        );
 
     if (_isLoading) {
       return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(
-              width: 28,
-              height: 28,
-              child: CircularProgressIndicator(
-                strokeWidth: 2.5,
-                color: glowColor,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 28,
+                height: 28,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.5,
+                  color: glowColor,
+                ),
               ),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              'Finding lyrics...',
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: isLight
-                    ? const Color(0xFF141416).withValues(alpha: 0.75)
-                    : Colors.white.withValues(alpha: 0.70),
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
+              const SizedBox(height: 12),
+              Text(
+                'Finding lyrics...',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: isLight
+                      ? const Color(0xFF141416).withValues(alpha: 0.75)
+                      : Colors.white.withValues(alpha: 0.70),
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
     }
 
     if (_lyrics.isEmpty) {
       return Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.lyrics_outlined,
-                size: 38,
-                color: isLight
-                    ? const Color(0xFF141416).withValues(alpha: 0.50)
-                    : Colors.white.withValues(alpha: 0.50),
-              ),
-              const SizedBox(height: 10),
-              Text(
-                'No lyrics available',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.titleSmall?.copyWith(
+        child: SingleChildScrollView(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.lyrics_outlined,
+                  size: 38,
                   color: isLight
-                      ? const Color(0xFF141416).withValues(alpha: 0.88)
-                      : Colors.white.withValues(alpha: 0.85),
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                widget.song.title,
-                textAlign: TextAlign.center,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: isLight
-                      ? const Color(0xFF141416).withValues(alpha: 0.55)
+                      ? const Color(0xFF141416).withValues(alpha: 0.50)
                       : Colors.white.withValues(alpha: 0.50),
-                  fontSize: 12,
                 ),
-              ),
-              Wrap(
-                spacing: 8,
-                alignment: WrapAlignment.center,
-                children: [
-                  TextButton.icon(
-                    onPressed: _loadLyrics,
-                    icon: const Icon(Icons.refresh_rounded, size: 16),
-                    label: const Text('Retry'),
-                    style: TextButton.styleFrom(
-                      foregroundColor: isLight
-                          ? const Color(0xFF141416)
-                          : glowColor,
-                      visualDensity: VisualDensity.compact,
-                    ),
+                const SizedBox(height: 10),
+                Text(
+                  'No lyrics available',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: isLight
+                        ? const Color(0xFF141416).withValues(alpha: 0.88)
+                        : Colors.white.withValues(alpha: 0.85),
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
                   ),
-                  TextButton.icon(
-                    onPressed: () {
-                      showLyricSyncSheet(
-                        context,
-                        song: widget.song,
-                        player: widget.player,
-                        initialSearchOpen: true,
-                        onLyricsUpdated: _loadLyrics,
-                      );
-                    },
-                    icon: const Icon(Icons.search_rounded, size: 16),
-                    label: const Text('Search Lyrics'),
-                    style: TextButton.styleFrom(
-                      foregroundColor: isLight
-                          ? const Color(0xFF141416)
-                          : glowColor,
-                      visualDensity: VisualDensity.compact,
-                    ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  widget.song.title,
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: isLight
+                        ? const Color(0xFF141416).withValues(alpha: 0.55)
+                        : Colors.white.withValues(alpha: 0.50),
+                    fontSize: 12,
                   ),
-                ],
-              ),
-            ],
+                ),
+                Wrap(
+                  spacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    TextButton.icon(
+                      onPressed: _loadLyrics,
+                      icon: const Icon(Icons.refresh_rounded, size: 16),
+                      label: const Text('Retry'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: isLight
+                            ? const Color(0xFF141416)
+                            : glowColor,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: () {
+                        showLyricSyncSheet(
+                          context,
+                          song: widget.song,
+                          player: widget.player,
+                          initialSearchOpen: true,
+                          onLyricsUpdated: _loadLyrics,
+                        );
+                      },
+                      icon: const Icon(Icons.search_rounded, size: 16),
+                      label: const Text('Search Lyrics'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: isLight
+                            ? const Color(0xFF141416)
+                            : glowColor,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       );
@@ -789,7 +815,7 @@ class _LyricsViewState extends State<LyricsView>
     required bool instant,
     int pass = 0,
   }) {
-    if (!mounted || _scrolledIndex != targetIndex) return;
+    if (!mounted || _browsing || _scrolledIndex != targetIndex) return;
     final target = _activeLineKey.currentContext;
     if (target != null) {
       Scrollable.ensureVisible(
@@ -828,21 +854,51 @@ class _LyricsViewState extends State<LyricsView>
     // One font for every line, so a line's breaks never change when it
     // becomes the sung one: lines are drawn smaller and dimmer around it
     // instead of being laid out again in another size.
-    final fontSize = (26 * scale).roundToDouble();
+    final fontSize =
+        ((widget.size < 390
+                    ? 24
+                    : widget.size > 540
+                    ? 30
+                    : 26) *
+                scale)
+            .roundToDouble();
+    final highlight = Color.lerp(
+      Colors.white,
+      ArtworkPalette.controlAccent(glowColor),
+      .25,
+    )!;
+    if (!_timed && !_sample) {
+      return ListView.builder(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        itemCount: _lyrics.length,
+        itemBuilder: (_, i) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Text(
+            _lyrics[i].text,
+            style: TextStyle(
+              fontSize: fontSize * .82,
+              height: 1.35,
+              fontWeight: FontWeight.w600,
+              color: Colors.white.withValues(alpha: .90),
+            ),
+          ),
+        ),
+      );
+    }
     final lineStyle = (theme.textTheme.headlineMedium ?? const TextStyle())
         .copyWith(
           fontSize: fontSize,
           fontWeight: FontWeight.w700,
           height: 1.3,
-          color: Colors.white,
+          color: highlight,
         );
     final active = _lyrics[activeIndex];
     final lineText = _activeLine(
       text: active.text.isEmpty ? '···' : active.text,
       active: active,
       textColor: Colors.white,
-      sungColor: Colors.white,
-      glow: (s) => _glow(glowColor, s, isLight: false),
+      sungColor: highlight,
+      glow: (s) => _glow(glowColor, s * .42, isLight: false),
       align: TextAlign.start,
     );
 
@@ -850,7 +906,13 @@ class _LyricsViewState extends State<LyricsView>
       behavior: _LyricsScrollBehavior(ScrollConfiguration.of(context)),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          if (_scrolledIndex != activeIndex) {
+          if (_lastViewport != constraints.biggest ||
+              _lastFontSize != fontSize) {
+            _lastViewport = constraints.biggest;
+            _lastFontSize = fontSize;
+            _scrolledIndex = -1;
+          }
+          if (!_browsing && _scrolledIndex != activeIndex) {
             final jump = _scrolledIndex < 0;
             _scrolledIndex = activeIndex;
             final estimatedOffset = _estimateOffsetForIndex(
@@ -868,7 +930,7 @@ class _LyricsViewState extends State<LyricsView>
             });
           }
 
-          return ListView.builder(
+          final lines = ListView.builder(
             controller: _scrollController,
             physics: const ClampingScrollPhysics(),
             padding: EdgeInsets.fromLTRB(
@@ -886,7 +948,7 @@ class _LyricsViewState extends State<LyricsView>
                   ? lineStyle
                   : lineStyle.copyWith(
                       color: Colors.white.withValues(
-                        alpha: i < activeIndex ? 0.32 : 0.5,
+                        alpha: i < activeIndex ? 0.43 : 0.63,
                       ),
                     );
               final content = isActive
@@ -900,8 +962,16 @@ class _LyricsViewState extends State<LyricsView>
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   // Plain lyrics have placeholder times: nothing to jump to.
-                  onTap: _lyrics[i].timed
-                      ? () => widget.player.seek(_lyrics[i].timestamp)
+                  onTap: _sample
+                      ? () => setState(() {
+                          _activeIndex = i;
+                          _browsing = false;
+                        })
+                      : _lyrics[i].timed
+                      ? () {
+                          if (_browsing) _resumeFollow();
+                          widget.player.seek(_lyrics[i].timestamp);
+                        }
                       : null,
                   // Size and brightness ease from line to line instead of
                   // switching at once, while the list glides; distant rows
@@ -930,9 +1000,42 @@ class _LyricsViewState extends State<LyricsView>
               );
             },
           );
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              NotificationListener<UserScrollNotification>(
+                onNotification: (event) {
+                  if (event.depth == 0 &&
+                      event.direction != ScrollDirection.idle &&
+                      !_browsing) {
+                    setState(() => _browsing = true);
+                  }
+                  return false;
+                },
+                child: lines,
+              ),
+              if (_browsing)
+                Positioned(
+                  right: 12,
+                  bottom: 8,
+                  child: FilledButton.icon(
+                    onPressed: _resumeFollow,
+                    icon: const Icon(Icons.my_location_rounded, size: 16),
+                    label: const Text('Current line'),
+                  ),
+                ),
+            ],
+          );
         },
       ),
     );
+  }
+
+  void _resumeFollow() {
+    setState(() {
+      _browsing = false;
+      _scrolledIndex = -1;
+    });
   }
 
   Widget _buildPopLyricsView(Color glowColor, {required bool isLight}) {

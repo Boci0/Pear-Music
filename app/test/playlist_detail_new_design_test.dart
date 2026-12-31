@@ -1,3 +1,4 @@
+import 'package:peerm_app/widgets/playlist_artwork.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -15,15 +16,15 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Song _song(String id, String title, int minutes) => Song(
-      id: 'stream_$id',
-      title: title,
-      fileName: '$title.m4a',
-      size: 0,
-      checksum: 'chk_$id',
-      sourceDeviceId: 'stream',
-      durationMs: minutes * 60 * 1000,
-      addedAt: DateTime(2026, 1, 1),
-    );
+  id: 'stream_$id',
+  title: title,
+  fileName: '$title.m4a',
+  size: 0,
+  checksum: 'chk_$id',
+  sourceDeviceId: 'stream',
+  durationMs: minutes * 60 * 1000,
+  addedAt: DateTime(2026, 1, 1),
+);
 
 /// Settings > New design swaps the playlist page for the cover header with
 /// Play, Shuffle and a filter, and leaves the old page alone when off.
@@ -34,8 +35,8 @@ void main() {
     const channel = MethodChannel('plugins.flutter.io/path_provider');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
-      return Directory.systemTemp.path;
-    });
+          return Directory.systemTemp.path;
+        });
   });
 
   setUp(() async {
@@ -75,12 +76,13 @@ void main() {
       );
       final pl = await controller.createPlaylist('Late night drive');
       playlistId = pl.id;
-      for (final s in songs ??
-          [
-            _song('a', 'Alpha', 25),
-            _song('b', 'Bravo', 30),
-            _song('c', 'Charlie', 7),
-          ]) {
+      for (final s
+          in songs ??
+              [
+                _song('a', 'Alpha', 25),
+                _song('b', 'Bravo', 30),
+                _song('c', 'Charlie', 7),
+              ]) {
         await controller.addSongToPlaylist(pl.id, s.id, song: s);
       }
     });
@@ -115,19 +117,16 @@ void main() {
   testWidgets('on, phone: header, sort line, filter and rows', (tester) async {
     await pumpScreen(tester, size: const Size(430, 920));
     expect(tester.takeException(), isNull);
-    expect(find.text('PLAYLIST'), findsOneWidget);
+    expect(find.text('PLAYLIST'), findsNothing);
     expect(find.text('Late night drive'), findsOneWidget);
     expect(find.text('3 songs · 1 hr 2 min'), findsOneWidget);
     expect(find.byTooltip('Play'), findsOneWidget);
     expect(find.byTooltip('Shuffle'), findsOneWidget);
     expect(find.byTooltip('More'), findsOneWidget);
-    expect(find.text('SORTED BY  CUSTOM ORDER'), findsOneWidget);
+    expect(find.text('Songs'), findsOneWidget);
     expect(find.text('Play all'), findsNothing);
     expect(find.byType(ReorderableDragStartListener), findsNWidgets(3));
-    expect(
-      tester.getSize(find.byKey(const ValueKey('playlist_cover_blank'))),
-      const Size(132, 132),
-    );
+    expect(tester.getSize(find.byType(PlaylistCover)), const Size(132, 132));
 
     // The filter hides behind its button on a phone.
     expect(find.byKey(const ValueKey('playlist_filter')), findsNothing);
@@ -148,15 +147,17 @@ void main() {
       'zzz',
     );
     await tester.pump();
-    expect(find.textContaining('No songs in this playlist match'),
-        findsOneWidget);
+    expect(
+      find.textContaining('No songs in this playlist match'),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('on, phone: dragging a row reorders the playlist',
-      (tester) async {
-    final controller =
-        await pumpScreen(tester, size: const Size(430, 920));
+  testWidgets('on, phone: dragging a row reorders the playlist', (
+    tester,
+  ) async {
+    final controller = await pumpScreen(tester, size: const Size(430, 920));
     final handle = find.byIcon(Icons.drag_handle_rounded).first;
     final gesture = await tester.startGesture(tester.getCenter(handle));
     await tester.pump();
@@ -171,17 +172,35 @@ void main() {
     expect(ids.toSet(), {'stream_a', 'stream_b', 'stream_c'});
   });
 
-  testWidgets('on, wide: big header and an open filter field',
-      (tester) async {
+  testWidgets('desktop centre pane uses a mosaic and keeps filter visible', (
+    tester,
+  ) async {
+    await pumpScreen(
+      tester,
+      size: const Size(672, 840),
+      songs: [
+        for (final id in ['a', 'b', 'c', 'd', 'e']) _song(id, id, 2),
+      ],
+    );
+    expect(
+      find.descendant(
+        of: find.byType(PlaylistCover),
+        matching: find.byType(PlaylistArtwork),
+      ),
+      findsNWidgets(4),
+    );
+    expect(find.byKey(const ValueKey('playlist_filter')), findsOneWidget);
+    expect(find.text('Play'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('on, wide: big header and an open filter field', (tester) async {
     await pumpScreen(tester, size: const Size(1440, 900));
     expect(tester.takeException(), isNull);
-    expect(
-      tester.getSize(find.byKey(const ValueKey('playlist_cover_blank'))),
-      const Size(200, 200),
-    );
-    expect(find.text('PLAY'), findsOneWidget);
+    expect(tester.getSize(find.byType(PlaylistCover)), const Size(200, 200));
+    expect(find.text('Play'), findsOneWidget);
     expect(find.byKey(const ValueKey('playlist_filter')), findsOneWidget);
-    expect(find.text('SORTED BY  CUSTOM ORDER'), findsNothing);
+    expect(find.text('Songs'), findsNothing);
     expect(find.byType(ReorderableDragStartListener), findsNWidgets(3));
   });
 
@@ -212,11 +231,12 @@ void main() {
     }
   });
 
-  testWidgets('on, narrow phone: a long name does not overflow',
-      (tester) async {
+  testWidgets('on, narrow phone: a long name does not overflow', (
+    tester,
+  ) async {
     await pumpScreen(
       tester,
-      
+
       size: const Size(320, 640),
       songs: [
         _song(

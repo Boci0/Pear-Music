@@ -1,3 +1,4 @@
+import 'player/player_preview.dart';
 import 'package:flutter/material.dart';
 import '../theme/glass.dart';
 import 'package:flutter/services.dart';
@@ -17,7 +18,8 @@ class PearMenuBar extends StatelessWidget {
   const PearMenuBar({super.key});
 
   static ButtonStyle get _itemStyle => ButtonStyle(
-    minimumSize: const WidgetStatePropertyAll(Size(190, 34)),
+    overlayColor: WidgetStateProperty.resolveWith((states)=>states.contains(WidgetState.hovered)||states.contains(WidgetState.focused)?const Color(0x2263f2c6):null),
+    minimumSize: const WidgetStatePropertyAll(Size(218, 42)),
     padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 12)),
     visualDensity: VisualDensity.compact,
     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -45,6 +47,9 @@ class PearMenuBar extends StatelessWidget {
     final controller = context.read<AppController>();
     final player = context.watch<PlayerService>();
     final theme = Theme.of(context);
+    final preview=PlayerPreview.of(context);
+    MenuController? opener(String name)=>preview?.menu==name?preview?.menuController:null;
+    void previewOnly()=>ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('This action is disabled in Pear Gallery.')));
 
     Widget check() =>
         Icon(Icons.check_rounded, size: 16, color: theme.colorScheme.primary);
@@ -68,13 +73,20 @@ class PearMenuBar extends StatelessWidget {
         ),
         children: [
           SubmenuButton(
+            controller:opener('File'),
             style: _topStyle,
+            menuStyle: const MenuStyle(
+              backgroundColor:WidgetStatePropertyAll(Color(0xff142129)),
+              surfaceTintColor:WidgetStatePropertyAll(Colors.transparent),
+              shape:WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius:BorderRadius.all(Radius.circular(14)))),
+              padding:WidgetStatePropertyAll(EdgeInsets.all(6)),
+            ),
             menuChildren: [
               animated(
                 MenuItemButton(
                   style: _itemStyle,
                   leadingIcon: const Icon(Icons.audio_file_outlined, size: 16),
-                  onPressed: () => controller.addFilesFromPicker(),
+                  onPressed: preview!=null?previewOnly:() => controller.addFilesFromPicker(),
                   child: const Text('Add audio files...'),
                 ),
               ),
@@ -82,7 +94,7 @@ class PearMenuBar extends StatelessWidget {
                 MenuItemButton(
                   style: _itemStyle,
                   leadingIcon: const Icon(Icons.ios_share_rounded, size: 16),
-                  onPressed: () => controller.exportLibraryProfile(),
+                  onPressed: preview!=null?previewOnly:() => controller.exportLibraryProfile(),
                   child: const Text('Export library backup...'),
                 ),
               ),
@@ -94,12 +106,12 @@ class PearMenuBar extends StatelessWidget {
                   child: const Text('Import playlists...'),
                 ),
               ),
-              const Divider(height: 9, indent: 8, endIndent: 8),
+              const SizedBox(height:6),
               animated(
                 MenuItemButton(
                   style: _itemStyle,
                   leadingIcon: const Icon(Icons.restart_alt_rounded, size: 16),
-                  onPressed: () => controller.restartApp(),
+                  onPressed: preview!=null?previewOnly:() => controller.restartApp(),
                   child: const Text('Restart'),
                 ),
               ),
@@ -107,7 +119,14 @@ class PearMenuBar extends StatelessWidget {
             child: const Text('File'),
           ),
           SubmenuButton(
+            controller:opener('Playback'),
             style: _topStyle,
+            menuStyle: const MenuStyle(
+              backgroundColor:WidgetStatePropertyAll(Color(0xff142129)),
+              surfaceTintColor:WidgetStatePropertyAll(Colors.transparent),
+              shape:WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius:BorderRadius.all(Radius.circular(14)))),
+              padding:WidgetStatePropertyAll(EdgeInsets.all(6)),
+            ),
             menuChildren: [
               // Transport first, with the keys the app actually listens to
               // shown right in the menu, so the shortcuts are discoverable
@@ -150,7 +169,7 @@ class PearMenuBar extends StatelessWidget {
                   child: const Text('Next Track'),
                 ),
               ),
-              const Divider(height: 9, indent: 8, endIndent: 8),
+              const SizedBox(height:6),
               animated(
                 MenuItemButton(
                   style: _itemStyle,
@@ -180,7 +199,7 @@ class PearMenuBar extends StatelessWidget {
                   child: const Text('Endless Play'),
                 ),
               ),
-              const Divider(height: 9, indent: 8, endIndent: 8),
+              const SizedBox(height:6),
               animated(
                 MenuItemButton(
                   style: _itemStyle,
@@ -201,7 +220,14 @@ class PearMenuBar extends StatelessWidget {
             child: const Text('Playback'),
           ),
           SubmenuButton(
+            controller:opener('Help'),
             style: _topStyle,
+            menuStyle: const MenuStyle(
+              backgroundColor:WidgetStatePropertyAll(Color(0xff142129)),
+              surfaceTintColor:WidgetStatePropertyAll(Colors.transparent),
+              shape:WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius:BorderRadius.all(Radius.circular(14)))),
+              padding:WidgetStatePropertyAll(EdgeInsets.all(6)),
+            ),
             menuChildren: [
               animated(
                 MenuItemButton(

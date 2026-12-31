@@ -8,13 +8,9 @@ import 'pear_backdrop.dart';
 /// route), so a plain fade would show the old page's content through the new
 /// one. The route therefore brings its own backdrop copy, which fades in over
 /// the first third of the motion and hides the old page quickly. The page
-/// content then fades in while rising a few pixels and settling from a hair
-/// smaller than full size (easeOutCubic, 280ms). On the way back the content
-/// leaves first and the backdrop last, on quick easeInQuad curves (170ms), so
-/// the two pages never overlap.
-///
-/// Fade, slide and scale are compositor transforms, so the motion costs no
-/// relayout.
+/// content fades at its final position and size so headers and controls
+/// stay aligned throughout navigation. On exit the captured page fades
+/// before the backdrop, keeping playback and lyrics off the repaint path.
 class PearPageRoute<T> extends PageRoute<T> {
   final WidgetBuilder builder;
 
@@ -66,6 +62,7 @@ class PearPageRoute<T> extends PageRoute<T> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
     final cover = _coverAnim ??= CurvedAnimation(
       parent: animation,
       curve: const Interval(0, 0.35, curve: Curves.easeOut),
@@ -90,16 +87,7 @@ class PearPageRoute<T> extends PageRoute<T> {
         ),
         FadeTransition(
           opacity: content,
-          child: SlideTransition(
-            position: Tween<Offset>(
-              begin: const Offset(0, 0.025),
-              end: Offset.zero,
-            ).animate(content),
-            child: ScaleTransition(
-              scale: Tween<double>(begin: 0.97, end: 1).animate(content),
-              child: _StillWhileLeaving(animation: animation, child: child),
-            ),
-          ),
+          child: _StillWhileLeaving(animation: animation, child: child),
         ),
       ],
     );

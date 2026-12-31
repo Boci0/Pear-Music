@@ -67,7 +67,9 @@ class _TheaterViewState extends State<TheaterView> {
   ) {
     final song = player.currentSong!;
     final accent = ArtworkPalette.dominantSync(song);
-    final showVideo = context.watch<VideoService?>()?.showingFor(song) ?? false;
+    final video = context.watch<VideoService?>();
+    final showVideo = video?.showingFor(song) ?? false;
+    final canVideo = video?.canOffer(song) ?? false;
     final muted = Colors.white.withValues(alpha: 0.55);
     return Column(
       key: const ValueKey('theater_view'),
@@ -79,72 +81,101 @@ class _TheaterViewState extends State<TheaterView> {
               Expanded(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(32, 20, 32, 16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 320),
-                          child: PlayerViewTabs(
-                            song: song,
-                            accent: accent,
-                            lyrics: false,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      Expanded(
-                        child: LayoutBuilder(
-                          builder: (context, c) => Center(
-                            child: showVideo
-                                ? PlayerVideoView(
-                                    accent: accent,
-                                    maxWidth: c.maxWidth,
-                                    maxHeight: c.maxHeight,
-                                  )
-                                : PlayerArtworkHero(
-                                    song: song,
-                                    size: math.max(
-                                      80,
-                                      math.min(c.maxWidth, c.maxHeight),
+                  child: LayoutBuilder(
+                    builder: (context, box) {
+                      // Keep the title and actions with the cover even with
+                      // lyrics hidden. A video can use the entire stage.
+                      final width = showVideo
+                          ? box.maxWidth
+                          : math.min(
+                              box.maxWidth,
+                              math.max(
+                                400.0,
+                                box.maxHeight - (canVideo ? 136 : 80),
+                              ),
+                            );
+                      return Center(
+                        child: SizedBox(
+                          width: width,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (canVideo) ...[
+                                Center(
+                                  child: ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 320,
                                     ),
-                                    artwork: ArtworkPalette.cachedBytes(song),
-                                    accent: accent,
-                                    viewButtons: false,
+                                    child: PlayerViewTabs(
+                                      song: song,
+                                      accent: accent,
+                                      lyrics: false,
+                                    ),
                                   ),
+                                ),
+                                const SizedBox(height: 16),
+                              ],
+                              Expanded(
+                                child: LayoutBuilder(
+                                  builder: (context, c) => Center(
+                                    child: showVideo
+                                        ? PlayerVideoView(
+                                            accent: accent,
+                                            maxWidth: c.maxWidth,
+                                            maxHeight: c.maxHeight,
+                                          )
+                                        : PlayerArtworkHero(
+                                            song: song,
+                                            size: math.max(
+                                              80,
+                                              math.min(c.maxWidth, c.maxHeight),
+                                            ),
+                                            artwork: ArtworkPalette.cachedBytes(
+                                              song,
+                                            ),
+                                            accent: accent,
+                                            viewButtons: false,
+                                          ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: [
+                                  Expanded(
+                                    child: StageSongInfo(
+                                      song: song,
+                                      accent: accent,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  StageToolIcon(
+                                    key: const ValueKey('theater_lyrics'),
+                                    icon: Icons.lyrics_outlined,
+                                    tooltip: _lyrics
+                                        ? 'Hide lyrics (L)'
+                                        : 'Show lyrics (L)',
+                                    active: _lyrics,
+                                    onTap: _toggleLyrics,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  TactileIconButton(
+                                    key: const ValueKey('theater_close'),
+                                    tooltip: 'Leave Theater (Esc)',
+                                    icon: Icon(
+                                      Icons.close_fullscreen_rounded,
+                                      color: muted,
+                                    ),
+                                    onPressed: widget.onClose,
+                                  ),
+                                ],
+                              ),
+                            ],
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 16),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Expanded(
-                            child: StageSongInfo(song: song, accent: accent),
-                          ),
-                          const SizedBox(width: 12),
-                          StageToolIcon(
-                            key: const ValueKey('theater_lyrics'),
-                            icon: Icons.lyrics_outlined,
-                            tooltip: _lyrics
-                                ? 'Hide lyrics (L)'
-                                : 'Show lyrics (L)',
-                            active: _lyrics,
-                            onTap: _toggleLyrics,
-                          ),
-                          const SizedBox(width: 4),
-                          TactileIconButton(
-                            key: const ValueKey('theater_close'),
-                            tooltip: 'Leave Theater (Esc)',
-                            icon: Icon(
-                              Icons.close_fullscreen_rounded,
-                              color: muted,
-                            ),
-                            onPressed: widget.onClose,
-                          ),
-                        ],
-                      ),
-                    ],
+                      );
+                    },
                   ),
                 ),
               ),
@@ -167,12 +198,7 @@ class _TheaterViewState extends State<TheaterView> {
         // The controls along the bottom edge.
         Container(
           padding: const EdgeInsets.fromLTRB(16, 6, 24, 6),
-          decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.surfaceContainerLow,
-            border: Border(
-              top: BorderSide(color: Colors.white.withValues(alpha: 0.10)),
-            ),
-          ),
+          color: Theme.of(context).colorScheme.surfaceContainerLow,
           child: Row(
             children: [
               SizedBox(

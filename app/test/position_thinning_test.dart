@@ -24,6 +24,62 @@ void main() {
 
   Duration ms(int v) => Duration(milliseconds: v);
 
+  testWidgets('background checks slow only between transport events',
+      (tester) async {
+    final events = StreamController<int>.broadcast();
+    var playing = true;
+    var safe = true;
+    var reads = 0;
+    final clock = PlaybackPositionClock(
+      events: events.stream,
+      position: () => ms(++reads),
+      playing: () => playing,
+      canCoast: (_) => safe,
+    );
+    final seen = <Duration>[];
+    final sub = clock.stream.listen(seen.add);
+    events.add(0);
+    await tester.pump();
+    await tester.pump(ms(250));
+    expect(reads, 2);
+
+    clock.background = true;
+    await tester.pump(ms(1999));
+    expect(reads, 3);
+    await tester.pump(ms(1));
+    expect(reads, 4);
+
+    // Seeking into the transition window cancels the pending two-second tick.
+    safe = false;
+    events.add(1);
+    await tester.pump();
+    expect(seen.last, ms(5));
+    await tester.pump(ms(250));
+    expect(reads, 6);
+
+    playing = false;
+    events.add(2);
+    await tester.pump();
+    await tester.pump(ms(4000));
+    expect(reads, 7);
+
+    safe = true;
+    playing = true;
+    events.add(3);
+    await tester.pump();
+    clock.background = false;
+    await tester.pump();
+    expect(seen.last, ms(9));
+    await tester.pump(ms(250));
+    expect(reads, 10);
+    clock.dispose();
+    await tester.pump(ms(3000));
+    expect(reads, 10);
+    unawaited(sub.cancel());
+    unawaited(events.close());
+    await tester.pump();
+  });
+
   test('playback at 15 updates a second comes out once a second', () async {
     // Ten seconds of playback reported every ~66 ms.
     final input = [for (var t = 0; t <= 10000; t += 66) ms(t)];

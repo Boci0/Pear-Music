@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../services/ambient_ticker.dart';
 import '../services/live_hls_proxy.dart';
 import '../services/player_service.dart';
 import 'live_badge.dart';
@@ -36,21 +37,41 @@ class LiveSeekBar extends StatefulWidget {
 class _LiveSeekBarState extends State<LiveSeekBar> {
   /// Slider value (seconds from the oldest audio) while a drag is going on.
   double? _drag;
-  Timer? _tick;
+  void _tick(Duration _) {
+    if (mounted && !widget.player.playing) setState(() {});
+  }
+
+  void _syncClock() {
+    if (widget.player.playing) {
+      AmbientTicker.seconds.removeListener(_tick);
+    } else {
+      AmbientTicker.seconds.addListener(_tick);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant LiveSeekBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.player != widget.player) {
+      oldWidget.player.removeListener(_syncClock);
+      widget.player.addListener(_syncClock);
+      _syncClock();
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     // A paused stream falls behind the edge a second at a time; while playing
     // nothing moves, so nothing is redrawn.
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && !widget.player.playing) setState(() {});
-    });
+    widget.player.addListener(_syncClock);
+    _syncClock();
   }
 
   @override
   void dispose() {
-    _tick?.cancel();
+    widget.player.removeListener(_syncClock);
+    AmbientTicker.seconds.removeListener(_tick);
     super.dispose();
   }
 

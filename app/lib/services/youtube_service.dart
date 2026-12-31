@@ -10,11 +10,13 @@ import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:peerm_ytdlp/peerm_ytdlp.dart';
 
 import '../models/song.dart';
 import 'artwork_service.dart';
 import 'backup_audio_engine.dart';
 import 'debug_log.dart';
+import 'external_source_service.dart';
 import 'http_client_factory.dart';
 import 'library_service.dart';
 import 'ytdlp_bundle.dart';
@@ -34,14 +36,24 @@ typedef YoutubeProgressCallback = void Function(
 /// Mutable abort flag threaded through a rip so the UI can cancel an in-flight
 /// download (e.g. the "Add from link" dialog's Cancel button).
 class DownloadCancellation {
-  bool _cancelled = false;
-  final Completer<void> _done = Completer<void>();
-  bool get isCancelled => _cancelled;
-  Future<void> get whenCancelled => _done.future;
-  void cancel() {
-    if (_cancelled) return;
-    _cancelled = true;
-    if (!_done.isCompleted) _done.complete();
+  final _cancelled = ValueNotifier(false);
+  bool get isCancelled => _cancelled.value;
+
+  void cancel() => _cancelled.value = true;
+
+  void throwIfCancelled() {
+    if (isCancelled) throw DownloadCancelledException();
+  }
+
+  /// Detach when the process exits. Cancellation may have happened while
+  /// starting it, before the caller had a process ID to stop.
+  VoidCallback onCancel(VoidCallback stop) {
+    if (isCancelled) {
+      stop();
+      return () {};
+    }
+    _cancelled.addListener(stop);
+    return () => _cancelled.removeListener(stop);
   }
 }
 
@@ -960,6 +972,7 @@ class YoutubeService {
     DownloadCancellation? cancel,
     int? videoHeight,
   }) async {
+    cancel?.throwIfCancelled();
     var bin = await ytDlpPath();
     bin ??= await ensureYtDlpAvailable(onStatus: onStatus);
     if (bin == null) {
@@ -969,28 +982,14 @@ class YoutubeService {
     }
     final finalBin = bin;
     Directory? tempDir;
-    Process? activeRipProcess;
     try {
       onStatus?.call('Starting yt-dlp…');
       tempDir = await Directory.systemTemp.createTemp('peerm-ytdlp-');
       final outTemplate = '${tempDir.path}${Platform.pathSeparator}'
           '%(title).80B [%(id)s].%(ext)s';
 
-      if (cancel != null) {
-        // One listener for the whole rip. A listener registered per attempt
-        // outlived its process, so a cancel late in an import could send
-        // `taskkill` to a pid Windows had already reused for another process.
-        unawaited(cancel.whenCancelled.then((_) {
-          final running = activeRipProcess;
-          if (running != null) killProcessTree(running.pid);
-        }));
-      }
-
       Future<int> runDownloadWithArgs(List<String> extraArgs) async {
-        if (cancel?.isCancelled ?? false) {
-          // Cancelled between the two attempts: do not start another process.
-          throw DownloadCancelledException();
-        }
+        cancel?.throwIfCancelled();
         final isAndroid = !kIsWeb && Platform.isAndroid;
         final formatArg = videoHeight != null
             ? videoDownloadFormat(videoHeight)
@@ -1018,7 +1017,7 @@ class YoutubeService {
           url,
         ];
         final proc = await Process.start(finalBin, args);
-        activeRipProcess = proc;
+        final detach = cancel?.onCancel(() => killProcessTree(proc.pid));
         final outBuf = StringBuffer();
         final errBuf = StringBuffer();
         // Progress lines ([download] NN% of XMiB) arrive on stdout; stderr
@@ -1044,15 +1043,11 @@ class YoutubeService {
           killProcessTree(proc.pid);
           rethrow;
         } finally {
-          // The process is gone: a later cancel must not aim a taskkill at a
-          // pid that may already belong to something else.
-          if (identical(activeRipProcess, proc)) activeRipProcess = null;
+          detach?.call();
           await outSub.cancel();
           await errSub.cancel();
         }
-        if (cancel?.isCancelled ?? false) {
-          throw DownloadCancelledException();
-        }
+        cancel?.throwIfCancelled();
         if (exit != 0) {
           final lines = errBuf.toString().trim().split('\n');
           final tail = lines.length > 4
@@ -1086,39 +1081,14 @@ class YoutubeService {
         throw Exception('yt-dlp failed (exit $exitCode).');
       }
 
-      onStatus?.call('Finding audio file…');
-      File? audioFile;
-      String? thumbPath;
-      for (final f in tempDir.listSync().whereType<File>()) {
-        final ext = p.extension(f.path).toLowerCase();
-        if (_audioExts.contains(ext) && !isUnjoinedPart(f.path)) {
-          audioFile ??= f;
-        } else if (_imgExts.contains(ext)) {
-          thumbPath ??= f.path;
-        }
-      }
-      if (audioFile == null) {
-        throw Exception('yt-dlp did not produce an audio file.');
-      }
-
-      String? artwork = preferredArtwork;
-      if (artwork == null && thumbPath != null) {
-        try {
-          artwork =
-              await downscaleToBase64Async(await File(thumbPath).readAsBytes());
-        } catch (_) {
-          // Artwork optional — fall back to the gradient.
-        }
-      }
-
-      onStatus?.call('Adding to library…');
-      final base = p.basenameWithoutExtension(audioFile.path);
-      final title = sanitizeTitle(base);
-      return await library.addScrapedFile(
-        audioFile,
-        title: title,
-        artwork: artwork,
+      return await _addDownloadedFile(
+        library,
+        tempDir,
+        url,
+        preferredArtwork: preferredArtwork,
         artist: artist,
+        onStatus: onStatus,
+        cancel: cancel,
       );
     } on TimeoutException {
       throw Exception('yt-dlp timed out. Try again later.');
@@ -1154,6 +1124,8 @@ class YoutubeService {
   };
   static const _imgExts = {'.jpg', '.jpeg', '.png', '.webp'};
 
+  static final _downloadEvents = ytDlpProgressEvents.receiveBroadcastStream();
+
   /// Rip [url] with the yt-dlp engine bundled inside the APK (Android, via
   /// `youtubedl-android`). This is the phone's reliable downloader: yt-dlp
   /// authenticates with cookies, so it is far less likely to be throttled, and
@@ -1171,13 +1143,13 @@ class YoutubeService {
     if (!isEmbeddedYtDlpSupported) {
       throw Exception('Embedded yt-dlp is only available on Android.');
     }
-    const channel = MethodChannel('peerm/ytdlp');
-    const events = EventChannel('peerm/ytdlp/progress');
+    const channel = ytDlpChannel;
 
     Directory? tempDir;
     StreamSubscription<dynamic>? progressSub;
     try {
       onStatus?.call('Starting yt-dlp…');
+      cancel?.throwIfCancelled();
       // The first init refreshes the bundled yt-dlp from the stable channel
       // (~15 MB), so allow up to 2 minutes for it.
       final version = await channel
@@ -1186,26 +1158,29 @@ class YoutubeService {
       debugPrint('[pearmusic] embedded yt-dlp ready: $version');
 
       tempDir = await Directory.systemTemp.createTemp('peerm-ytdlp-');
-      final processId = 'peerm-dl-${DateTime.now().millisecondsSinceEpoch}';
+      cancel?.throwIfCancelled();
+      final processId = p.basename(tempDir.path);
 
       // Progress lines stream in on the events channel; parse the
       // `[download] NN% of XXMiB` lines into the byte-based callback the link
       // dialog already understands.
-      progressSub = events.receiveBroadcastStream().listen((event) {
+      progressSub = _downloadEvents.listen((event) {
+        if (event is Map && event['processId'] != processId) return;
         final line = (event is Map)
             ? (event['line'] as String? ?? '')
             : event.toString();
         _parseYtDlpProgress(line, onProgress);
       });
 
-      if (cancel != null) {
-        unawaited(cancel.whenCancelled.then((_) async {
-          try {
-            await channel.invokeMethod('cancel', {'processId': processId});
-          } catch (_) {}
-        }));
+      Future<void> stopDownload() async {
+        try {
+          await channel.invokeMethod('cancel', {'processId': processId});
+        } catch (_) {
+          // The native worker may already have exited.
+        }
       }
 
+      final detach = cancel?.onCancel(() => unawaited(stopDownload()));
       try {
         await channel
             .invokeMethod(
@@ -1217,53 +1192,25 @@ class YoutubeService {
               },
             )
             .timeout(const Duration(minutes: 7));
+      } on TimeoutException {
+        unawaited(stopDownload());
+        rethrow;
       } on PlatformException catch (e) {
-        if (cancel?.isCancelled ?? false) {
-          throw DownloadCancelledException();
-        }
+        cancel?.throwIfCancelled();
         debugPrint(
             '[pearmusic] embedded yt-dlp download error: ${e.code}: ${e.message}');
         throw Exception(e.message ?? 'yt-dlp failed.');
+      } finally {
+        detach?.call();
       }
-      if (cancel?.isCancelled ?? false) {
-        throw DownloadCancelledException();
-      }
-
-      onStatus?.call('Finding audio file…');
-      File? audioFile;
-      String? thumbPath;
-      for (final f in tempDir.listSync().whereType<File>()) {
-        final ext = p.extension(f.path).toLowerCase();
-        if (_audioExts.contains(ext) && !isUnjoinedPart(f.path)) {
-          audioFile ??= f;
-        } else if (_imgExts.contains(ext)) {
-          thumbPath ??= f.path;
-        }
-      }
-      if (audioFile == null) {
-        debugPrint('[pearmusic] no audio file in ${tempDir.path}: '
-            '${tempDir.listSync().map((e) => p.basename(e.path)).join(', ')}');
-        throw Exception('yt-dlp did not produce an audio file.');
-      }
-
-      String? artwork = preferredArtwork;
-      if (artwork == null && thumbPath != null) {
-        try {
-          artwork =
-              await downscaleToBase64Async(await File(thumbPath).readAsBytes());
-        } catch (_) {
-          // Artwork optional — fall back to the gradient.
-        }
-      }
-
-      onStatus?.call('Adding to library…');
-      final base = p.basenameWithoutExtension(audioFile.path);
-      final title = sanitizeTitle(base);
-      return await library.addScrapedFile(
-        audioFile,
-        title: title,
-        artwork: artwork,
+      return await _addDownloadedFile(
+        library,
+        tempDir,
+        url,
+        preferredArtwork: preferredArtwork,
         artist: artist,
+        onStatus: onStatus,
+        cancel: cancel,
       );
     } on TimeoutException {
       throw Exception('yt-dlp timed out. Try again later.');
@@ -1273,6 +1220,56 @@ class YoutubeService {
         await tempDir?.delete(recursive: true);
       } catch (_) {}
     }
+  }
+
+  Future<Song?> _addDownloadedFile(
+    LibraryService library,
+    Directory tempDir,
+    String url, {
+    String? preferredArtwork,
+    String? artist,
+    YoutubeStatusCallback? onStatus,
+    DownloadCancellation? cancel,
+  }) async {
+    cancel?.throwIfCancelled();
+    onStatus?.call('Finding audio file…');
+    File? audioFile;
+    String? thumbPath;
+    for (final f in tempDir.listSync().whereType<File>()) {
+      final ext = p.extension(f.path).toLowerCase();
+      if (_audioExts.contains(ext) && !isUnjoinedPart(f.path)) {
+        audioFile ??= f;
+      } else if (_imgExts.contains(ext)) {
+        thumbPath ??= f.path;
+      }
+    }
+    if (audioFile == null) {
+      debugPrint('[pearmusic] no audio file in ${tempDir.path}: '
+          '${tempDir.listSync().map((e) => p.basename(e.path)).join(', ')}');
+      throw Exception('yt-dlp did not produce an audio file.');
+    }
+
+    String? artwork = preferredArtwork;
+    if (artwork == null && thumbPath != null) {
+      try {
+        artwork =
+            await downscaleToBase64Async(await File(thumbPath).readAsBytes());
+      } catch (_) {
+        // Artwork optional — fall back to the gradient.
+      }
+    }
+
+    onStatus?.call('Adding to library…');
+    cancel?.throwIfCancelled();
+    final base = p.basenameWithoutExtension(audioFile.path);
+    final title = sanitizeTitle(base);
+    return await library.addScrapedFile(
+      audioFile,
+      externalTrackId: ExternalSourceService.registeredIdForUrl(url),
+      title: title,
+      artwork: artwork,
+      artist: artist,
+    );
   }
 
   /// Clean up video title noise like `(Official Video)`, `[Official Music Video]`,

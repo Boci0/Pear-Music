@@ -143,45 +143,29 @@ class LibraryService extends ChangeNotifier {
   Future<void> init() async {
     final support = debugBaseDirectory ?? await getApplicationSupportDirectory();
     _libraryDir = Directory(p.join(support.path, 'library'));
-    await _libraryDir!.create(recursive: true);
     final incomingDir = Directory(p.join(_libraryDir!.path, '_incoming'));
+    // Recursive creation includes the library itself.
     await incomingDir.create(recursive: true);
-    try {
-      if (await incomingDir.exists()) {
-        await for (final entity in incomingDir.list(followLinks: false)) {
-          if (entity is File && entity.path.endsWith('.part')) {
-            try {
-              await entity.delete();
-            } catch (_) {}
-          }
-        }
-      }
-    } catch (_) {}
     _indexFile = File(p.join(support.path, 'index.json'));
     _playlistsFile = File(p.join(support.path, 'playlists.json'));
-    await _loadIndex();
-    await _loadPlaylists();
-    // One-time disk verification to seed the existence cache.
-    // Single-pass directory listing gathers all files in one OS call instead of
-    // doing hundreds/thousands of individual File.exists() calls.
-    final existingFileNames = <String>{};
-    var listedAll = false;
-    try {
-      if (await _libraryDir!.exists()) {
-        await for (final entity in _libraryDir!.list(followLinks: false)) {
-          if (entity is File) {
-            try {
-              if (await entity.length() > 0) {
-                existingFileNames.add(p.basename(entity.path));
-              }
-            } catch (_) {}
-          }
-        }
-        listedAll = true;
-      }
-    } catch (e) {
-      debugPrint('[library] could not list the library folder: $e');
+    // Windows and Android can enumerate the audio files while the index worker decodes
+    // embedded covers. Join all reads before reconciling songs and playlists.
+    final (Set<String>, bool) scan;
+    if (Platform.isWindows || Platform.isAndroid) {
+      final results = await (
+        _scanLibraryFiles(),
+        _loadIndex(),
+        _loadPlaylists(),
+        _cleanIncoming(incomingDir),
+      ).wait;
+      scan = results.$1;
+    } else {
+      await _cleanIncoming(incomingDir);
+      await _loadIndex();
+      await _loadPlaylists();
+      scan = await _scanLibraryFiles();
     }
+    final (existingFileNames, listedAll) = scan;
 
     final missingSongIds = <String>[];
     for (final s in _songs) {
@@ -216,28 +200,65 @@ class LibraryService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Scans for and removes any songs whose audio files have been deleted from disk outside the app.
-  Future<int> pruneMissingSongs() async {
-    if (_libraryDir == null || !await _libraryDir!.exists()) return 0;
-    final nonEmptyFiles = <String>{};
+  Future<void> _cleanIncoming(Directory incomingDir) async {
     try {
-      await for (final entity in _libraryDir!.list(followLinks: false)) {
-        if (entity is File) {
-          final stat = await entity.stat();
-          if (stat.size > 0) {
-            nonEmptyFiles.add(p.basename(entity.path));
+      if (await incomingDir.exists()) {
+        await for (final entity in incomingDir.list(followLinks: false)) {
+          if (entity is File && entity.path.endsWith('.part')) {
+            try {
+              await entity.delete();
+            } catch (_) {}
           }
         }
       }
-    } catch (_) {
-      return 0;
-    }
-    final missingIds = <String>[];
-    for (final song in _songs) {
-      if (!nonEmptyFiles.contains(song.fileName)) {
-        missingIds.add(song.id);
+    } catch (_) {}
+  }
+
+  Future<(Set<String>, bool)> _scanLibraryFiles() {
+    final path = _libraryDir!.path;
+    // Windows can check each directory batch in a worker without sending
+    // an asynchronous metadata request through the UI isolate for every file.
+    if (Platform.isWindows) return compute(_scanDirectory, path);
+    return _scanDirectory(path);
+  }
+
+  static Future<(Set<String>, bool)> _scanDirectory(String path) async {
+    final names = <String>{};
+    var complete = true;
+    try {
+      await for (final entity in Directory(path).list(followLinks: false)) {
+        if (entity is! File) continue;
+        try {
+          final size = Platform.isWindows
+              ? entity.lengthSync()
+              : await entity.length();
+          if (size > 0) names.add(p.basename(entity.path));
+        } on FileSystemException {
+          // Keep checking other files, but never prune after a sharing error.
+          complete = false;
+        }
       }
+    } catch (e) {
+      debugPrint('[library] could not list the library folder: $e');
+      complete = false;
     }
+    return (names, complete);
+  }
+
+  /// Scans for and removes any songs whose audio files have been deleted from disk outside the app.
+  Future<int> pruneMissingSongs() async {
+    if (_libraryDir == null || _songs.isEmpty) return 0;
+    // A download may finish while the worker is listing files. Only prune
+    // entries that were already present and have not since been replaced.
+    final candidates = List<Song>.of(_songs, growable: false);
+    final (nonEmptyFiles, complete) = await _scanLibraryFiles();
+    if (!complete) return 0;
+    final missingIds = <String>[
+      for (final song in candidates)
+        if (!nonEmptyFiles.contains(song.fileName) &&
+            identical(findById(song.id), song))
+          song.id,
+    ];
     if (missingIds.isNotEmpty) {
       await removeSongs(missingIds);
     }
@@ -965,6 +986,7 @@ class LibraryService extends ChangeNotifier {
   Future<Song?> addScrapedFile(
     File file, {
     required String title,
+    String? externalTrackId,
     String? artwork,
     String? artist,
   }) async {
@@ -977,7 +999,8 @@ class LibraryService extends ChangeNotifier {
         p.extension(file.path).isEmpty ? '.mp3' : p.extension(file.path);
     final m = RegExp(r'\[([a-zA-Z0-9_-]{11})\]').firstMatch(file.path);
     final rawBase = p.basenameWithoutExtension(file.path);
-    final videoId = m?.group(1) ??
+    final videoId = _extractExternalTrackId(externalTrackId ?? '') ??
+        m?.group(1) ??
         (rawBase.length == 11 && RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(rawBase)
             ? rawBase
             : _extractExternalTrackId(rawBase) ??

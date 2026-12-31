@@ -35,6 +35,72 @@ void main() {
     }
   });
 
+  testWidgets('interactive preview keeps the production installer separate', (tester) async {
+    UpdateService.interactivePreview = true;
+    addTearDown(() => UpdateService.interactivePreview = false);
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final context = tester.element(find.byType(Scaffold));
+    await UpdateService.checkForUpdates(context, quiet: true);
+    await tester.pump();
+    expect(find.byType(SnackBar), findsNothing);
+    await UpdateService.checkForUpdates(context);
+    await tester.pumpAndSettle();
+    expect(find.text('Pear Preview updates are installed manually.'), findsOneWidget);
+    expect(find.byType(UpdatePanel), findsNothing);
+  });
+
+  testWidgets('Android retries installer errors and rechecks the saved APK', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    const channel = MethodChannel('peerm/ytdlp');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var attempts = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'canRequestPackageInstalls') return true;
+      if (call.method == 'installApk') {
+        attempts++;
+        throw PlatformException(code: 'installer_error');
+      }
+      fail('Unexpected native call: ${call.method}');
+    });
+    try {
+      final apk = File('${tempDir.path}/PearMusic-update.apk')..writeAsStringSync('fixture');
+      final hash = await tester.runAsync(() => UpdateService.computeFileSha256(apk));
+      final info = UpdateInfo(
+        hasUpdate: true,
+        currentVersion: '1',
+        latestVersion: '2',
+        releaseNotes: '',
+        htmlUrl: 'https://example.com',
+        apkUrl: 'https://example.com/test.apk',
+        verified: true,
+        sha256ByName: {'test.apk': hash!},
+      );
+      await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+      unawaited(UpdateService.showUpdateDialogFor(tester.element(find.byType(Scaffold)), info));
+      Future<void> waitFor(String label) async {
+        await tester.pumpAndSettle();
+        for (var i = 0; i < 80 && find.text(label).evaluate().isEmpty; i++) {
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
+          await tester.pump();
+        }
+        expect(find.text(label), findsOneWidget);
+      }
+      await waitFor('Install Update');
+      await tester.tap(find.text('Install Update'));
+      await waitFor('Installation interrupted');
+      expect(attempts, 1);
+      apk.writeAsStringSync('replaced');
+      await tester.tap(find.text('Retry'));
+      await waitFor('The saved update could not be verified. Download it again.');
+      expect(attempts, 1);
+      expect(find.text('Ready to install'), findsNothing);
+      expect(find.text('Retry'), findsOneWidget);
+    } finally {
+      messenger.setMockMethodCallHandler(channel, null);
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
   testWidgets(
     'Windows updater dialog shows error, Retry, and Open release page on download failure',
     (tester) async {

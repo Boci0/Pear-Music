@@ -131,15 +131,12 @@ class _ResourceOverlayState extends State<ResourceOverlay> {
                       vertical: 6,
                     ),
                     decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.78),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.16),
-                      ),
+                      gradient:const LinearGradient(colors:[Color(0xf51a3740),Color(0xf5111826)]),
+                      borderRadius: BorderRadius.circular(13),
                     ),
                     child: DefaultTextStyle(
-                      style: const TextStyle(
-                        fontSize: 11,
+                      style: TextStyle(
+                        fontFamily: Theme.of(context).platform==TargetPlatform.android?"Roboto":"Segoe UI",fontSize: 11,
                         height: 1.32,
                         fontWeight: FontWeight.w600,
                         color: Colors.white,

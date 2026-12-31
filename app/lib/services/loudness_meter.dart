@@ -389,6 +389,33 @@ class _WavFormat {
 }
 
 /// K-weighting filters and 100 ms energy bins for every channel.
+/// Uses exactly the same filters, gates, silence bins and onset detector as
+/// the file reader. Only an uninterrupted end-of-stream can finalize a span.
+class PlaybackPcmMeter {
+  final int rate;
+  final int channels;
+  final _Accumulator _meter;
+  int _frames = 0;
+  int _next = 10;
+  PlaybackPcmMeter(this.rate, this.channels)
+      : _meter = _Accumulator(channels, rate, rate * 1200);
+
+  double? add(Uint8List pcm) {
+    if (pcm.length % (channels * 2) != 0) throw const FormatException('Partial frame');
+    _frames += pcm.length ~/ (channels * 2);
+    if (_frames > rate * 1200) throw const FormatException('Recording too long');
+    final data = ByteData.sublistView(pcm);
+    for (var i = 0; i < pcm.length; i += 2) {
+      _meter.add(data.getInt16(i, Endian.little) / 32768.0);
+    }
+    if (_frames < rate * _next) return null;
+    _next += 15;
+    return _meter.integrated();
+  }
+
+  LoudnessAnalysis? finish() => _meter.analysis();
+}
+
 class _Accumulator {
   final int channels;
   final int _subBlockFrames;

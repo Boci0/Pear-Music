@@ -21,7 +21,7 @@ void main() {
     );
 
     expect(find.text('Unable to display this item'), findsOneWidget);
-    expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
   });
 
   testWidgets('PearMusicBootstrapErrorApp displays error message and invokes retry callback', (tester) async {

@@ -1,4 +1,3 @@
-
 import '../widgets/pear_empty_state.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -12,6 +11,7 @@ import '../services/video_service.dart';
 import 'home_shell.dart';
 import '../widgets/pear_app_bar.dart';
 import '../widgets/player/player_artwork.dart';
+import '../widgets/player/player_preview.dart';
 import '../widgets/player/player_desktop_body.dart';
 import '../widgets/player/player_landscape_body.dart';
 import '../widgets/player/player_stage_body.dart';
@@ -97,6 +97,21 @@ class _PlayerScreenState extends State<PlayerScreen> {
   @override
   void initState() {
     super.initState();
+    final preview = PlayerPreview.of(context);
+    if (preview != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (preview.queue && _sheetController.isAttached) {
+          _sheetController.jumpTo(_sheetController.expandedSize);
+        }
+        if (preview.lyrics) {
+          // The outgoing player clears this shared flag in a microtask.
+          Future.microtask(() {
+            if (mounted) PlayerArtwork.showLyricsNotifier.value = true;
+          });
+        }
+      });
+    }
     _video = context.read<VideoService?>();
     ArtworkPalette.paletteNotifier.addListener(_onPaletteUpdated);
   }
@@ -146,7 +161,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
         // Landscape phones are short, so the modal takes 90% of height; if the
         // device rotates to portrait before the handoff closes this modal, keep
         // it capped at portrait's 50% sheet height so it never jumps too high.
-        final fraction = media.orientation == Orientation.portrait ? 0.50 : 0.90;
+        final fraction = media.orientation == Orientation.portrait
+            ? 0.50
+            : 0.90;
         return SizedBox(
           height: media.size.height * fraction,
           child: Padding(
@@ -189,8 +206,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final player = context.read<PlayerService>();
     final controller = context.read<AppController>();
     final song = context.select<PlayerService, Song?>((p) => p.currentSong);
-    final duration = context.select<PlayerService, Duration>((p) => p.duration ?? Duration.zero);
-    final themePrimary = Theme.of(context).colorScheme.primary;
+    final duration = context.select<PlayerService, Duration>(
+      (p) => p.duration ?? Duration.zero,
+    );
+    final themePrimary = Theme.of(context).colorScheme.tertiary;
     _handOffToPaneIfWide(MediaQuery.sizeOf(context));
 
     if (song != null) {
@@ -198,9 +217,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
     final targetAccent = _accentColor ?? themePrimary;
 
-    final phoneDebug = PlayerScreen.debugPhoneLayout &&
-        MediaQuery.sizeOf(context).width < 900;
-    final isDesktopPlatform = !phoneDebug &&
+    final phoneDebug =
+        PlayerScreen.debugPhoneLayout && MediaQuery.sizeOf(context).width < 900;
+    final isDesktopPlatform =
+        !phoneDebug &&
         !kIsWeb &&
         (defaultTargetPlatform == TargetPlatform.windows ||
             defaultTargetPlatform == TargetPlatform.linux ||
@@ -233,9 +253,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
     // The stage body upright. A phone held sideways (under 500 dp tall) gets
     // its own split of it; car screens and tablets keep the classic landscape
     // body.
-    final sidewaysStage = landscape &&
-        !useQueuePanel &&
-        MediaQuery.sizeOf(context).height < 500;
+    final sidewaysStage =
+        landscape && !useQueuePanel && MediaQuery.sizeOf(context).height < 500;
     final stage = !landscape || sidewaysStage;
 
     void close() {
@@ -303,11 +322,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
         body: const PearEmptyState(
           icon: Icons.music_note_rounded,
           title: 'Nothing is playing',
-          message: 'Pick a song from your library, or find something new in Explore.',
+          message:
+              'Pick a song from your library, or find something new in Explore.',
         ),
       );
     }
-
 
     // Theme the player around the song's artwork: extract a dominant colour
     // (async, cached per song) and smoothly animate the accent when the track
@@ -334,24 +353,24 @@ class _PlayerScreenState extends State<PlayerScreen> {
         key: _scaffoldKey,
         backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         body: TweenAnimationBuilder<Color?>(
-          tween: ColorTween(
-            begin: targetAccent,
-            end: targetAccent,
-          ),
+          tween: ColorTween(begin: targetAccent, end: targetAccent),
           duration: const Duration(milliseconds: 450),
           curve: Curves.easeInOutCubic,
           builder: (context, animColor, child) {
             final activeAccent = animColor ?? targetAccent;
-            final washColor = ArtworkPalette.wash(activeAccent, lightness: 0.09);
+            final washColor = ArtworkPalette.wash(
+              activeAccent,
+              lightness: 0.09,
+            );
 
             return Container(
               decoration: BoxDecoration(
                 color: Theme.of(context).scaffoldBackgroundColor,
-                gradient: RadialGradient(
-                  center: const Alignment(0, -0.35),
-                  radius: 1.25,
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
                   colors: [
-                    activeAccent.withValues(alpha: 0.22),
+                    activeAccent.withValues(alpha: 0.12),
                     washColor.withValues(alpha: 0.12),
                     Colors.transparent,
                   ],
@@ -387,7 +406,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
                               : landscape
                               ? Padding(
                                   padding: const EdgeInsets.symmetric(
-                                      horizontal: 24, vertical: 8),
+                                    horizontal: 24,
+                                    vertical: 8,
+                                  ),
                                   child: useQueuePanel
                                       ? PlayerDesktopBody(
                                           controller: controller,
@@ -395,11 +416,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                           song: song,
                                           duration: duration,
                                           accent: targetAccent,
-                                          panelWidth: (MediaQuery.sizeOf(
-                                                      context)
-                                                  .width *
-                                              0.28)
-                                              .clamp(340.0, 440.0),
+                                          panelWidth:
+                                              (MediaQuery.sizeOf(
+                                                        context,
+                                                      ).width *
+                                                      0.28)
+                                                  .clamp(340.0, 440.0),
                                         )
                                       : PlayerLandscapeBody(
                                           controller: controller,
@@ -412,7 +434,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                           compact: compactLandscape,
                                           onOpenQueue: phoneLandscape
                                               ? () => _openQueueSheet(
-                                                  player, targetAccent)
+                                                  player,
+                                                  targetAccent,
+                                                )
                                               : null,
                                         ),
                                 )
@@ -439,6 +463,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       listenable: _sheetController,
                       builder: (context, _) {
                         final progress = _sheetController.progress;
+                        if (progress == 0) return const SizedBox.shrink();
 
                         return IgnorePointer(
                           ignoring: progress <= 0.001,
@@ -446,7 +471,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
                             behavior: HitTestBehavior.opaque,
                             onTap: _sheetController.collapse,
                             child: Container(
-                              color: Colors.black.withValues(alpha: 0.55 * progress),
+                              color: Colors.black.withValues(
+                                alpha: 0.55 * progress,
+                              ),
                             ),
                           ),
                         );
@@ -463,16 +490,23 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     child: LayoutBuilder(
                       builder: (context, constraints) {
                         final totalHeight = MediaQuery.sizeOf(context).height;
-                        final bottomInset = MediaQuery.paddingOf(context).bottom;
+                        final bottomInset = MediaQuery.paddingOf(
+                          context,
+                        ).bottom;
                         final peekHeight = 62.0 + bottomInset;
-                        final minChildSize = (peekHeight / totalHeight).clamp(0.06, 0.22);
-                        final maxHeight = (totalHeight * 0.50).clamp(peekHeight, totalHeight * 0.50);
+                        final minChildSize = (peekHeight / totalHeight).clamp(
+                          0.06,
+                          0.22,
+                        );
+                        final maxHeight = (totalHeight * 0.50).clamp(
+                          peekHeight,
+                          totalHeight * 0.50,
+                        );
 
                         return RepaintBoundary(
                           child: Center(
                             child: ConstrainedBox(
-                              constraints:
-                                  const BoxConstraints(maxWidth: 760),
+                              constraints: const BoxConstraints(maxWidth: 760),
                               child: ExpandableQueueSheet(
                                 player: player,
                                 controller: controller,

@@ -5,14 +5,8 @@ import '../theme/tokens.dart';
 import 'artwork_palette.dart';
 import 'player_service.dart';
 
-/// App-wide theme that follows the currently-playing song's artwork colour.
-///
-/// The whole app (home, playlists, settings, player) stays dark but its colour
-/// scheme is re-seeded from a softened version of the current song's dominant
-/// colour, so the album art tints the entire UI without losing dark mode.
-///
-/// Rebuilds are cached per accent and only happen when the song (and thus its
-/// colour) actually changes, so there's no per-frame theme work.
+/// Browsing uses Pear green. The player and visualizer share the artwork
+/// colour in the tertiary slot without reseeding navigation on every song.
 class PlayerTheme extends ChangeNotifier {
   PlayerTheme(PlayerService player) : _player = player {
     _player.addListener(_onPlayerChanged);
@@ -21,7 +15,7 @@ class PlayerTheme extends ChangeNotifier {
   }
 
   final PlayerService _player;
-  ThemeData _theme = _build(ArtworkPalette.fallback);
+  ThemeData _theme = forArtwork(ArtworkPalette.fallback);
   ThemeData get theme => _theme;
 
   /// Song id whose colour is currently applied. Guards against re-resolving the
@@ -55,14 +49,14 @@ class PlayerTheme extends ChangeNotifier {
       surface: PearGlassTokens.canvas,
       surfaceDim: PearGlassTokens.canvas,
       surfaceBright: PearGlassTokens.raised,
-      surfaceContainerLowest: const Color(0xFF0B0B0B),
+      surfaceContainerLowest: const Color(0xFF06090A),
       surfaceContainerLow: PearGlassTokens.rail,
       surfaceContainer: surfaceDark,
       surfaceContainerHigh: surfaceHighlight,
       surfaceContainerHighest: PearGlassTokens.raised,
       surfaceTint: Colors.transparent,
       onSurface: const Color(0xFFF5F5F5),
-      onSurfaceVariant: const Color(0xFFB8B8B8),
+      onSurfaceVariant: const Color(0xFFB6C6C6),
       outline: const Color(0xFF919191),
       outlineVariant: const Color(0xFF454545),
     );
@@ -71,11 +65,11 @@ class PlayerTheme extends ChangeNotifier {
       useMaterial3: true,
       // Hover and press fills: plain enough to stay calm, strong enough that
       // every click visibly lands.
-      hoverColor: PearGlassTokens.hairlineTint.withValues(alpha: 0.05),
+      hoverColor: scheme.primary.withValues(alpha: 0.08),
       // Keyboard focus gets its own subtle fill (plus the Material focus
       // overlay on icon buttons) so tabbing through the desktop shell is
       // visible without being loud.
-      focusColor: PearGlassTokens.hairlineTint.withValues(alpha: 0.06),
+      focusColor: scheme.primary.withValues(alpha: 0.17),
       splashColor: scheme.primary.withValues(alpha: 0.12),
       highlightColor: PearGlassTokens.hairlineTint.withValues(alpha: 0.06),
       colorScheme: scheme,
@@ -347,13 +341,11 @@ class PlayerTheme extends ChangeNotifier {
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
-        backgroundColor: surfaceHighlight,
-        contentTextStyle: const TextStyle(color: Colors.white),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(PearGlassTokens.r(12)),
-          side: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
-        ),
+        backgroundColor:const Color(0xff183038),actionTextColor:scheme.primary,
+        contentTextStyle:const TextStyle(color:Colors.white,fontSize:14,height:1.35),
+        shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),
       ),
+      progressIndicatorTheme:ProgressIndicatorThemeData(color:scheme.primary,linearTrackColor:Colors.white12),
       bottomSheetTheme: BottomSheetThemeData(
         backgroundColor: surfaceDark,
         constraints: BoxConstraints(maxWidth: 640),
@@ -384,21 +376,18 @@ class PlayerTheme extends ChangeNotifier {
     );
   }
 
-  static ThemeData _build(Color accent) {
+  static final _base = ColorScheme.fromSeed(
+    seedColor: PearGlassTokens.brand,
+    brightness: Brightness.dark,
+  ).copyWith(primary: PearGlassTokens.brand, onPrimary: PearGlassTokens.canvas);
+
+  static ThemeData forArtwork(Color accent) {
     final cached = _cache[accent];
     if (cached != null) return cached;
-    var scheme = ColorScheme.fromSeed(
-      seedColor: accent,
-      brightness: Brightness.dark,
-    );
-    // The vivid accent exactly, with ink that reads on it (dark on bright
-    // colours, white on deep ones).
     final vivid = ArtworkPalette.vivid(accent);
-    scheme = scheme.copyWith(
-      primary: vivid,
-      onPrimary: vivid.computeLuminance() > 0.35
-          ? PearGlassTokens.rail
-          : Colors.white,
+    final scheme = _base.copyWith(
+      tertiary: vivid,
+      onTertiary: vivid.computeLuminance() > 0.35 ? PearGlassTokens.rail : Colors.white,
     );
     final built = buildFromScheme(scheme);
     // Bounded cache: evict the oldest accent so the cache can't grow without
@@ -427,11 +416,13 @@ class PlayerTheme extends ChangeNotifier {
     }
     _appliedSongId = id;
     if (song == null) {
-      // Nothing playing -> back to the default purple theme.
+      // Nothing playing -> back to the default accent.
       _apply(ArtworkPalette.fallback);
       return;
     }
-    ArtworkPalette.dominant(song).then(_apply);
+    ArtworkPalette.dominant(song).then((color) {
+      if (_appliedSongId == id) _apply(color);
+    });
   }
 
   /// Forces the theme to re-resolve from the current song. Called on app
@@ -442,7 +433,7 @@ class PlayerTheme extends ChangeNotifier {
   }
 
   void _apply(Color accent) {
-    final next = _build(accent);
+    final next = forArtwork(accent);
     if (!identical(next, _theme)) {
       _theme = next;
       notifyListeners();
@@ -451,6 +442,7 @@ class PlayerTheme extends ChangeNotifier {
 
   @override
   void dispose() {
+    _appliedSongId = null;
     _player.removeListener(_onPlayerChanged);
     ArtworkPalette.paletteNotifier.removeListener(_onPaletteUpdated);
     super.dispose();

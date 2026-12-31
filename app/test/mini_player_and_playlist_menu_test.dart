@@ -26,6 +26,9 @@ Song _createSong(String id, String title, {String? sourceDeviceId}) => Song(
     );
 
 class _FakePlayerVolumeService extends ChangeNotifier implements PlayerService {
+  @override
+  bool get switchingLocalTrack => false;
+
   double _volume = 0.5;
 
   @override
@@ -42,6 +45,19 @@ class _FakePlayerVolumeService extends ChangeNotifier implements PlayerService {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _InfoPlayer extends PlayerService {
+  _InfoPlayer() : super(LibraryService());
+
+  @override
+  StreamRouteType get currentRouteType => StreamRouteType.direct;
+
+  @override
+  int get lastTrackLoadMs => 183;
+
+  @override
+  String? get currentLoadedFormat => 'hls';
 }
 
 void main() {
@@ -309,6 +325,41 @@ void main() {
       expect(find.text('Online Album Artwork'), findsNothing);
     });
 
+    testWidgets('live track info shows diagnostics without file actions', (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final player = _InfoPlayer()
+        ..currentSong = Song(
+          id: 'stream_ext_url_example',
+          title: 'An unusually long live broadcast title for the small phone',
+          fileName: 'radio',
+          sourceDeviceId: 'stream',
+          isLive: true,
+          size: 0,
+          checksum: '',
+          addedAt: DateTime(2026),
+        );
+      await tester.pumpWidget(
+        ChangeNotifierProvider<PlayerService>.value(
+          value: player,
+          child: MaterialApp(
+            home: Scaffold(body: StreamQualityInfoButton(player: player)),
+          ),
+        ),
+      );
+      await tester.tap(find.byType(StreamQualityInfoButton));
+      await tester.pumpAndSettle();
+      for (final label in ['Live', 'HLS', '183 ms', 'Direct stream', 'Copy track ID']) {
+        expect(find.text(label), findsOneWidget);
+      }
+      expect(find.text('File size'), findsNothing);
+      expect(find.text('Copy path'), findsNothing);
+      expect(find.text('Open location'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      player.dispose();
+    });
+
     testWidgets('StreamQualityInfoButton renders simple icon and opens read-only info dialog', (tester) async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
@@ -344,8 +395,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Track info'), findsOneWidget);
-      expect(find.text('TRACK & FILE PROPERTIES'), findsOneWidget);
-      expect(find.text('STREAM & RESOLVER DIAGNOSTICS'), findsOneWidget);
+      expect(find.text('No track currently loaded.'), findsOneWidget);
+      expect(find.text('Copy path'), findsNothing);
     });
   });
 }

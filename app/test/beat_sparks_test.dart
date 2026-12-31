@@ -14,6 +14,9 @@ import 'package:peerm_app/theme/glass.dart';
 import 'package:peerm_app/widgets/beat_sparks.dart';
 
 class _FakePlayer extends ChangeNotifier implements PlayerService {
+  @override
+  bool get switchingLocalTrack => false;
+
   _FakePlayer({bool playing = true, Song? song})
     : _isPlaying = playing,
       _currentSong = song;
@@ -256,6 +259,15 @@ void main() {
       feed.targetBins.fillRange(0, feed.targetBins.length, 0.0);
       await pump(240);
       expect(state().debugActivity as double, 0.0);
+      final silence = List<double>.filled(64, 0);
+      for (var i = 0; i < 30; i++) {
+        feed.processFft(silence);
+      }
+      await pump(10);
+      expect(state().debugPolling, isFalse);
+      feed.processFft(List<double>.filled(64, 0.5));
+      await pump(4);
+      expect(state().debugActivity as double, greaterThan(0));
 
       await tester.pumpWidget(const SizedBox.shrink());
     },
@@ -332,6 +344,31 @@ void main() {
     expect(topBlue, greaterThan(180));
   });
 
+  test('palette and halftone share only the in-flight cover readback', () async {
+    final art = img.Image(width: 16, height: 16);
+    img.fill(art, color: img.ColorRgb8(180, 60, 20));
+    final bytes = base64Encode(img.encodePng(art));
+    Song song(String id) => Song(
+      id: id,
+      title: id,
+      fileName: 'cover.mp3',
+      size: 0,
+      checksum: '0',
+      addedAt: DateTime(2026),
+      artwork: bytes,
+    );
+    final before = ArtworkPalette.debugPixelDecodes;
+    final first = song('share-pixels-a');
+    final color = ArtworkPalette.dominant(first);
+    final grid = ArtworkPalette.halftoneGrid(first);
+    expect(await color, isNot(ArtworkPalette.fallback));
+    final result = await grid;
+    expect(result, hasLength(48 * 48 * 3));
+    expect(ArtworkPalette.debugPixelDecodes - before, 1);
+    expect(await ArtworkPalette.halftoneGrid(song('share-pixels-b')), result);
+    expect(ArtworkPalette.debugPixelDecodes - before, 2);
+  });
+
   testWidgets('loads song album artwork and paints halftone cover cleanly', (
     tester,
   ) async {
@@ -382,6 +419,11 @@ void main() {
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('song rows leave the background clear by default', (tester) async {
+    await tester.pumpWidget(const PearRowRule(child: SizedBox(width: 320, height: 64)));
+    expect(find.descendant(of: find.byType(PearRowRule), matching: find.byType(CustomPaint)), findsNothing);
   });
 
   testWidgets('PearRowRule indents at title start unless numbered', (

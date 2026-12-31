@@ -19,16 +19,40 @@ Song _song(
   String title, {
   String? sourceDeviceId,
   String? fileName,
-}) =>
-    Song(
-      id: id,
-      title: title,
-      fileName: fileName ?? '$id.mp3',
-      size: 1024,
-      checksum: 'chk_$id',
-      sourceDeviceId: sourceDeviceId,
-      addedAt: DateTime(2026, 9, 21),
-    );
+  String? artist,
+}) => Song(
+  id: id,
+  title: title,
+  artist: artist,
+  fileName: fileName ?? '$id.mp3',
+  size: 1024,
+  checksum: 'chk_$id',
+  sourceDeviceId: sourceDeviceId,
+  addedAt: DateTime(2026, 9, 21),
+);
+
+class _PlaybackSpy extends AppController {
+  _PlaybackSpy({
+    required super.identity,
+    required super.library,
+    required super.player,
+    required super.youtube,
+    super.history,
+  });
+  List<String>? queued;
+  String? started;
+
+  @override
+  Future<void> playSong(
+    Song song, {
+    List<Song>? queue,
+    String? sourceId,
+    String? sourceTitle,
+  }) async {
+    started = song.id;
+    queued = queue?.map((song) => song.id).toList();
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -37,18 +61,20 @@ void main() {
     const channel = MethodChannel('plugins.flutter.io/path_provider');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (MethodCall methodCall) async {
-      return Directory.systemTemp.path;
-    });
+          return Directory.systemTemp.path;
+        });
   });
 
   Future<
-      ({
-        AppController controller,
-        LibraryService library,
-        PlayerService player,
-        IdentityService identity,
-        HistoryService history,
-      })> createEnvironment() async {
+    ({
+      AppController controller,
+      LibraryService library,
+      PlayerService player,
+      IdentityService identity,
+      HistoryService history,
+    })
+  >
+  createEnvironment() async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     final identity = IdentityService(prefs);
@@ -72,19 +98,22 @@ void main() {
   }
 
   group('HistoryService', () {
-    test('keeps the newest play first and does not duplicate repeats', () async {
-      SharedPreferences.setMockInitialValues({});
-      final prefs = await SharedPreferences.getInstance();
-      final history = HistoryService(prefs);
+    test(
+      'keeps the newest play first and does not duplicate repeats',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final history = HistoryService(prefs);
 
-      history.record(_song('a', 'Song A'));
-      history.record(_song('b', 'Song B'));
-      history.record(_song('a', 'Song A'));
+        history.record(_song('a', 'Song A'));
+        history.record(_song('b', 'Song B'));
+        history.record(_song('a', 'Song A'));
 
-      expect(history.length, 2);
-      expect(history.entries.map((e) => e.songId).toList(), ['a', 'b']);
-      expect(history.entries.first.songId, 'a');
-    });
+        expect(history.length, 2);
+        expect(history.entries.map((e) => e.songId).toList(), ['a', 'b']);
+        expect(history.entries.first.songId, 'a');
+      },
+    );
 
     test('caps the log at maxEntries and drops the oldest plays', () async {
       SharedPreferences.setMockInitialValues({});
@@ -96,7 +125,10 @@ void main() {
       }
 
       expect(history.length, HistoryService.maxEntries);
-      expect(history.entries.first.songId, 's${HistoryService.maxEntries + 24}');
+      expect(
+        history.entries.first.songId,
+        's${HistoryService.maxEntries + 24}',
+      );
       expect(history.contains('s24'), isFalse);
     });
 
@@ -142,52 +174,59 @@ void main() {
   });
 
   group('AppController.historySongs', () {
-    test('resolves library and online entries newest first, skipping gone songs',
-        () async {
-      final env = await createEnvironment();
-      final local = _song('local_1', 'Local One');
-      env.library.setSongsForTesting([local]);
-      final streamSong = _song(
-        'stream_abc123',
-        'Online Song',
-        sourceDeviceId: 'stream',
-      );
-      await env.identity.registerOnlineSongs([streamSong]);
+    test(
+      'resolves library and online entries newest first, skipping gone songs',
+      () async {
+        final env = await createEnvironment();
+        final local = _song('local_1', 'Local One');
+        env.library.setSongsForTesting([local]);
+        final streamSong = _song(
+          'stream_abc123',
+          'Online Song',
+          sourceDeviceId: 'stream',
+        );
+        await env.identity.registerOnlineSongs([streamSong]);
 
-      env.history.record(local);
-      env.history.record(streamSong);
-      env.history.record(_song('deleted', 'Deleted Song'));
+        env.history.record(local);
+        env.history.record(streamSong);
+        env.history.record(_song('deleted', 'Deleted Song'));
 
-      final resolved = env.controller.historySongs;
-      expect(resolved.map((s) => s.id).toList(), ['stream_abc123', 'local_1']);
-      expect(resolved.first.title, 'Online Song');
-      expect(resolved.last.title, 'Local One');
-    });
+        final resolved = env.controller.historySongs;
+        expect(resolved.map((s) => s.id).toList(), [
+          'stream_abc123',
+          'local_1',
+        ]);
+        expect(resolved.first.title, 'Online Song');
+        expect(resolved.last.title, 'Local One');
+      },
+    );
 
-    test('shows one row when a stream and its downloaded copy were both played',
-        () async {
-      final env = await createEnvironment();
-      const videoId = 'dQw4w9WgXcQ';
-      final downloaded = _song(
-        'local_copy',
-        'Downloaded Copy',
-        fileName: 'Downloaded Copy [$videoId].m4a',
-      );
-      env.library.setSongsForTesting([downloaded]);
-      final streamSong = _song(
-        'stream_$videoId',
-        'Streamed Copy',
-        sourceDeviceId: 'stream',
-      );
-      await env.identity.registerOnlineSongs([streamSong]);
+    test(
+      'shows one row when a stream and its downloaded copy were both played',
+      () async {
+        final env = await createEnvironment();
+        const videoId = 'dQw4w9WgXcQ';
+        final downloaded = _song(
+          'local_copy',
+          'Downloaded Copy',
+          fileName: 'Downloaded Copy [$videoId].m4a',
+        );
+        env.library.setSongsForTesting([downloaded]);
+        final streamSong = _song(
+          'stream_$videoId',
+          'Streamed Copy',
+          sourceDeviceId: 'stream',
+        );
+        await env.identity.registerOnlineSongs([streamSong]);
 
-      env.history.record(streamSong); // older
-      env.history.record(downloaded); // newer play of the same video
+        env.history.record(streamSong); // older
+        env.history.record(downloaded); // newer play of the same video
 
-      final resolved = env.controller.historySongs;
-      expect(resolved, hasLength(1));
-      expect(resolved.single.id, 'local_copy');
-    });
+        final resolved = env.controller.historySongs;
+        expect(resolved, hasLength(1));
+        expect(resolved.single.id, 'local_copy');
+      },
+    );
 
     test('clearHistory empties the list', () async {
       final env = await createEnvironment();
@@ -215,7 +254,6 @@ void main() {
       env.player.dispose();
     });
   });
-
 
   group('HistoryScreen', () {
     Future<void> pumpAt(
@@ -246,12 +284,8 @@ void main() {
     }
 
     // Three plays on three days: today, yesterday and five days back.
-    Future<
-        ({
-          AppController controller,
-          HistoryService history,
-          DateTime older,
-        })> playedOverThreeDays() async {
+    Future<({AppController controller, HistoryService history, DateTime older})>
+    playedOverThreeDays() async {
       final env = await createEnvironment();
       final today = _song('t', 'Played Today');
       final yesterday = _song('y', 'Played Yesterday');
@@ -262,40 +296,83 @@ void main() {
       env.history.record(older, at: olderAt);
       env.history.record(yesterday, at: now.subtract(const Duration(days: 1)));
       env.history.record(today, at: now);
-      return (
-        controller: env.controller,
-        history: env.history,
-        older: olderAt,
-      );
+      return (controller: env.controller, history: env.history, older: olderAt);
     }
 
     for (final size in const [Size(430, 920), Size(1440, 900)]) {
-      testWidgets('groups plays under day headers at ${size.width.toInt()} px',
-          (tester) async {
-        final env = await playedOverThreeDays();
-        await pumpAt(tester, size, env.controller, env.history);
+      testWidgets(
+        'groups plays under day headers at ${size.width.toInt()} px',
+        (tester) async {
+          final env = await playedOverThreeDays();
+          await pumpAt(tester, size, env.controller, env.history);
 
-        expect(find.text('HISTORY'), findsOneWidget);
-        expect(find.byIcon(Icons.delete_sweep_outlined), findsOneWidget);
-        final olderLabel = historyDayLabel(env.older, DateTime.now());
-        final order = [
-          'TODAY',
-          'Played Today',
-          'YESTERDAY',
-          'Played Yesterday',
-          olderLabel,
-          'Played Earlier',
-        ].map((t) => tester.getTopLeft(find.text(t)).dy).toList();
-        for (var i = 1; i < order.length; i++) {
-          expect(order[i], greaterThan(order[i - 1]));
-        }
-        // The old "3 h ago" meta is replaced by the time of day.
-        expect(find.textContaining('ago'), findsNothing);
-      });
+          expect(find.text('HISTORY'), findsOneWidget);
+          expect(find.byIcon(Icons.delete_sweep_outlined), findsOneWidget);
+          final olderLabel = historyDayLabel(env.older, DateTime.now());
+          final order = [
+            'Today',
+            'Played Today',
+            'Yesterday',
+            'Played Yesterday',
+            olderLabel,
+            'Played Earlier',
+          ].map((t) => tester.getTopLeft(find.text(t)).dy).toList();
+          for (var i = 1; i < order.length; i++) {
+            expect(order[i], greaterThan(order[i - 1]));
+          }
+          // The old "3 h ago" meta is replaced by the time of day.
+          expect(find.textContaining('ago'), findsNothing);
+        },
+      );
     }
 
-    testWidgets('clear history empties the list into the empty state',
-        (tester) async {
+    testWidgets('search narrows the daily queue and clearing restores it', (
+      tester,
+    ) async {
+      final env = await createEnvironment();
+      final spy = _PlaybackSpy(
+        identity: env.identity,
+        library: env.library,
+        player: env.player,
+        youtube: YoutubeService(),
+        history: env.history,
+      );
+      final tracks = [
+        _song('a', 'Water', artist: 'Ocean'),
+        _song('b', 'Land'),
+        _song('c', 'Ocean Drive'),
+        _song('d', 'Rain'),
+      ];
+      env.library.setSongsForTesting(tracks);
+      final today = DateUtils.dateOnly(DateTime.now());
+      env.history.record(
+        tracks.last,
+        at: today.subtract(const Duration(hours: 12)),
+      );
+      for (final song in tracks.take(3)) {
+        env.history.record(song, at: today);
+      }
+      await pumpAt(tester, const Size(320, 720), spy, env.history);
+      await tester.enterText(find.byType(TextField), 'OCEAN');
+      await tester.pumpAndSettle();
+      expect(find.text('2 songs'), findsOneWidget);
+      expect(find.text('Yesterday'), findsNothing);
+      await tester.tap(find.byTooltip('Play Today'));
+      expect(spy.started, 'c');
+      expect(spy.queued, ['c', 'a']);
+      await tester.enterText(find.byType(TextField), 'missing');
+      await tester.pumpAndSettle();
+      expect(find.text('No matching songs'), findsOneWidget);
+      await tester.tap(find.byTooltip('Clear search'));
+      await tester.pumpAndSettle();
+      expect(find.text('Yesterday'), findsOneWidget);
+      await tester.tap(find.byTooltip('Play Today'));
+      expect(spy.queued, ['c', 'b', 'a']);
+    });
+
+    testWidgets('clear history empties the list into the empty state', (
+      tester,
+    ) async {
       final env = await playedOverThreeDays();
       await pumpAt(tester, const Size(430, 920), env.controller, env.history);
 
@@ -321,10 +398,10 @@ void main() {
 
     test('day labels count calendar days', () {
       final now = DateTime(2026, 9, 30, 1, 0);
-      expect(historyDayLabel(DateTime(2026, 9, 30, 0, 10), now), 'TODAY');
-      expect(historyDayLabel(DateTime(2026, 9, 29, 23, 0), now), 'YESTERDAY');
-      expect(historyDayLabel(DateTime(2026, 9, 28, 23, 0), now), '28 SEP');
-      expect(historyDayLabel(DateTime(2025, 9, 28), now), '28 SEP 2025');
+      expect(historyDayLabel(DateTime(2026, 9, 30, 0, 10), now), 'Today');
+      expect(historyDayLabel(DateTime(2026, 9, 29, 23, 0), now), 'Yesterday');
+      expect(historyDayLabel(DateTime(2026, 9, 28, 23, 0), now), '28 Sep');
+      expect(historyDayLabel(DateTime(2025, 9, 28), now), '28 Sep 2025');
     });
   });
 

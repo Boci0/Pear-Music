@@ -113,10 +113,10 @@ void main() {
     tester,
   ) async {
     await pump(tester, const ExploreScreen(isActive: false));
-    await tester.tap(find.text('LIVE'));
+    await tester.tap(find.text('Live'));
     await tester.pump();
     ExploreChip live() => tester.widget<ExploreChip>(
-          find.widgetWithText(ExploreChip, 'LIVE'),
+          find.widgetWithText(ExploreChip, 'Live'),
         );
     expect(live().selected, isTrue);
 
@@ -140,9 +140,9 @@ void main() {
       expect(find.byType(ExploreDiscoveryView), findsOneWidget);
       expect(find.byType(SearchBar), findsNothing);
       expect(find.text('EXPLORE'), findsOneWidget);
-      expect(find.text('LIVE'), findsOneWidget);
-      expect(find.text('TRENDING'), findsOneWidget);
-      expect(find.text('QUICK RADIO MIX'), findsOneWidget);
+      expect(find.text('Live'), findsOneWidget);
+      expect(find.text('Trending'), findsOneWidget);
+      expect(find.text('Quick radio mix'), findsOneWidget);
       expect(find.text('NO RECOMMENDATIONS FOUND'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
@@ -151,9 +151,9 @@ void main() {
       tester,
     ) async {
       await pump(tester, view(recommended: songs(30)), size: size);
-      expect(find.text('FOR YOU'), findsOneWidget);
+      expect(find.text('For you'), findsOneWidget);
       expect(find.byType(ExploreCard), findsWidgets);
-      expect(find.text('UP NEXT'), findsOneWidget);
+      expect(find.text('More to explore'), findsOneWidget);
       final cards = find.byType(ExploreCard);
       // The phone shelf scrolls (only the visible cards are built).
       final shelf = size == phone
@@ -193,19 +193,73 @@ void main() {
     });
   }
 
+  testWidgets('the center pane fits one row with no clipped cover', (tester) async {
+    await pump(tester, view(recommended: songs(20)), size: const Size(672, 810));
+    final cards = find.byType(ExploreCard);
+    expect(cards, findsNWidgets(3));
+    expect(tester.getTopLeft(cards.first).dy, tester.getTopLeft(cards.last).dy);
+    expect(tester.getTopRight(cards.last).dx, closeTo(656, .1));
+    expect(find.text('04'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('desktop genre arrows move the horizontal list', (tester) async {
+    await pump(tester, const ExploreScreen(isActive:false), size: const Size(580,760));
+    await tester.pump();
+    final initial = tester.getTopLeft(find.text('Trending')).dx;
+    await tester.tap(find.byTooltip('More genres'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds:300));
+    expect(tester.getTopLeft(find.text('Trending')).dx,lessThan(initial));
+    await tester.tap(find.byTooltip('Previous genres'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds:300));
+    expect(tester.getTopLeft(find.text('Trending')).dx,closeTo(initial,1));
+  });
+
+  testWidgets('first match retains its actions at phone width', (tester) async {
+    await pump(tester, view(results:songs(5),query:'test'),size:const Size(320,640));
+    final rows = tester.widgetList<YouTubeSongTile>(find.byType(YouTubeSongTile));
+    expect(rows.where((tile)=>tile.featured).single.result.videoId,'vid0');
+    expect(rows.first.allResults, hasLength(5));
+    expect(find.byTooltip('Song options'),findsWidgets);
+    expect(tester.takeException(),isNull);
+  });
+
   testWidgets('a genre chip reports its tap', (tester) async {
     String? tapped;
     await pump(tester, view(onGenreTap: (g) => tapped = g));
-    await tester.tap(find.text('CHILL & LOFI'));
+    await tester.tap(find.text('Chill & Lofi'));
     expect(tapped, 'Chill & Lofi');
   });
 
   testWidgets('search results show with their count', (tester) async {
     await pump(tester, view(results: songs(5), query: 'lofi'));
-    expect(find.text('RESULTS'), findsOneWidget);
+    expect(find.text('Results'), findsOneWidget);
     expect(find.text('5'), findsOneWidget);
-    expect(find.text('QUICK RADIO MIX'), findsNothing);
+    expect(find.text('Quick radio mix'), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('search states leave the page backdrop visible', (tester) async {
+    for (final page in [
+      view(query: 'zzzz'),
+      view(query: 'lofi', isSearching: true),
+      view(query: 'lofi', error: 'Search failed'),
+    ]) {
+      await pump(tester, page);
+      final panel = find.byType(ExploreStatePanel);
+      expect(panel, findsOneWidget);
+      final layers = tester.widgetList<DecoratedBox>(
+        find.descendant(of: panel, matching: find.byType(DecoratedBox)),
+      );
+      for (final layer in layers) {
+        final decoration = layer.decoration;
+        if (decoration is BoxDecoration) {
+          expect(decoration.gradient, isNull);
+        }
+      }
+    }
   });
 
   testWidgets('loading states', (tester) async {

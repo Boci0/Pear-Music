@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 
@@ -39,7 +38,7 @@ class VideoRelay {
   /// the player re-reads the start (container header and index) at every jump,
   /// so keeping it makes that free. Filled as the bytes come in, since the
   /// player often leaves before the window ends.
-  final BytesBuilder _head = BytesBuilder();
+  final _head = _VideoPrefix();
   int _headTotal = 0;
   String _headType = 'video/mp4';
   int _generation = 0;
@@ -139,22 +138,27 @@ class VideoRelay {
     int from,
     int to,
   ) async {
-    final usedUrl = _url;
     var gen = _generation;
     var res = await _request(from, to);
     final denied = res.statusCode == HttpStatus.forbidden ||
         res.statusCode == HttpStatus.gone;
-    if (denied && _relink != null) {
+    if (denied && !_stopped && _relink != null) {
       await res.drain<void>();
       // If another request already switched the link while ours was in flight,
       // retry on the new link before asking for another lookup.
-      final relinked = _url != usedUrl
-          ? true
-          : await (_relinking ??= _relinkOnce());
-      if (relinked) {
-        gen = _generation;
-        res = await _request(from, to);
+      final relinked =
+          _generation != gen || await (_relinking ??= _relinkOnce());
+      if (!relinked || _stopped) {
+        // The refused response has already been drained. Do not listen twice.
+        throw const HttpException('Video link could not be refreshed');
       }
+      gen = _generation;
+      res = await _request(from, to);
+    }
+    // Share a failed refresh across decoder retries. Once a replacement
+    // actually serves data, it can expire independently later in playback.
+    if (gen == _generation && (res.statusCode == 200 || res.statusCode == 206)) {
+      _relinking = null;
     }
     return (response: res, generation: gen);
   }
@@ -170,7 +174,7 @@ class VideoRelay {
   Future<bool> _relinkOnce() async {
     try {
       final fresh = await _relink!();
-      if (fresh == null) return false;
+      if (_stopped || fresh == null) return false;
       _url = fresh.url;
       _headers = fresh.headers;
       // The cached start belongs to the old file. A new lookup can pick a
@@ -185,8 +189,6 @@ class VideoRelay {
     } catch (e) {
       DebugLog.write('[video] could not get a new picture link: $e');
       return false;
-    } finally {
-      _relinking = null;
     }
   }
 
@@ -210,14 +212,14 @@ class VideoRelay {
           pos == 0 &&
           _head.length >= headMin &&
           want >= _head.length - 1) {
-        final head = _head.toBytes();
+        final head = _head;
         res.statusCode = HttpStatus.partialContent;
         res.headers
           ..set(HttpHeaders.acceptRangesHeader, 'bytes')
           ..set(HttpHeaders.contentTypeHeader, _headType)
           ..set('content-range', 'bytes 0-${head.length - 1}/$_headTotal')
           ..contentLength = head.length;
-        res.add(head);
+        head.send(res);
         to = head.length - 1;
         sent = head.length;
         await res.flush();
@@ -227,6 +229,7 @@ class VideoRelay {
       final upstream = opened.response;
       final gen = opened.generation;
       if (upstream.statusCode != 200 && upstream.statusCode != 206) {
+        DebugLog.write('[video] upstream HTTP ${upstream.statusCode}');
         await upstream.drain<void>();
         res.statusCode = HttpStatus.badGateway;
         return;
@@ -284,11 +287,7 @@ class VideoRelay {
             final maxTake = windowBytes - headLen;
             final take = math.min(out.length - skip, maxTake);
             if (take > 0) {
-              _head.add(
-                skip == 0 && take == out.length
-                    ? out
-                    : out.sublist(skip, skip + take),
-              );
+              _head.append(out, skip, take);
               _headTotal = total;
               _headType =
                   upstream.headers.value(HttpHeaders.contentTypeHeader) ??
@@ -309,6 +308,14 @@ class VideoRelay {
             .clamp(_windowMin, windowBytes);
       }
     } catch (e) {
+      // A failed lookup has no body. Do not report an empty successful file.
+      if (!gone && !_stopped && sent == 0) {
+        try {
+          res.statusCode = HttpStatus.badGateway;
+        } on StateError {
+          // Headers may already be on the wire.
+        }
+      }
       // The player dropping a request (a seek) is normal.
       if (!gone && !_stopped) DebugLog.write('[video] relay read failed: $e');
     } finally {
@@ -322,6 +329,42 @@ class VideoRelay {
       try {
         await res.close();
       } catch (_) {}
+    }
+  }
+}
+
+/// Append-only blocks let concurrent seeks share the cached header without
+/// copying the entire prefix on each request. Reset drops the blocks so a
+/// pending socket write can finish safely even after a link refresh.
+class _VideoPrefix {
+  static const _size = 64 * 1024;
+  final _blocks = <Uint8List>[];
+  int length = 0;
+
+  void clear() {
+    _blocks.clear();
+    length = 0;
+  }
+
+  void append(List<int> bytes, int start, int count) {
+    while (count > 0) {
+      final offset = length % _size;
+      if (offset == 0) _blocks.add(Uint8List(_size));
+      final n = math.min(_size - offset, count);
+      _blocks.last.setRange(offset, offset + n, bytes, start);
+      length += n;
+      start += n;
+      count -= n;
+    }
+  }
+
+  void send(HttpResponse response) {
+    var remaining = length;
+    for (final block in _blocks) {
+      response.add(remaining >= _size
+          ? block
+          : Uint8List.sublistView(block, 0, remaining));
+      remaining -= _size;
     }
   }
 }

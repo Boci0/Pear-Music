@@ -114,6 +114,14 @@ void main() {
       await pump(tester, size: size);
       expect(tester.takeException(), isNull);
       expect(find.text('Search your music or online'), findsOneWidget);
+      final search = tester.getRect(find.byType(TextField));
+      final filters = tester.getRect(chip('all'));
+      if (size == wide) {
+        expect(filters.left, greaterThan(search.right));
+        expect(filters.center.dy, closeTo(search.center.dy, 1));
+      } else {
+        expect(filters.top, greaterThan(search.bottom));
+      }
       for (final name in ['all', 'playlists', 'downloads', 'history']) {
         expect(chip(name), findsOneWidget);
       }
@@ -178,6 +186,21 @@ void main() {
     expect(find.text('Alpha'), findsNothing);
     expect(find.text('NOTHING PLAYED YET'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('empty search results describe the selected library filter', (tester) async {
+    await pump(tester);
+    await tester.enterText(find.byType(TextField), 'zzzz');
+    await tester.pumpAndSettle();
+    expect(find.text('NOTHING IN YOUR LIBRARY MATCHES'), findsOneWidget);
+    expect(find.byKey(const ValueKey('search_online')), findsOneWidget);
+    await tester.tap(chip('playlists'));
+    await tester.pumpAndSettle();
+    expect(find.text('NO MATCHING PLAYLISTS'), findsOneWidget);
+    await tester.ensureVisible(chip('history'));
+    await tester.tap(chip('history'));
+    await tester.pumpAndSettle();
+    expect(find.text('NO MATCHES IN HISTORY'), findsOneWidget);
   });
 
   testWidgets('search filters the library and offers an online search', (

@@ -389,14 +389,8 @@ void main() {
         // Top close button must not be blocked by a stuck scrim.
         final closeBtn = find.byTooltip('Close player');
         expect(closeBtn, findsOneWidget);
-        expect(tester.widget<IgnorePointer>(
-          find.ancestor(
-            of: find.byWidgetPredicate(
-              (w) => w is Container && w.color == Colors.black.withValues(alpha: 0.0),
-            ),
-            matching: find.byType(IgnorePointer),
-          ).first,
-        ).ignoring, isTrue);
+        // Check the hit path itself, including any overlay left by rotation.
+        expect(closeBtn.hitTestable(), findsOneWidget);
       },
     );
 

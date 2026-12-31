@@ -1,15 +1,16 @@
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../../services/equalizer.dart';
 import '../../services/player_service.dart';
 import '../../theme/glass.dart';
-import '../pear_popup.dart';
+import '../beat_sparks.dart';
+import 'player_preview.dart';
 import '../pear_sheet.dart';
-import '../pear_switch_tile.dart';
+
 import '../tactile_button.dart';
 
 /// Modal popup/sheet for configuring the 5-band or 10-band graphic equalizer.
@@ -17,31 +18,71 @@ Future<void> showEqualizerDialog(
   BuildContext context,
   PlayerService player,
 ) async {
-  await showPearPopup<void>(
-    context: context,
-    showDragHandle: true,
-    maxWidth: 560,
-    maxHeightFactor: 0.90,
-    mobileMaxHeightFactor: 0.88,
-    isScrollControlled: true,
-    builder: (context) {
-      return ListenableBuilder(
-        listenable: player,
-        builder: (context, _) => _EqualizerSheet(player: player),
-      );
-    },
+  final desktop = switch (Theme.of(context).platform) {
+    TargetPlatform.windows ||
+    TargetPlatform.linux ||
+    TargetPlatform.macOS => true,
+    _ => false,
+  };
+  Widget content(BuildContext ctx) => ListenableBuilder(
+    listenable: player,
+    builder: (_, _) => _EqualizerSheet(player: player, desktop: desktop),
   );
+  if (desktop) {
+    await showDialog<void>(
+      context: context,
+      useRootNavigator: PlayerPreview.of(context) == null,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        shape: const RoundedRectangleBorder(),
+        insetPadding: const EdgeInsets.all(16),
+        constraints: const BoxConstraints(maxWidth: 846),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * .92,
+          ),
+          child: content(ctx),
+        ),
+      ),
+    );
+  } else {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: content,
+    );
+  }
 }
 
 class _EqualizerSheet extends StatefulWidget {
   final PlayerService player;
-  const _EqualizerSheet({required this.player});
+  final bool desktop;
+  const _EqualizerSheet({required this.player, required this.desktop});
 
   @override
   State<_EqualizerSheet> createState() => _EqualizerSheetState();
 }
 
 class _EqualizerSheetState extends State<_EqualizerSheet> {
+  final _selectedPreset = GlobalKey();
+  (String, bool)? _lastSelection;
+
+  void _revealPreset(String id, bool wide) {
+    if (_lastSelection == (id, wide)) return;
+    _lastSelection = (id, wide);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final item = _selectedPreset.currentContext;
+      if (item == null) return;
+      // Scroll just the preset list, keeping the editor in place.
+      Scrollable.of(
+        item,
+      ).position.ensureVisible(item.findRenderObject()!, alignment: .5);
+    });
+  }
+
   static String _gainLabel(double db) {
     final rounded = (db * 10).round() / 10.0;
     if (rounded.abs() < 0.05) return '0.0';
@@ -52,7 +93,8 @@ class _EqualizerSheetState extends State<_EqualizerSheet> {
   Future<void> _promptSavePreset() async {
     final name = await showDialog<String>(
       context: context,
-      builder: (_) => const _SavePresetDialog(),
+      useRootNavigator: false,
+      builder: (_) => const SavePresetDialog(),
     );
     if (!mounted) return;
     if (name != null && name.trim().isNotEmpty) {
@@ -81,190 +123,321 @@ class _EqualizerSheetState extends State<_EqualizerSheet> {
     final accent = scheme.primary;
     final isCompact = bandCount == EqualizerProfile.compactBandCount;
 
-    return SafeArea(
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            PearSheetTitle(
-              'Equalizer',
-              subtitle: enabled ? player.equalizerPresetLabel : 'Off',
-              trailing: SizedBox(
-                height: 40,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (!isFlat) ...[
-                      SizedBox(
-                        width: 74,
-                        height: 34,
-                        child: PearSheetButton(
-                          key: const ValueKey('eq_reset_button'),
-                          label: 'Reset',
-                          height: 34,
-                          onTap: () {
-                            TactileFeedback.selection();
-                            player.resetEqualizer();
-                          },
-                        ),
+    return LayoutBuilder(
+      builder: (context, box) {
+        final wide = widget.desktop && box.maxWidth >= 735;
+        final pad = wide ? 28.0 : 18.0;
+        final compact = box.maxHeight < 680;
+        final muted = scheme.onSurfaceVariant;
+        final ink = scheme.onSurface;
+        final base = theme.brightness == Brightness.dark
+            ? const Color(0xff10151a)
+            : scheme.surface;
+        Widget buildBand(int i) => _BandSliderColumn(
+          key: ValueKey('eq_band_$i'),
+          frequencyHz: freqs[i],
+          gainDb: bands[i],
+          gainText: _gainLabel(bands[i]),
+          enabled: enabled,
+          compactLabels: !isCompact,
+          trackExtent: wide
+              ? 194
+              : compact
+              ? 112
+              : 152,
+          accent: _tone(accent, i / (bandCount - 1)),
+          onChanged: (v) => player.setEqualizerBand(i, v, commit: false),
+          onChangeEnd: (v) {
+            TactileFeedback.selection();
+            player.setEqualizerBand(i, v, commit: true);
+          },
+          onDoubleTap: () {
+            TactileFeedback.selection();
+            player.setEqualizerBand(i, 0.0, commit: true);
+          },
+        );
+
+        Widget preset(
+          String id,
+          String name,
+          List<double> gains, {
+          bool saved = false,
+        }) {
+          final selected = presetId == id;
+          final color = selected ? accent : muted;
+          final graph = CustomPaint(
+            size: Size(wide ? 34 : 52, 21),
+            painter: _PresetShape(gains, color),
+          );
+          final label = Text(
+            name,
+            overflow: TextOverflow.ellipsis,
+            maxLines: 1,
+            style: TextStyle(
+              fontSize: wide ? 14 : 12,
+              fontWeight: FontWeight.w600,
+              color: color,
+            ),
+          );
+          return SizedBox(
+            key: selected ? _selectedPreset : null,
+            width: wide
+                ? null
+                : saved
+                ? 164
+                : 88,
+            height: wide ? 41 : 68,
+            child: Row(
+              children: [
+                Expanded(
+                  child: Semantics(
+                    selected: selected,
+                    child: InkWell(
+                      key: ValueKey(
+                        saved ? 'eq_custom_preset_$id' : 'eq_preset_$id',
                       ),
-                      const SizedBox(width: 8),
-                    ],
-                    PearToggle(
-                      key: const ValueKey('eq_enable_switch'),
-                      value: enabled,
-                      onChanged: (val) {
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () {
                         TactileFeedback.selection();
-                        player.setEqualizerEnabled(val);
+                        player.setEqualizerPreset(id);
                       },
+                      child: Center(
+                        child: wide
+                            ? Row(
+                                children: [
+                                  graph,
+                                  const SizedBox(width: 14),
+                                  Expanded(child: label),
+                                ],
+                              )
+                            : Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  graph,
+                                  const SizedBox(height: 6),
+                                  label,
+                                ],
+                              ),
+                      ),
                     ),
+                  ),
+                ),
+                if (saved)
+                  IconButton(
+                    tooltip: 'Delete $name',
+                    icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                    onPressed: () {
+                      TactileFeedback.selection();
+                      player.deleteCustomEqualizerPreset(id);
+                    },
+                  ),
+              ],
+            ),
+          );
+        }
+
+        _revealPreset(presetId, wide);
+        final presets = ScrollConfiguration(
+          behavior: ScrollConfiguration.of(context).copyWith(
+            dragDevices: {
+              ...ScrollConfiguration.of(context).dragDevices,
+              PointerDeviceKind.mouse,
+            },
+          ),
+          child: SingleChildScrollView(
+            primary: false,
+            scrollDirection: wide ? Axis.vertical : Axis.horizontal,
+            child: Flex(
+              direction: wide ? Axis.vertical : Axis.horizontal,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final c in customPresets)
+                  preset(c.id, c.name, c.gains, saved: true),
+                for (final p in EqualizerProfile.presets)
+                  preset(p.id, p.label, p.gainsForBandCount(bandCount)),
+              ],
+            ),
+          ),
+        );
+        final save = TextButton.icon(
+          key: const ValueKey('eq_save_preset_button'),
+          onPressed: _promptSavePreset,
+          icon: const Icon(Icons.add_rounded, size: 18),
+          label: const Text('Save preset'),
+        );
+        final editor = SingleChildScrollView(
+          primary: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (!widget.desktop)
+                Container(
+                  margin: const EdgeInsets.only(top: 10),
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: muted.withValues(alpha: .35),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ),
+              Padding(
+                padding: EdgeInsets.fromLTRB(pad, wide ? 20 : 10, pad - 6, 6),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Equalizer',
+                            style: TextStyle(
+                              fontSize: wide ? 30 : 26,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -.9,
+                              color: ink,
+                            ),
+                          ),
+                          Text(
+                            enabled ? player.equalizerPresetLabel : 'Off',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 14,
+                              color: enabled ? accent : muted,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (!isFlat)
+                      IconButton(
+                        key: const ValueKey('eq_reset_button'),
+                        tooltip: 'Reset equalizer',
+                        icon: const Icon(Icons.restart_alt_rounded),
+                        onPressed: () {
+                          TactileFeedback.selection();
+                          player.resetEqualizer();
+                        },
+                      ),
+                    Semantics(
+                      label: 'Enable equalizer',
+                      child: Switch(
+                        key: const ValueKey('eq_enable_switch'),
+                        value: enabled,
+                        onChanged: (v) {
+                          TactileFeedback.selection();
+                          player.setEqualizerEnabled(v);
+                        },
+                      ),
+                    ),
+                    if (widget.desktop)
+                      IconButton(
+                        tooltip: 'Close equalizer',
+                        onPressed: () => Navigator.pop(context),
+                        icon: const Icon(Icons.close_rounded, size: 20),
+                      ),
                   ],
                 ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                alignment: WrapAlignment.spaceBetween,
-                children: [
-                  _BandCountToggle(
-                    bandCount: bandCount,
-                    onChanged: (count) {
-                      TactileFeedback.selection();
-                      player.setEqualizerBandCount(count);
-                    },
-                  ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Tooltip(
-                        message:
-                            'Automatically lowers gain when boosting bands to prevent digital clipping',
-                        child: _CompactTogglePill(
-                          key: const ValueKey('eq_auto_headroom_pill'),
-                          label: 'Auto-Gain',
-                          selected: autoHeadroom,
-                          onTap: () {
-                            TactileFeedback.selection();
-                            player.setEqualizerAutoHeadroom(!autoHeadroom);
-                          },
+              if (!wide) SizedBox(height: 68, child: presets),
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: pad - 8),
+                child: Row(
+                  children: [
+                    for (final n in [5, 10])
+                      TextButton(
+                        key: ValueKey('eq_mode_${n}_bands'),
+                        style: TextButton.styleFrom(
+                          foregroundColor: bandCount == n ? accent : muted,
+                          padding: const EdgeInsets.symmetric(horizontal: 9),
                         ),
-                      ),
-                      const SizedBox(width: 6),
-                      _CompactTogglePill(
-                        key: const ValueKey('eq_save_preset_button'),
-                        label: '+ Save',
-                        selected: false,
-                        onTap: () {
+                        onPressed: () {
                           TactileFeedback.selection();
-                          _promptSavePreset();
+                          player.setEqualizerBandCount(n);
                         },
+                        child: Text('$n bands'),
+                      ),
+                    if (!wide)
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: save,
+                        ),
+                      )
+                    else ...[
+                      const Spacer(),
+                      Text(
+                        'Drag the curve to tune',
+                        style: TextStyle(color: muted, fontSize: 12),
                       ),
                     ],
-                  ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 2, 20, 10),
-              child: _InteractiveEqualizerCurve(
-                gains: bands,
-                frequencies: freqs,
-                enabled: enabled,
-                accent: accent,
-                onBandsChanged: (updated, {required bool commit}) {
-                  player.setEqualizerBands(updated, commit: commit);
-                },
-              ),
-            ),
-            if (hwBandCount != null && hwBandCount != bandCount)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
-                child: Text(
-                  'Curve mapped smoothly to your device\'s $hwBandCount-band hardware EQ',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: scheme.onSurfaceVariant,
-                  ),
+                  ],
                 ),
               ),
-            Padding(
-              padding: EdgeInsets.symmetric(horizontal: isCompact ? 14 : 10),
-              child: AnimatedOpacity(
-                duration: const Duration(milliseconds: 160),
-                opacity: enabled ? 1.0 : 0.55,
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final minColWidth = isCompact ? 52.0 : 44.0;
-                    final needsScroll =
-                        constraints.maxWidth < bandCount * minColWidth;
-                    Widget buildBand(int i) => _BandSliderColumn(
-                      key: ValueKey('eq_band_$i'),
-                      frequencyHz: freqs[i],
-                      gainDb: bands[i],
-                      gainText: _gainLabel(bands[i]),
-                      enabled: enabled,
-                      compactLabels: !isCompact,
-                      accent: accent,
-                      onChanged: (v) =>
-                          player.setEqualizerBand(i, v, commit: false),
-                      onChangeEnd: (v) {
-                        TactileFeedback.selection();
-                        player.setEqualizerBand(i, v, commit: true);
-                      },
-                      onDoubleTap: () {
-                        TactileFeedback.selection();
-                        player.setEqualizerBand(i, 0.0, commit: true);
-                      },
-                    );
-                    if (needsScroll) {
-                      return ScrollConfiguration(
-                        behavior: ScrollConfiguration.of(context).copyWith(
-                          dragDevices: const {
-                            PointerDeviceKind.touch,
-                            PointerDeviceKind.mouse,
-                            PointerDeviceKind.trackpad,
-                          },
-                        ),
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          physics: const BouncingScrollPhysics(),
-                          child: Row(
-                            children: [
-                              for (var i = 0; i < bandCount; i++)
-                                SizedBox(
-                                  width: 46,
-                                  child: buildBand(i),
-                                ),
-                            ],
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: wide ? pad : 6),
+                child: Column(
+                  children: [
+                    SizedBox(
+                      height: wide
+                          ? 162
+                          : compact
+                          ? 104
+                          : 140,
+                      key: const ValueKey('eq_curve'),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (player.identity case final identity?)
+                            ListenableBuilder(
+                              listenable: identity,
+                              builder: (context, _) =>
+                                  !identity.reactiveDotsEnabled
+                                  ? const SizedBox.shrink()
+                                  : IgnorePointer(
+                                      child: ClipRect(
+                                        child: PlayerPreview.of(context) != null
+                                            ? BeatSparks.preview(player: player)
+                                            : BeatSparks(
+                                                enabled: true,
+                                                player: player,
+                                              ),
+                                      ),
+                                    ),
+                            ),
+                          _InteractiveEqualizerCurve(
+                            gains: bands,
+                            frequencies: freqs,
+                            enabled: enabled,
+                            accent: accent,
+                            onBandsChanged: (updated, {required bool commit}) {
+                              player.setEqualizerBands(updated, commit: commit);
+                            },
                           ),
-                        ),
-                      );
-                    }
-                    return Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
                       children: [
                         for (var i = 0; i < bandCount; i++)
                           Expanded(child: buildBand(i)),
                       ],
-                    );
-                  },
+                    ),
+                  ],
                 ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
-              child: AnimatedOpacity(
-                duration: const Duration(milliseconds: 160),
-                opacity: enabled ? 1.0 : 0.55,
+              if (hwBandCount != null && hwBandCount != bandCount)
+                Text(
+                  'Mapped to the $hwBandCount-band hardware EQ',
+                  style: TextStyle(color: muted, fontSize: 12),
+                ),
+              Padding(
+                padding: EdgeInsets.fromLTRB(pad, wide ? 16 : 8, pad, 0),
                 child: _PreampBar(
                   preampDb: preampDb,
                   gainText: '${_gainLabel(preampDb)} dB',
-                  autoHeadroomDb: autoHeadroomDb,
                   accent: enabled ? accent : scheme.onSurfaceVariant,
                   onChanged: (v) => player.setEqualizerPreamp(v, commit: false),
                   onChangeEnd: (v) {
@@ -277,247 +450,135 @@ class _EqualizerSheetState extends State<_EqualizerSheet> {
                   },
                 ),
               ),
-            ),
-            if (customPresets.isNotEmpty) ...[
-              const PearSheetLabel('Saved Presets'),
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 4, 20, 6),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final custom in customPresets)
-                      _CustomPresetChip(
-                        key: ValueKey('eq_custom_preset_${custom.id}'),
-                        label: custom.name,
-                        selected: presetId == custom.id,
-                        onTap: () {
-                          TactileFeedback.selection();
-                          player.setEqualizerPreset(custom.id);
-                        },
-                        onDelete: () {
-                          TactileFeedback.selection();
-                          player.deleteCustomEqualizerPreset(custom.id);
-                        },
+                padding: EdgeInsets.fromLTRB(pad, 0, pad, wide ? 16 : 8),
+                child: Semantics(
+                  checked: autoHeadroom,
+                  child: InkWell(
+                    key: const ValueKey('eq_auto_headroom_pill'),
+                    onTap: () {
+                      TactileFeedback.selection();
+                      player.setEqualizerAutoHeadroom(!autoHeadroom);
+                    },
+                    child: SizedBox(
+                      height: 48,
+                      child: Row(
+                        children: [
+                          Icon(
+                            autoHeadroom
+                                ? Icons.check_box_rounded
+                                : Icons.check_box_outline_blank_rounded,
+                            color: autoHeadroom ? accent : muted,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          const Text('Auto-Gain'),
+                          Expanded(
+                            child: Text(
+                              autoHeadroomDb >= .05
+                                  ? '-${autoHeadroomDb.toStringAsFixed(1)} dB headroom'
+                                  : 'Prevent clipping',
+                              textAlign: TextAlign.right,
+                              style: TextStyle(color: muted, fontSize: 12),
+                            ),
+                          ),
+                        ],
                       ),
-                  ],
+                    ),
+                  ),
                 ),
               ),
             ],
-            const PearSheetLabel('Presets'),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 18),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final preset in EqualizerProfile.presets)
-                    PearSheetChip(
-                      key: ValueKey('eq_preset_${preset.id}'),
-                      label: preset.label,
-                      selected: presetId == preset.id,
-                      onTap: () {
-                        TactileFeedback.selection();
-                        player.setEqualizerPreset(preset.id);
-                      },
+          ),
+        );
+        return Material(
+          color: base,
+          clipBehavior: Clip.antiAlias,
+          borderRadius: BorderRadius.vertical(
+            top: const Radius.circular(22),
+            bottom: Radius.circular(widget.desktop ? 22 : 0),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (wide)
+                  Container(
+                    width: 212,
+                    height: box.maxHeight.clamp(0, 650),
+                    color: Colors.black.withValues(alpha: .22),
+                    padding: const EdgeInsets.fromLTRB(20, 24, 10, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Presets',
+                          style: TextStyle(
+                            fontSize: 19,
+                            fontWeight: FontWeight.bold,
+                            color: ink,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Expanded(child: presets),
+                        save,
+                      ],
                     ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _BandCountToggle extends StatelessWidget {
-  final int bandCount;
-  final ValueChanged<int> onChanged;
-
-  const _BandCountToggle({
-    required this.bandCount,
-    required this.onChanged,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.all(2),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.05),
-        borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final count in const [
-            EqualizerProfile.compactBandCount,
-            EqualizerProfile.studioBandCount,
-          ])
-            GestureDetector(
-              key: ValueKey('eq_mode_${count}_bands'),
-              onTap: () => onChanged(count),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 140),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: bandCount == count
-                      ? scheme.primaryContainer
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(PearGlassTokens.r(8)),
-                ),
-                child: Text(
-                  '$count-Band',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: bandCount == count
-                        ? scheme.onPrimaryContainer
-                        : scheme.onSurfaceVariant,
                   ),
-                ),
-              ),
+                Expanded(child: editor),
+              ],
             ),
-        ],
-      ),
+          ),
+        );
+      },
     );
   }
 }
 
-class _CompactTogglePill extends StatelessWidget {
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
+Color _tone(Color accent, double t) =>
+    Color.lerp(accent, const Color(0xffa999ff), t)!;
 
-  const _CompactTogglePill({
-    super.key,
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
+class _PresetShape extends CustomPainter {
+  final List<double> gains;
+  final Color color;
+  const _PresetShape(this.gains, this.color);
   @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 140),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: selected
-              ? scheme.primaryContainer
-              : Colors.white.withValues(alpha: 0.05),
-          borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-          border: Border.all(
-            color: selected
-                ? scheme.primary.withValues(alpha: 0.5)
-                : Colors.white.withValues(alpha: 0.08),
-          ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 11.5,
-            fontWeight: FontWeight.w600,
-            color: selected
-                ? scheme.onPrimaryContainer
-                : scheme.onSurfaceVariant,
-          ),
-        ),
-      ),
+  void paint(Canvas canvas, Size size) {
+    final path = Path();
+    for (var i = 0; i < gains.length; i++) {
+      final x = size.width * i / (gains.length - 1);
+      final y = size.height * (.55 - gains[i].clamp(-8, 8) / 18);
+      if (i == 0) {
+        path.moveTo(x, y);
+      } else {
+        path.lineTo(x, y);
+      }
+    }
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.8
+        ..strokeJoin = StrokeJoin.round
+        ..strokeCap = StrokeCap.round,
     );
   }
-}
-
-class _CustomPresetChip extends StatelessWidget {
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-  final VoidCallback onDelete;
-
-  const _CustomPresetChip({
-    super.key,
-    required this.label,
-    required this.selected,
-    required this.onTap,
-    required this.onDelete,
-  });
 
   @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      decoration: BoxDecoration(
-        color: selected
-            ? scheme.primaryContainer
-            : Colors.white.withValues(alpha: 0.05),
-        borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-        border: Border.all(
-          color: selected
-              ? scheme.primary.withValues(alpha: 0.5)
-              : Colors.white.withValues(alpha: 0.10),
-        ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          InkWell(
-            onTap: onTap,
-            borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(11, 7, 6, 7),
-              child: Text(
-                label,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: selected
-                      ? scheme.onPrimaryContainer
-                      : scheme.onSurface,
-                ),
-              ),
-            ),
-          ),
-          Tooltip(
-            message: 'Delete preset',
-            child: Semantics(
-              button: true,
-              label: 'Delete $label preset',
-              child: InkWell(
-                onTap: onDelete,
-                borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(2, 7, 8, 7),
-                  child: Icon(
-                    Icons.close_rounded,
-                    size: 14,
-                    color: selected
-                        ? scheme.onPrimaryContainer
-                        : scheme.onSurfaceVariant,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  bool shouldRepaint(_PresetShape old) =>
+      old.color != color || !listEquals(old.gains, gains);
 }
 
-class _SavePresetDialog extends StatefulWidget {
-  const _SavePresetDialog();
+class SavePresetDialog extends StatefulWidget {
+  const SavePresetDialog({super.key});
 
   @override
-  State<_SavePresetDialog> createState() => _SavePresetDialogState();
+  State<SavePresetDialog> createState() => SavePresetDialogState();
 }
 
-class _SavePresetDialogState extends State<_SavePresetDialog> {
+class SavePresetDialogState extends State<SavePresetDialog> {
   final TextEditingController _controller = TextEditingController();
 
   @override
@@ -535,7 +596,7 @@ class _SavePresetDialogState extends State<_SavePresetDialog> {
   @override
   Widget build(BuildContext context) {
     return PearAlertDialog(
-      title: const Text('Save Equalizer Preset'),
+      notice:Notice.preset, title: const Text('Save Equalizer Preset'),
       content: TextField(
         controller: _controller,
         autofocus: true,
@@ -551,10 +612,7 @@ class _SavePresetDialogState extends State<_SavePresetDialog> {
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Cancel'),
         ),
-        FilledButton(
-          onPressed: _submit,
-          child: const Text('Save'),
-        ),
+        FilledButton(onPressed: _submit, child: const Text('Save')),
       ],
     );
   }
@@ -576,7 +634,8 @@ class _InteractiveEqualizerCurve extends StatefulWidget {
   final List<double> frequencies;
   final bool enabled;
   final Color accent;
-  final void Function(List<double> gains, {required bool commit}) onBandsChanged;
+  final void Function(List<double> gains, {required bool commit})
+  onBandsChanged;
 
   const _InteractiveEqualizerCurve({
     required this.gains,
@@ -609,16 +668,15 @@ class _InteractiveEqualizerCurveState
     }
   }
 
-  static double _roundTenth(double db) =>
-      ((db * 10).round() / 10.0).clamp(
-        EqualizerProfile.minDecibels,
-        EqualizerProfile.maxDecibels,
-      );
+  static double _roundTenth(double db) => ((db * 10).round() / 10.0).clamp(
+    EqualizerProfile.minDecibels,
+    EqualizerProfile.maxDecibels,
+  );
 
   void _applyPointer(Offset localPos, Size size, {required bool commit}) {
     final base = _draftGains ?? widget.gains;
     if (base.isEmpty || size.width <= 0 || size.height <= 0) return;
-    const padX = 24.0;
+    final padX = size.width / (2 * base.length);
     final usableW = (size.width - padX * 2).clamp(1.0, size.width);
     final t = ((localPos.dx - padX) / usableW).clamp(0.0, 1.0);
     final idx = (t * (base.length - 1)).round().clamp(0, base.length - 1);
@@ -686,44 +744,32 @@ class _InteractiveEqualizerCurveState
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final size = Size(constraints.maxWidth, 92);
+        final size = constraints.biggest;
         return RawGestureDetector(
           behavior: HitTestBehavior.opaque,
           gestures: {
             _EagerPanGestureRecognizer:
-                GestureRecognizerFactoryWithHandlers<_EagerPanGestureRecognizer>(
-                  () => _EagerPanGestureRecognizer(),
-                  (instance) {
-                    instance
-                      ..onDown = (d) {
-                        _lastDragIndex = null;
-                        _lastDragGain = null;
-                        _draftGains = List<double>.from(widget.gains);
-                        _applyPointer(d.localPosition, size, commit: false);
-                      }
-                      ..onUpdate = (d) {
-                        _applyPointer(d.localPosition, size, commit: false);
-                      }
-                      ..onEnd = (_) {
-                        _finishDrag();
-                      }
-                      ..onCancel = _finishDrag;
-                  },
-                ),
+                GestureRecognizerFactoryWithHandlers<
+                  _EagerPanGestureRecognizer
+                >(() => _EagerPanGestureRecognizer(), (instance) {
+                  instance
+                    ..onDown = (d) {
+                      _lastDragIndex = null;
+                      _lastDragGain = null;
+                      _draftGains = List<double>.from(widget.gains);
+                      _applyPointer(d.localPosition, size, commit: false);
+                    }
+                    ..onUpdate = (d) {
+                      _applyPointer(d.localPosition, size, commit: false);
+                    }
+                    ..onEnd = (_) {
+                      _finishDrag();
+                    }
+                    ..onCancel = _finishDrag;
+                }),
           },
-          child: Container(
-            height: 92,
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.03),
-              borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-              border: Border.all(
-                color: hasBadge
-                    ? widget.accent.withValues(alpha: 0.45)
-                    : Colors.white.withValues(alpha: 0.08),
-              ),
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
+          child: SizedBox.expand(
+            child: ClipRect(
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -753,7 +799,9 @@ class _InteractiveEqualizerCurveState
                               color: scheme.onSurfaceVariant.withValues(
                                 alpha: 0.55,
                               ),
-                              fontFeatures: const [FontFeature.tabularFigures()],
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
                             ),
                           ),
                           Text(
@@ -763,7 +811,9 @@ class _InteractiveEqualizerCurveState
                               color: scheme.onSurfaceVariant.withValues(
                                 alpha: 0.55,
                               ),
-                              fontFeatures: const [FontFeature.tabularFigures()],
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
                             ),
                           ),
                           Text(
@@ -773,7 +823,9 @@ class _InteractiveEqualizerCurveState
                               color: scheme.onSurfaceVariant.withValues(
                                 alpha: 0.55,
                               ),
-                              fontFeatures: const [FontFeature.tabularFigures()],
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
                             ),
                           ),
                         ],
@@ -808,7 +860,9 @@ class _InteractiveEqualizerCurveState
                               fontSize: 10.5,
                               fontWeight: FontWeight.w600,
                               color: widget.accent,
-                              fontFeatures: const [FontFeature.tabularFigures()],
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
                             ),
                           ),
                         ),
@@ -827,7 +881,7 @@ class _InteractiveEqualizerCurveState
 class _PreampBar extends StatelessWidget {
   final double preampDb;
   final String gainText;
-  final double autoHeadroomDb;
+
   final Color accent;
   final ValueChanged<double> onChanged;
   final ValueChanged<double> onChangeEnd;
@@ -836,7 +890,7 @@ class _PreampBar extends StatelessWidget {
   const _PreampBar({
     required this.preampDb,
     required this.gainText,
-    required this.autoHeadroomDb,
+
     required this.accent,
     required this.onChanged,
     required this.onChangeEnd,
@@ -846,7 +900,6 @@ class _PreampBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final showHeadroom = autoHeadroomDb >= 0.05;
     return GestureDetector(
       onDoubleTap: onDoubleTap,
       child: Column(
@@ -914,21 +967,6 @@ class _PreampBar extends StatelessWidget {
               ),
             ],
           ),
-          if (showHeadroom)
-            Align(
-              alignment: Alignment.centerRight,
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: 2),
-                child: Text(
-                  'Auto-Gain headroom: -${autoHeadroomDb.toStringAsFixed(1)} dB',
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    color: scheme.onSurfaceVariant,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ),
-            ),
         ],
       ),
     );
@@ -941,6 +979,7 @@ class _BandSliderColumn extends StatelessWidget {
   final String gainText;
   final bool enabled;
   final bool compactLabels;
+  final double trackExtent;
   final Color accent;
   final ValueChanged<double> onChanged;
   final ValueChanged<double> onChangeEnd;
@@ -953,6 +992,7 @@ class _BandSliderColumn extends StatelessWidget {
     required this.gainText,
     required this.enabled,
     required this.compactLabels,
+    required this.trackExtent,
     required this.accent,
     required this.onChanged,
     required this.onChangeEnd,
@@ -987,7 +1027,7 @@ class _BandSliderColumn extends StatelessWidget {
                   maxLines: 1,
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    fontSize: compactLabels ? 10.5 : 11.5,
+                    fontSize: compactLabels ? 11.5 : 13,
                     fontWeight: FontWeight.w600,
                     color: gainDb.abs() >= 0.05 && enabled
                         ? accent
@@ -999,7 +1039,7 @@ class _BandSliderColumn extends StatelessWidget {
             ),
             const SizedBox(height: 2),
             SizedBox(
-              height: 152,
+              height: trackExtent,
               child: Stack(
                 alignment: Alignment.center,
                 children: [
@@ -1056,7 +1096,7 @@ class _BandSliderColumn extends StatelessWidget {
                   freqLabel,
                   maxLines: 1,
                   style: TextStyle(
-                    fontSize: compactLabels ? 10.0 : 11.0,
+                    fontSize: compactLabels ? 11.5 : 13,
                     color: scheme.onSurfaceVariant,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
@@ -1087,7 +1127,7 @@ class _EqualizerCurvePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (gains.length < 2 || size.width <= 0 || size.height <= 0) return;
     final midY = size.height / 2;
-    const padX = 24.0;
+    final padX = size.width / (2 * gains.length);
     final usableW = (size.width - padX * 2).clamp(1.0, size.width);
     final ampY = (size.height / 2) - 10.0;
 
@@ -1166,14 +1206,16 @@ class _EqualizerCurvePainter extends CustomPainter {
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
         colors: [
-          color.withValues(alpha: enabled ? 0.24 : 0.09),
+          color.withValues(alpha: enabled ? 0.50 : 0.12),
           color.withValues(alpha: 0.0),
         ],
       ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
     canvas.drawPath(fillPath, fillPaint);
 
     final strokePaint = Paint()
-      ..color = color
+      ..shader = LinearGradient(
+        colors: [color, enabled ? _tone(color, 1) : color],
+      ).createShader(Offset.zero & size)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2.0
       ..strokeCap = StrokeCap.round
@@ -1181,9 +1223,15 @@ class _EqualizerCurvePainter extends CustomPainter {
     canvas.drawPath(linePath, strokePaint);
 
     final dotPaint = Paint()..color = color;
-    final dotRadius = gains.length > 6 ? 2.6 : 3.2;
+    final dotRadius = gains.length > 6 ? 4.3 : 5.0;
     for (var i = 0; i < points.length; i++) {
       final pt = points[i];
+      dotPaint.color = enabled ? _tone(color, i / (points.length - 1)) : color;
+      canvas.drawCircle(
+        pt,
+        dotRadius + 2,
+        Paint()..color = const Color(0xff111820),
+      );
       if (i == activeBandIndex) {
         canvas.drawCircle(
           pt,

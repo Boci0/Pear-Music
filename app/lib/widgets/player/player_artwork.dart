@@ -1,3 +1,5 @@
+import '../local_artwork.dart';
+import '../record_print.dart';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
@@ -61,6 +63,7 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
   late final Animation<double> _syncAnimation;
 
   int _lyricsVersion = 0;
+  String? _mountedLyricsSong;
   final GlobalKey _visualizerKey = GlobalKey();
 
   @override
@@ -159,8 +162,7 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
     final isAccentDark = ThemeData.estimateBrightnessForColor(baseShadowColor) == Brightness.dark;
     final isLight = ArtworkPalette.prefersDarkText(song);
     // The colour the lyrics text actually uses (the Lyrics text colour
-    // setting can override the cover's guess): the card behind the lyrics,
-    // the visualizer and the border all follow it.
+    // setting can override the cover's guess) also guides the backdrop and visualizer.
     final darkText = LyricsDisplay.resolveDarkText(
       mode: LyricsDisplay.mode.value,
       artworkPrefersDarkText: isLight,
@@ -227,7 +229,7 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
         },
       );
     } else if (initialBytes != null && initialBytes.isNotEmpty) {
-      imageWidget = Image.memory(
+      imageWidget = LocalArtwork.memory(
         initialBytes,
         key: ValueKey('mem_${song?.id ?? initialBytes.hashCode}'),
         width: size,
@@ -238,6 +240,8 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
         gaplessPlayback: true,
         errorBuilder: (_, _, _) => _placeholder(scheme),
       );
+    } else if (song != null && (song.artwork?.isEmpty ?? true)) {
+      imageWidget = RecordPrint(song.id, size: size, radius: 0);
     } else if (song != null) {
       imageWidget = FutureBuilder<Uint8List?>(
         key: ValueKey('async_${song.id}'),
@@ -246,7 +250,7 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
         builder: (context, snapshot) {
           final bytes = snapshot.data ?? initialBytes;
           if (bytes == null || bytes.isEmpty) return _placeholder(scheme);
-          return Image.memory(
+          return LocalArtwork.memory(
             bytes,
             width: size,
             height: size,
@@ -377,16 +381,9 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
       alignment: Alignment.center,
       children: [
         RepaintBoundary(
-          child: Container(
+          child: SizedBox(
             width: size,
             height: size,
-            decoration: BoxDecoration(
-              borderRadius: radius,
-              border: Border.all(
-                color: Colors.white.withValues(alpha: 0.18),
-                width: 1.0,
-              ),
-            ),
             child: ClipRRect(
               borderRadius: radius,
               clipBehavior: Clip.antiAlias,
@@ -396,6 +393,11 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
                 builder: (context, cachedBackdrop) {
                   final isLyricsActive = _lyricsAnimController.value > 0.0;
                   final isLyricsFullyOpen = _lyricsShown;
+                  // A cover never opened for lyrics needs no hidden scroll
+                  // controller or listeners. Keep state once opened.
+                  if (isLyricsActive || isLyricsFullyOpen) {
+                    _mountedLyricsSong = song?.id;
+                  }
                   final visualizerTopFade = isLyricsActive
                       ? 1.0 - 0.65 * _lyricsAnimController.value
                       : 1.0;
@@ -460,7 +462,7 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
                             ],
                         ),
                       ),
-                      // Equalizer spectrum visualizer stacked behind lyrics and border.
+                      // Equalizer spectrum visualizer stacked behind lyrics.
                       // The key keeps the same visualizer (and its bars) when
                       // the lyrics mask is added or removed around it.
                       if (song != null && playerService != null && useSynthesizer)
@@ -473,7 +475,8 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
                             child: visualizer,
                           ),
                         ),
-                      if (song != null && playerService != null)
+                      if (song != null && playerService != null &&
+                          _mountedLyricsSong == song.id)
                         Visibility(
                           visible: isLyricsActive,
                           maintainState: true,
@@ -489,24 +492,6 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
                             ),
                           ),
                         ),
-                      // Razor-thin crisp border framing the big artwork
-                      Positioned.fill(
-                        child: IgnorePointer(
-                          child: Container(
-                            decoration: BoxDecoration(
-                              borderRadius: radius,
-                              border: Border.all(
-                                color: (isLyricsFullyOpen && darkText)
-                                    ? Colors.black.withValues(alpha: 0.12)
-                                    : (isLyricsFullyOpen
-                                        ? Colors.white.withValues(alpha: 0.22)
-                                        : Colors.white.withValues(alpha: 0.16)),
-                                width: 1.0,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
                       if (song != null && playerService != null)
                         Positioned(
                           top: 10,
@@ -1042,14 +1027,12 @@ class _PlayerPillButtonState extends State<PlayerPillButton> {
 
     final Color bgColor;
     final Color borderColor;
-    final Color shadowColor;
 
     if (isActive) {
       bgColor = _isPressed
           ? accent.withValues(alpha: 0.90)
           : (_isHovered ? accent.withValues(alpha: 0.96) : accent);
       borderColor = Colors.white.withValues(alpha: _isHovered ? 0.45 : 0.30);
-      shadowColor = accent.withValues(alpha: 0.40);
     } else {
       bgColor = Colors.black.withValues(
         alpha: _isPressed ? 0.62 : (_isHovered ? 0.52 : 0.42),
@@ -1057,7 +1040,6 @@ class _PlayerPillButtonState extends State<PlayerPillButton> {
       borderColor = Colors.white.withValues(
         alpha: _isHovered ? 0.34 : 0.26,
       );
-      shadowColor = Colors.black.withValues(alpha: 0.25);
     }
 
     Widget button = MouseRegion(
@@ -1097,11 +1079,11 @@ class _PlayerPillButtonState extends State<PlayerPillButton> {
                 color: borderColor,
                 width: 1.0,
               ),
-              boxShadow: [
+              boxShadow: const [
                 BoxShadow(
-                  color: shadowColor,
+                  color: Color(0x40000000),
                   blurRadius: 6.0,
-                  offset: const Offset(0, 2),
+                  offset: Offset(0, 2),
                 ),
               ],
             ),

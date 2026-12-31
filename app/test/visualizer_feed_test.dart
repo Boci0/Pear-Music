@@ -13,6 +13,8 @@ import 'package:peerm_app/widgets/player/mini_visualizer.dart';
 class _FakePlayer extends ChangeNotifier implements PlayerService {
   _FakePlayer({this.isPlaying = false});
   bool isPlaying;
+  @override
+  bool switchingLocalTrack = false;
   final _pos = StreamController<Duration>.broadcast();
 
   @override
@@ -70,6 +72,66 @@ void main() {
       expect(feed.changes.value, initial + 2);
       feed.processFft(audible);
       expect(feed.changes.value, initial + 2);
+    });
+
+    test('only a visible fallback consumes position updates', () {
+      final player = _FakePlayer();
+      feed.acquire(player);
+      addTearDown(() {
+        feed.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        feed.release();
+        player.dispose();
+      });
+      expect(player._pos.hasListener, isFalse);
+      player.isPlaying = true;
+      player.notifyListeners();
+      expect(player._pos.hasListener, isTrue);
+      feed.debugSetNativeFft(true);
+      expect(player._pos.hasListener, isFalse);
+      feed.debugSetNativeFft(false);
+      expect(player._pos.hasListener, isTrue);
+      feed.didChangeAppLifecycleState(AppLifecycleState.hidden);
+      expect(player._pos.hasListener, isFalse);
+      feed.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      expect(player._pos.hasListener, isTrue);
+      player.isPlaying = false;
+      player.notifyListeners();
+      expect(player._pos.hasListener, isFalse);
+    });
+
+    test('Windows local handoff ends on resume, timeout or hide',
+        () async {
+      if (!Platform.isWindows) return;
+      final player = _FakePlayer(isPlaying: true);
+      feed.acquire(player);
+      addTearDown(() {
+        feed.release();
+        player.dispose();
+      });
+      void transition(bool loading) {
+        player.switchingLocalTrack = loading;
+        player.isPlaying = !loading;
+        player.notifyListeners();
+      }
+
+      transition(true);
+      expect(feed.debugHoldingCapture, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      transition(false);
+      expect(feed.debugHoldingCapture, isFalse);
+      transition(true);
+      await Future<void>.delayed(const Duration(milliseconds: 380));
+      expect(feed.debugHoldingCapture, isFalse);
+      transition(false);
+      transition(true);
+      player.switchingLocalTrack = false;
+      player.notifyListeners();
+      expect(feed.debugHoldingCapture, isFalse);
+      transition(false);
+      transition(true);
+      feed.didChangeAppLifecycleState(AppLifecycleState.hidden);
+      expect(feed.debugHoldingCapture, isFalse);
+      feed.didChangeAppLifecycleState(AppLifecycleState.resumed);
     });
 
     test('capture is held while any visualizer is on screen', () {
@@ -158,6 +220,19 @@ void main() {
         p.step(playing: playing, targets: targets);
       }
     }
+
+    test('both sides retain the original frequency mapping and trail', () async {
+      final p = SpectrumPhysics();
+      const n = VisualizerFeed.barCount;
+      final targets = List<double>.generate(n, (i) => i / n);
+      await run(p, 1, playing: true, targets: targets);
+      for (var i = 0; i < n; i++) {
+        final d = ((i + 0.5) / n * 2 - 1).abs();
+        final index = (((d - 1 / n) / (1 - 2 / n)).clamp(0.0, 1.0) * (n - 1)).round();
+        expect(p.display[i], closeTo(targets[index] * 0.42, 1e-10));
+        expect(p.trail[i], p.display[i]);
+      }
+    });
 
     test('bars grow in from nothing and settle once playback stops', () async {
       final p = SpectrumPhysics();

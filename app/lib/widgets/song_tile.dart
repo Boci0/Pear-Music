@@ -1,3 +1,5 @@
+import 'local_artwork.dart';
+import 'record_print.dart';
 import 'pear_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -12,6 +14,7 @@ import '../theme/tokens.dart';
 import 'live_badge.dart';
 import 'pear_network_artwork.dart';
 import 'pear_popup.dart';
+import 'song_options.dart';
 import 'playlist_actions.dart';
 import 'tactile_button.dart';
 
@@ -34,13 +37,18 @@ class SongTile extends StatelessWidget {
   /// Null keeps the plain source/size label.
   final String? metaSuffix;
 
+  /// Local playback time, kept separate from the track length in History.
+  final String? playedTime;
+
   /// Position in its list, from 1, shown as "01" before the cover; null draws
   /// no column.
   final int? number;
+  final bool useRecordPrint;
 
 
   const SongTile({
     this.number,
+    this.useRecordPrint = false,
     super.key,
     required this.song,
     this.queue,
@@ -54,11 +62,15 @@ class SongTile extends StatelessWidget {
     this.onCtrlTap,
     this.onShiftTap,
     this.metaSuffix,
+    this.playedTime,
   });
 
   /// Opens the options sheet for [song] (the control port's /sheet check).
   static Future<void> showMenuFor(BuildContext context, Song song) =>
-      SongTile(song: song)._showMenu(context);
+      SongTile(song: song)._showMenu(
+        context,
+        anchor: popupAnchorBelowRight(context),
+      );
 
   /// The right-click menu at [position]; the control port opens it this way.
   static Future<void> showContextMenuFor(
@@ -67,154 +79,47 @@ class SongTile extends StatelessWidget {
     Offset position,
   ) => SongTile(song: song)._showContextMenu(context, position);
 
-  Future<void> _showMenu(BuildContext context, {Offset? anchor}) async {
+  Future<void> _showMenu(
+    BuildContext context, {
+    Offset? anchor,
+    bool atPointer = false,
+  }) async {
     final controller = context.read<AppController>();
-    final isFav = controller.isFavorite(song.id);
-    final action = await showPearPopup<String>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      maxWidth: 376,
+    final action = await showSongOptions(
+      context,
+      song,
       anchor: anchor,
-      anchorAlignRight: true,
-      builder: (ctx) => _menu(ctx, isFav),
+      atPointer: atPointer,
     );
-    if (!context.mounted) return;
-    if (action != null) {
+    if (context.mounted && action != null) {
       await _applyAction(context, controller, action);
     }
   }
 
-  /// The options sheet: the song, three quick actions, then flat rows.
-  // shortcut: no Download audio / video, Track info or Remove from playlist
-  // rows here, the song menu has no such actions; online songs get those on
-  // their own tile.
-  Widget _menu(BuildContext ctx, bool isFav) {
-    final scheme = Theme.of(ctx).colorScheme;
-    void pick(String a) => Navigator.pop(ctx, a);
-    PearSheetButton quick(String label, IconData icon, String id) =>
-        PearSheetButton(label: label, icon: icon, stacked: true, onTap: () => pick(id));
-    return SafeArea(
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            PearSheetTitle(
-              song.titleOnly,
-              leading: _Artwork(song: song, isCurrent: false),
-              subtitle: [
-                if (song.artist?.isNotEmpty ?? false) song.artist!,
-                ?song.durationLabel,
-              ].join(' · '),
-              trailing: IconButton(
-                tooltip: isFav ? 'Remove from favorites' : 'Add to favorites',
-                icon: Icon(
-                  isFav ? Icons.favorite : Icons.favorite_border,
-                  color: isFav ? scheme.primary : null,
-                ),
-                onPressed: () => pick('favorite'),
-              ),
-            ),
-            PearSheetActions(
-              children: [
-                quick('Next', Icons.playlist_play_rounded, 'play_next'),
-                quick('Queue', Icons.queue_music_rounded, 'add_to_queue'),
-                quick('Radio', Icons.sensors_rounded, 'radio'),
-              ],
-            ),
-            PearSheetRow(
-              label: 'Add to playlist',
-              icon: Icons.playlist_add_rounded,
-              chevron: true,
-              onTap: () => pick('playlist'),
-            ),
-            if (song.sourceDeviceId == 'stream')
-              PearSheetRow(
-                label: 'Save to library',
-                icon: Icons.download_rounded,
-                onTap: () => pick('save_stream'),
-              ),
-            PearSheetRow(
-              label: 'Copy title',
-              icon: Icons.copy_rounded,
-              onTap: () => pick('copy_title'),
-            ),
-            if (song.sourceDeviceId != 'stream')
-              PearSheetRow(
-                label: 'Remove from library',
-                icon: Icons.delete_outline_rounded,
-                danger: true,
-                onTap: () => pick('remove'),
-              ),
-            const SizedBox(height: 12),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// Right-click context menu: the desktop native equivalent of the long-press
-  /// sheet, anchored at the pointer with the same actions.
-  Future<void> _showContextMenu(BuildContext context, Offset position) async {
-    final controller = context.read<AppController>();
-    final isFav = controller.isFavorite(song.id);
-    final scheme = Theme.of(context).colorScheme;
-    final selected = await showPearContextMenu(context, position, [
-      const PearMenuEntry('radio', 'Start Radio'),
-      const PearMenuEntry('play_next', 'Play next'),
-      const PearMenuEntry(
-        'add_to_queue',
-        'Add to queue',
-      ),
-      if (song.sourceDeviceId == 'stream')
-        const PearMenuEntry(
-          'save_stream',
-          'Save to library',
-        ),
-      PearMenuEntry(
-        'favorite',
-        isFav ? 'Remove from favorites' : 'Add to favorites',
-        color: isFav ? scheme.primary : null,
-        separatorBefore: true,
-      ),
-      const PearMenuEntry('playlist', 'Add to playlist'),
-      const PearMenuEntry('copy_title', 'Copy title'),
-      if (song.sourceDeviceId != 'stream')
-        PearMenuEntry(
-          'remove',
-          'Remove from library',
-          color: scheme.error,
-          separatorBefore: true,
-        ),
-    ]);
-    if (!context.mounted) return;
-    if (selected != null) {
-      await _applyAction(context, controller, selected);
-    }
-  }
+  Future<void> _showContextMenu(BuildContext context, Offset position) =>
+      _showMenu(context, anchor: position, atPointer: true);
 
   /// Runs a menu choice. Shared by the long-press sheet and the right-click
   /// context menu so both stay in sync.
   Future<void> _applyAction(
     BuildContext context,
     AppController controller,
-    String action,
+    SongOption action,
   ) async {
     if (!context.mounted) return;
-    if (action == 'play_next') {
+    if (action == SongOption.next) {
       controller.playNext(song);
-    } else if (action == 'add_to_queue') {
+    } else if (action == SongOption.queue) {
       controller.addToQueue(song);
-    } else if (action == 'radio') {
+    } else if (action == SongOption.radio) {
       await controller.startRadio(song);
-    } else if (action == 'save_stream') {
+    } else if (action == SongOption.save) {
       await controller.saveStreamToLibrary(song);
-    } else if (action == 'favorite') {
+    } else if (action == SongOption.favorite) {
       await controller.toggleFavorite(song.id, song: song);
-    } else if (action == 'playlist') {
+    } else if (action == SongOption.playlist) {
       await showAddToPlaylistSheet(context, controller, song);
-    } else if (action == 'copy_title') {
+    } else if (action == SongOption.copy) {
       await Clipboard.setData(ClipboardData(text: song.title));
       if (context.mounted) {
         ScaffoldMessenger.of(context).hideCurrentSnackBar();
@@ -226,7 +131,7 @@ class SongTile extends StatelessWidget {
           ),
         );
       }
-    } else if (action == 'remove') {
+    } else if (action == SongOption.remove) {
       await _confirmRemove(context, controller);
     }
   }
@@ -235,29 +140,7 @@ class SongTile extends StatelessWidget {
     BuildContext context,
     AppController controller,
   ) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => PearAlertDialog(
-        title: Text('Remove "${song.title}"?'),
-        content: const Text(
-          'This permanently deletes the song from this device and removes it from '
-          'your library and playlists.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(ctx).colorScheme.error,
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Remove'),
-          ),
-        ],
-      ),
-    );
+    final ok = await confirmLibraryChange(context, Notice.remove, song: song.title);
     if (ok == true) {
       await controller.removeSong(song);
     }
@@ -364,7 +247,8 @@ class SongTile extends StatelessWidget {
                   child: Stack(
                     alignment: Alignment.centerLeft,
                     children: [
-                      PearRowLook.accentBar(context, current: isCurrent),
+                      if (playedTime == null && sourceId != 'favorites')
+                        PearRowLook.accentBar(context, current: isCurrent),
                       Padding(
                         padding: const EdgeInsets.only(left: PearRowLook.contentInset, right: 12),
                         child: LayoutBuilder(
@@ -406,7 +290,7 @@ class SongTile extends StatelessWidget {
                                       ),
                                     ),
                                   ),
-                                _Artwork(song: song, isCurrent: isCurrent),
+                                _Artwork(song: song, isCurrent: isCurrent, useRecordPrint: useRecordPrint),
                                 const SizedBox(width: 12),
                                 Expanded(
                                   child: Column(
@@ -584,6 +468,18 @@ class SongTile extends StatelessWidget {
                                     const SizedBox(width: 4),
                                   ],
                                 ],
+                                if (playedTime != null)
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 4),
+                                    child: Text(
+                                      playedTime!,
+                                      style: theme.textTheme.bodySmall?.copyWith(
+                                        fontSize: 12.5,
+                                        fontFeatures: const [FontFeature.tabularFigures()],
+                                        color: theme.colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
                                 if (!isSelecting) ...[
                                   Builder(
                                     builder: (menuContext) => _ActionButton(
@@ -621,11 +517,15 @@ class _Artwork extends StatelessWidget {
   final Song song;
   final bool isCurrent;
 
-  const _Artwork({required this.song, required this.isCurrent});
+  final bool useRecordPrint;
+  const _Artwork({required this.song, required this.isCurrent, this.useRecordPrint = false});
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    if (useRecordPrint && (song.artwork?.isEmpty ?? true)) {
+      return RecordPrint(song.id, size: PearRow.cover, radius: PearGlassTokens.r(10));
+    }
     final initialBytes = ArtworkPalette.cachedBytes(song);
     final decodeWidth = PearRow.dense && MediaQuery.devicePixelRatioOf(context) <= 1.5
         ? 64
@@ -651,7 +551,7 @@ class _Artwork extends StatelessWidget {
     } else if (initialBytes != null && initialBytes.isNotEmpty) {
       image = ClipRRect(
         borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-        child: Image.memory(
+        child: LocalArtwork.memory(
           initialBytes,
           key: ValueKey('tile_mem_${song.id}'),
           width: PearRow.cover,
@@ -672,7 +572,7 @@ class _Artwork extends StatelessWidget {
           if (bytes == null || bytes.isEmpty) return _placeholder(scheme);
           return ClipRRect(
             borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-            child: Image.memory(
+            child: LocalArtwork.memory(
               bytes,
               key: ValueKey('tile_mem_${song.id}'),
               width: PearRow.cover,

@@ -58,6 +58,9 @@ class VisualizerFeed with WidgetsBindingObserver {
   StreamSubscription<int?>? _sessionIdSub;
   bool _hasNativeFft = false;
   bool _wasapiRunning = false;
+  Timer? _handoff;
+  @visibleForTesting
+  bool get debugHoldingCapture => _handoff != null;
   int _wasapiGeneration = 0;
   Future<void> _wasapiOp = Future<void>.value();
 
@@ -69,6 +72,9 @@ class VisualizerFeed with WidgetsBindingObserver {
   Timer? _frameWatchdog;
   bool _loggedFirstFrame = false;
   bool _androidRunning = false;
+  int? _startingGeneration;
+  int? _bindingSession;
+  int _bindSerial = 0;
   int? _currentBoundSessionId;
 
   /// Bumped on every stop, so a start that was still in flight can tell it
@@ -109,6 +115,7 @@ class VisualizerFeed with WidgetsBindingObserver {
     if (_hasNativeFft == value) return;
     _hasNativeFft = value;
     _silentFrames = 0;
+    _syncFallbackClock();
     changes.value++;
   }
 
@@ -181,21 +188,38 @@ class VisualizerFeed with WidgetsBindingObserver {
   }
 
   void _bind(PlayerService player) {
-    _isAppForeground = true;
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _isAppForeground = lifecycle == null ||
+        lifecycle == AppLifecycleState.resumed ||
+        lifecycle == AppLifecycleState.inactive;
     _windowFocused = WindowFocus.focused.value;
     _lastPlayerPlaying = player.playing;
     final key = _songKeyOf(player);
     _lastSongId = key.id;
     _lastSongArt = key.art;
-    _basePositionMs = player.position?.inMilliseconds ?? 0;
-    _lastPositionUpdateEpoch = DateTime.now().millisecondsSinceEpoch;
-    _positionSub = player.positionStream.listen((pos) {
-      _basePositionMs = pos.inMilliseconds;
-      _lastPositionUpdateEpoch = DateTime.now().millisecondsSinceEpoch;
-    });
     WidgetsBinding.instance.addObserver(this);
     player.addListener(_onPlayerChanged);
     WindowFocus.focused.addListener(_onWindowFocusChanged);
+  }
+
+  // Native spectra already carry the motion. Only the synthetic fallback
+  // needs the position stream, including seek updates while it is visible.
+  void _syncFallbackClock() {
+    final player = _player;
+    if (_clients == 0 || player == null || _hasNativeFft ||
+        !renderActive || !player.playing) {
+      _positionSub?.cancel();
+      _positionSub = null;
+      return;
+    }
+    if (_positionSub != null) return;
+    _recordPosition(player.position ?? Duration.zero);
+    _positionSub = player.positionStream.listen(_recordPosition);
+  }
+
+  void _recordPosition(Duration position) {
+    _basePositionMs = position.inMilliseconds;
+    _lastPositionUpdateEpoch = DateTime.now().millisecondsSinceEpoch;
   }
 
   void _unbind() {
@@ -206,6 +230,8 @@ class VisualizerFeed with WidgetsBindingObserver {
     _player?.removeListener(_onPlayerChanged);
     WindowFocus.focused.removeListener(_onWindowFocusChanged);
     _player = null;
+    _hasNativeFft = false;
+    _silentFrames = 0;
     _lastPlayerPlaying = false;
     _lastSongId = null;
     _lastSongArt = null;
@@ -239,7 +265,7 @@ class VisualizerFeed with WidgetsBindingObserver {
   void _onPlayerChanged() {
     final nowPlaying = playing;
     final key = _songKeyOf(_player);
-    if (nowPlaying == _lastPlayerPlaying &&
+    if (_handoff == null && nowPlaying == _lastPlayerPlaying &&
         key.id == _lastSongId &&
         key.art == _lastSongArt) {
       return;
@@ -247,9 +273,8 @@ class VisualizerFeed with WidgetsBindingObserver {
     _lastPlayerPlaying = nowPlaying;
     _lastSongId = key.id;
     _lastSongArt = key.art;
-    if (nowPlaying) {
-      _basePositionMs = _player?.position?.inMilliseconds ?? 0;
-      _lastPositionUpdateEpoch = DateTime.now().millisecondsSinceEpoch;
+    if (nowPlaying && _positionSub != null) {
+      _recordPosition(_player?.position ?? Duration.zero);
     }
     _syncCapture();
     changes.value++;
@@ -257,8 +282,17 @@ class VisualizerFeed with WidgetsBindingObserver {
 
   /// Starts or stops the native capture to match [playing] and [renderActive].
   void _syncCapture() {
+    _syncFallbackClock();
     if (_clients > 0 && playing && renderActive) {
+      _handoff?.cancel();
+      _handoff = null;
       _startCapture();
+    } else if (_wasapiRunning && renderActive && _clients > 0 &&
+        _player!.switchingLocalTrack) {
+      // Windows captures the output endpoint, independent of the file.
+      // Avoid joining and restarting its thread between adjacent local tracks.
+      // A failed or stalled open must never hold capture indefinitely.
+      _handoff ??= Timer(const Duration(milliseconds: 350), _stopCapture);
     } else {
       _stopCapture();
     }
@@ -280,6 +314,8 @@ class VisualizerFeed with WidgetsBindingObserver {
   }
 
   void _stopCapture() {
+    _handoff?.cancel();
+    _handoff = null;
     _stopWasapiCapture();
     _stopAndroidCapture();
     for (var i = 0; i < barCount; i++) {
@@ -288,13 +324,17 @@ class VisualizerFeed with WidgetsBindingObserver {
   }
 
   Future<void> _startAndroidCapture() async {
-    if (kIsWeb || !Platform.isAndroid) return;
+    if (kIsWeb || !Platform.isAndroid || _androidRunning) return;
     final generation = _androidGeneration;
+    // The card, dots and mini player can all mount in the same frame.
+    if (_startingGeneration == generation) return;
+    _startingGeneration = generation;
     try {
       // Asked for with an explanation (see VisualizerPermission), never here:
       // the visualizer starts by itself when the player opens, and a bare
       // system prompt at that moment would come out of nowhere.
       final status = await Permission.microphone.status;
+      if (generation != _androidGeneration) return;
       if (!status.isGranted) {
         _setNativeFft(false);
         return;
@@ -310,8 +350,13 @@ class VisualizerFeed with WidgetsBindingObserver {
 
       _androidSub ??= _androidStream.receiveBroadcastStream().listen(
         (raw) {
+          if (generation != _androidGeneration) return;
           if (raw is List && raw.isNotEmpty) {
             _setNativeFft(true);
+            if (raw is Float64List) {
+              _processFft(raw);
+              return;
+            }
             final len = raw.length;
             if (_androidFftBuffer.length != len) {
               _androidFftBuffer = Float64List(len);
@@ -323,17 +368,18 @@ class VisualizerFeed with WidgetsBindingObserver {
           }
         },
         onError: (_) {
-          _setNativeFft(false);
+          if (generation == _androidGeneration) _setNativeFft(false);
         },
       );
 
       _sessionIdSub?.cancel();
       _sessionIdSub = player.androidAudioSessionIdStream.listen((newId) {
-        if (_clients == 0 || !playing) return;
-        final target = (newId != null && newId > 0) ? newId : 0;
-        if (target != _currentBoundSessionId) {
-          _bindAndroidSession(target);
+        if (_clients == 0 || !playing || !renderActive ||
+            generation != _androidGeneration) {
+          return;
         }
+        final target = (newId != null && newId > 0) ? newId : 0;
+        unawaited(_bindAndroidSession(target));
       });
 
       final currentId = player.androidAudioSessionId;
@@ -341,39 +387,46 @@ class VisualizerFeed with WidgetsBindingObserver {
       await _bindAndroidSession(initialTarget);
     } catch (e) {
       DebugLog.write('[visualizer] native FFT start failed: $e');
-      _setNativeFft(false);
+      if (generation == _androidGeneration) _setNativeFft(false);
+    } finally {
+      if (_startingGeneration == generation) _startingGeneration = null;
     }
   }
 
   Future<void> _bindAndroidSession(int sessionId) async {
-    if (_currentBoundSessionId == sessionId && _androidRunning) return;
-    final generation = _androidGeneration;
+    if (_bindingSession == sessionId ||
+        (_bindingSession == null && _currentBoundSessionId == sessionId && _androidRunning)) {
+      return;
+    }
+    _bindingSession = sessionId;
+    final serial = ++_bindSerial;
     try {
       final success = await _androidChannel
               .invokeMethod<bool>('start', {'sessionId': sessionId}) ??
           false;
-      if (generation != _androidGeneration) {
-        // Stopped while starting: leave nothing running.
-        if (success) {
-          unawaited(
-            _androidChannel.invokeMethod('stop').catchError((_) => null),
-          );
-        }
-        return;
-      }
-      if (success) {
-        _androidRunning = true;
-        _currentBoundSessionId = sessionId;
-      }
+      // Start and stop use the same ordered platform channel. Never issue
+      // a second stop from an old reply after a newer session has started.
+      if (serial != _bindSerial) return;
+      _androidRunning = success;
+      _currentBoundSessionId = success ? sessionId : null;
+      if (!success) _setNativeFft(false);
     } catch (e) {
       DebugLog.write('[visualizer] native FFT bind failed: $e');
-      _setNativeFft(false);
+      if (serial == _bindSerial) {
+        _androidRunning = false;
+        _currentBoundSessionId = null;
+        _setNativeFft(false);
+      }
+    } finally {
+      if (serial == _bindSerial) _bindingSession = null;
     }
   }
 
   void _stopAndroidCapture() {
     if (kIsWeb || !Platform.isAndroid) return;
     _androidGeneration++;
+    _bindSerial++;
+    _bindingSession = null;
     _androidRunning = false;
     _currentBoundSessionId = null;
     _setNativeFft(false);
@@ -395,6 +448,10 @@ class VisualizerFeed with WidgetsBindingObserver {
       _fftSub?.cancel();
       _fftSub = SystemAudioVisualizer.fftStream.listen(
         (raw) {
+          if (!_wasapiRunning || generation != _wasapiGeneration ||
+              _handoff != null) {
+            return;
+          }
           if (raw.isNotEmpty) {
             if (!_loggedFirstFrame) {
               // Once per start, not per frame: confirms the capture works.
@@ -410,6 +467,7 @@ class VisualizerFeed with WidgetsBindingObserver {
           }
         },
         onError: (Object e) {
+          if (!_wasapiRunning || generation != _wasapiGeneration) return;
           DebugLog.write('[visualizer] Windows capture stream error: $e');
           _setNativeFft(false);
         },
@@ -447,6 +505,7 @@ class VisualizerFeed with WidgetsBindingObserver {
     if (kIsWeb || !Platform.isWindows || !_wasapiRunning) return;
     _wasapiRunning = false;
     _wasapiGeneration++;
+    if (_loggedFirstFrame) _setNativeFft(false);
     _frameWatchdog?.cancel();
     _frameWatchdog = null;
     _fftSub?.cancel();
@@ -604,6 +663,7 @@ class VisualizerFeed with WidgetsBindingObserver {
   /// stand-in when there is no native spectrum, at most once per millisecond
   /// however many widgets are ticking.
   void refresh() {
+    if (_hasNativeFft && !awaitingPermission) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now == _lastRefreshMs) return;
     _lastRefreshMs = now;
@@ -731,7 +791,8 @@ class SpectrumPhysics {
     }
 
     if (playing) {
-      for (int i = 0; i < barCount; i++) {
+      // Mirrored bins share targets, initial conditions and dynamics.
+      for (int i = 0; i < barCount ~/ 2; i++) {
         final targetVal = targets[_bands[i]];
 
         double cur = display[i];
@@ -756,6 +817,9 @@ class SpectrumPhysics {
         } else {
           trail[i] = math.max(display[i], trail[i] - _trailDecay * k);
         }
+        final mirror = barCount - 1 - i;
+        display[mirror] = display[i];
+        trail[mirror] = trail[i];
       }
     } else {
       final double decayMul = math.pow(0.88, k).toDouble();

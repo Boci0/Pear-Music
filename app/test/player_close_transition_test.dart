@@ -84,7 +84,10 @@ void main() {
     ));
     await tester.tap(find.text('Open player'));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 65));
+    final opening = tester.getRect(find.byType(PlayerScreen));
     await tester.pump(const Duration(milliseconds: 600));
+    expect(tester.getRect(find.byType(PlayerScreen)), opening);
 
     await controller.updateSynthesizerBar(true);
     PlayerArtwork.showLyricsNotifier.value = true;
@@ -96,6 +99,7 @@ void main() {
 
     // Mid-transition: nothing has been swapped yet.
     expect(find.byType(PlayerScreen), findsOneWidget);
+    expect(tester.getRect(find.byType(PlayerScreen)), opening);
     expect(identity.synthesizerBar, isTrue);
     expect(PlayerArtwork.isLyricsShowing, isTrue);
     // The leaving page is a still picture, not live video or lyrics.

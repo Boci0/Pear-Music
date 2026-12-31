@@ -180,7 +180,7 @@ void main() {
 
     await tester.tap(find.byTooltip('Playback speed'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Speed · '), findsOneWidget);
+    expect(find.byKey(const ValueKey('speed_ruler')), findsOneWidget);
 
     // Widen past the pane breakpoint while the dialog is up.
     tester.view.physicalSize = const Size(1400, 900);
@@ -188,7 +188,7 @@ void main() {
 
     // The hand-off must not pop the dialog (it used to pop whatever route was
     // on top) and must not latch itself off.
-    expect(find.textContaining('Speed · '), findsOneWidget);
+    expect(find.byKey(const ValueKey('speed_ruler')), findsOneWidget);
     expect(find.byType(PlayerScreen), findsOneWidget);
 
     // Close the dialog, then a later build retries the hand-off.

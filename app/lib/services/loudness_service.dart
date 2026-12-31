@@ -212,6 +212,20 @@ class LoudnessService {
     return _spans.containsKey(key) && !_needsOnsets.contains(key);
   }
 
+  static Future<void> savePlaybackAnalysis(Song song, LoudnessAnalysis analysis) async {
+    await load();
+    if (isMeasured(song)) return;
+    _storeAnalysis(keyFor(song), analysis);
+  }
+
+  static void _storeAnalysis(String key, LoudnessAnalysis result) {
+    _lufs[key] = result.lufs;
+    _spans[key] = result;
+    _needsOnsets.remove(key);
+    _onsetDurations.remove(key);
+    _scheduleSave();
+  }
+
   /// Where the level in the voice range jumps up in [song] (see
   /// [LoudnessAnalysis.onsetsMs]), or null until it has been measured.
   static List<Duration>? onsetsFor(Song song) {
@@ -310,10 +324,12 @@ class LoudnessService {
     // Settle speculative playback requests before enqueueing them. Rapid
     // skips used to build a serial backlog of full decodes for abandoned
     // songs. Finished tracks without a guard still get measured as usual.
-    final settleFirst = Platform.isWindows && stillWanted != null;
+    final settleFirst = (Platform.isWindows || Platform.isAndroid) &&
+        stillWanted != null;
     if (settleFirst) {
       if (!stillWanted()) return known;
-      final delay = debugSettleDelayOverride ?? _windowsSettle;
+      final delay = debugSettleDelayOverride ??
+          (Platform.isAndroid ? _androidSettle : _windowsSettle);
       if (delay > Duration.zero) await Future<void>.delayed(delay);
       if (!stillWanted()) return known;
       if (isMeasured(song)) return _lufs[key];
@@ -332,11 +348,7 @@ class LoudnessService {
         DebugLog.write('[loudness] measuring "${song.title}" failed: $e');
       }
       if (result != null) {
-        _lufs[key] = result.lufs;
-        _spans[key] = result;
-        _needsOnsets.remove(key);
-        _onsetDurations.remove(key);
-        _scheduleSave();
+        _storeAnalysis(key, result);
         DebugLog.write(
           '[loudness] "${song.title}" = ${result.lufs.toStringAsFixed(1)} LUFS, '
           'music ${result.musicStart.toStringAsFixed(1)}s to '
@@ -394,7 +406,7 @@ class LoudnessService {
       // the transition settle first. The song meanwhile plays at the typical
       // level.
       final settle = debugSettleDelayOverride ?? _androidSettle;
-      if (settle > Duration.zero) {
+      if (!settled && settle > Duration.zero) {
         await Future<void>.delayed(settle);
       }
       final ok = await ytDlpChannel.invokeMethod<bool>('decodeToWav', {

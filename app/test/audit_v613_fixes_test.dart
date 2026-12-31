@@ -432,11 +432,16 @@ void main() {
       lib.setSongLength('trk1', const Duration(seconds: 45));
       lib.dispose();
 
-      // Wait briefly for the unawaited flush triggered by dispose().
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      final saved = jsonDecode(
-        await File(p.join(dir.path, 'index.json')).readAsString(),
-      ) as List;
+      // Observe the asynchronous write from dispose without triggering a
+      // second save. Worker startup can take longer on a busy CI runner.
+      final index = File(p.join(dir.path, 'index.json'));
+      final elapsed = Stopwatch()..start();
+      late List saved;
+      do {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        saved = jsonDecode(await index.readAsString()) as List;
+      } while (saved.single['durationMs'] == null &&
+          elapsed.elapsed < const Duration(seconds: 5));
       expect(saved.single['durationMs'], 45000);
     });
 

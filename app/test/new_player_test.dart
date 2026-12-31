@@ -14,6 +14,7 @@ import 'package:peerm_app/services/player_theme.dart';
 import 'package:peerm_app/services/screen_awake.dart';
 import 'package:peerm_app/services/youtube_service.dart';
 import 'package:peerm_app/widgets/player/player_artwork.dart';
+import 'package:peerm_app/widgets/record_print.dart';
 import 'package:peerm_app/widgets/player/player_controls.dart';
 import 'package:peerm_app/widgets/player/player_stage_body.dart';
 import 'package:provider/provider.dart';
@@ -26,8 +27,8 @@ void main() {
     const channel = MethodChannel('plugins.flutter.io/path_provider');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
-      return Directory.systemTemp.path;
-    });
+          return Directory.systemTemp.path;
+        });
   });
 
   tearDown(PlayerArtwork.closeLyrics);
@@ -35,6 +36,8 @@ void main() {
   Future<IdentityService> pumpPlayer(
     WidgetTester tester, {
     Size size = const Size(480, 900),
+    String title = 'Song 1',
+    String? artist,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1.0;
@@ -55,7 +58,8 @@ void main() {
     );
     final song = Song(
       id: 's1',
-      title: 'Song 1',
+      title: title,
+      artist: artist,
       fileName: 's1.mp3',
       size: 1024,
       checksum: 'chk_s1',
@@ -72,9 +76,7 @@ void main() {
           ChangeNotifierProvider<IdentityService>.value(value: identity),
           ChangeNotifierProvider<LibraryService>.value(value: library),
           ChangeNotifierProvider<HistoryService>.value(value: history),
-          ChangeNotifierProvider<PlayerTheme>.value(
-            value: PlayerTheme(player),
-          ),
+          ChangeNotifierProvider<PlayerTheme>.value(value: PlayerTheme(player)),
         ],
         child: const MaterialApp(home: PlayerScreen()),
       ),
@@ -123,6 +125,31 @@ void main() {
     expect(find.text('Song options'), findsOneWidget);
     expect(find.text('Track info'), findsOneWidget);
   });
+
+  testWidgets(
+    'a long title and artist leave the controls accessible on a small phone',
+    (tester) async {
+      await pumpPlayer(
+        tester,
+        size: const Size(320, 640),
+        title: 'A long song title that continues across several lines of text',
+        artist: 'A very long artist name that also needs to fit',
+      );
+      expect(tester.takeException(), isNull);
+      expect(
+        find.descendant(
+          of: find.byType(PlayerArtworkHero),
+          matching: find.byType(RecordPrint),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        tester.getBottomLeft(find.byTooltip('Queue')).dy,
+        lessThanOrEqualTo(578),
+      );
+      expect(find.byTooltip('Add to favorites').hitTestable(), findsOneWidget);
+    },
+  );
 
   testWidgets('the Lyrics and Cover tabs switch the picture', (tester) async {
     await pumpPlayer(tester);

@@ -501,6 +501,15 @@ class ExternalSourceService {
     }
   }
 
+  /// Downloaders name files with provider-specific IDs, while playlists use
+  /// the registered ID. Only an exact URL match can link the two safely.
+  static String? registeredIdForUrl(String url) {
+    for (final entry in _registry.values) {
+      if (entry.url == url) return entry.id;
+    }
+    return null;
+  }
+
   /// Looks up a previously registered external source by its cache/song ID.
   static ExternalSourceEntry? lookup(String id) {
     final clean = id.startsWith('stream_') ? id.substring(7) : id;

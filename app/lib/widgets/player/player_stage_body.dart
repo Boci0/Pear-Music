@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -7,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../../controllers/app_controller.dart';
 import '../../models/song.dart';
+import '../../services/ambient_ticker.dart';
 import '../../services/artwork_palette.dart';
 import '../../services/external_source_service.dart';
 import '../../services/lyrics_display.dart';
@@ -14,7 +14,11 @@ import '../../services/player_service.dart';
 import '../../services/screen_awake.dart';
 import '../../services/video_service.dart';
 import '../../theme/glass.dart';
-import '../pear_app_bar.dart';
+import '../action_panel.dart';
+import '../pear_popup.dart';
+import '../playlist_artwork.dart';
+import '../pear_sheet.dart';
+import 'playback_tool.dart';
 import '../song_tile.dart';
 import '../tactile_button.dart';
 import 'equalizer_dialog.dart';
@@ -53,10 +57,24 @@ class PlayerStageBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
-    final gutter = MediaQuery.sizeOf(context).width >= 420 ? 24.0 : 20.0;
+    final size = MediaQuery.sizeOf(context);
+    final gutter = size.width >= 420 ? 24.0 : 20.0;
+    // Only distribute spare space on tall phones, after reserving the
+    // square cover, title, controls and queue handle.
+    final room =
+        (size.height -
+                MediaQuery.paddingOf(context).vertical -
+                size.width -
+                370)
+            .clamp(0.0, 72.0);
     return RepaintBoundary(
       child: Padding(
-        padding: EdgeInsets.fromLTRB(gutter, 0, gutter, 62.0 + bottomInset + 12),
+        padding: EdgeInsets.fromLTRB(
+          gutter,
+          0,
+          gutter,
+          62.0 + bottomInset + 12,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -64,13 +82,13 @@ class PlayerStageBody extends StatelessWidget {
             // and tools stay put.
             Expanded(child: _buildView(context)),
             PlayerSeekBar(player: player, duration: duration, accent: accent),
-            const SizedBox(height: 12),
+            SizedBox(height: 12 + room / 4),
             PlayerTransport(
               player: player,
               controller: controller,
               accent: accent,
             ),
-            const SizedBox(height: 4),
+            SizedBox(height: 4 + room / 6),
             StageToolsRow(
               player: player,
               controller: controller,
@@ -126,7 +144,8 @@ class PlayerStageBody extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 16),
             child: LayoutBuilder(
-              builder: (context, box) => Center(
+              builder: (context, box) => Align(
+                alignment: video ? Alignment.center : const Alignment(0, 0.3),
                 child: video
                     ? PlayerVideoView(
                         accent: accent,
@@ -272,9 +291,7 @@ class PlayerStageLandscapeBody extends StatelessWidget {
                       ),
                     ],
                   );
-                  return fits
-                      ? column
-                      : SingleChildScrollView(child: column);
+                  return fits ? column : SingleChildScrollView(child: column);
                 },
               ),
             ),
@@ -288,7 +305,7 @@ class PlayerStageLandscapeBody extends StatelessWidget {
 /// Which picture the player shows.
 enum PlayerView { cover, video, lyrics }
 
-/// Cover / Video / Lyrics as a small pill switch, the selected one filled.
+/// View tabs use the same underline as the Library filters.
 /// Video only appears for a song that has a picture; with a single view left
 /// there is nothing to switch and the switch hides.
 class PlayerViewTabs extends StatelessWidget {
@@ -351,26 +368,20 @@ class PlayerViewTabs extends StatelessWidget {
         // held sideways.
         return FittedBox(
           fit: BoxFit.scaleDown,
-          child: Container(
-            padding: const EdgeInsets.all(3),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.07),
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final view in views)
-                  _ViewTab(
-                    label: view.name[0].toUpperCase() + view.name.substring(1),
-                    selected: view == selected,
-                    onTap: () {
-                      TactileFeedback.selection();
-                      select(context, view);
-                    },
-                  ),
-              ],
-            ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final view in views)
+                _ViewTab(
+                  accent: accent,
+                  label: view.name[0].toUpperCase() + view.name.substring(1),
+                  selected: view == selected,
+                  onTap: () {
+                    TactileFeedback.selection();
+                    select(context, view);
+                  },
+                ),
+            ],
           ),
         );
       },
@@ -379,11 +390,13 @@ class PlayerViewTabs extends StatelessWidget {
 }
 
 class _ViewTab extends StatelessWidget {
+  final Color accent;
   final String label;
   final bool selected;
   final VoidCallback onTap;
 
   const _ViewTab({
+    required this.accent,
     required this.label,
     required this.selected,
     required this.onTap,
@@ -396,22 +409,27 @@ class _ViewTab extends StatelessWidget {
       button: true,
       child: InkWell(
         mouseCursor: WidgetStateMouseCursor.clickable,
-        customBorder: const StadiumBorder(),
+        borderRadius: BorderRadius.circular(6),
         onTap: onTap,
         child: AnimatedContainer(
           duration: _ViewStage.duration,
           curve: Curves.easeOutCubic,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          margin: const EdgeInsets.symmetric(horizontal: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 10),
           decoration: BoxDecoration(
-            color: selected
-                ? Colors.white.withValues(alpha: 0.14)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(999),
+            border: Border(
+              bottom: BorderSide(
+                width: 2,
+                color: selected
+                    ? ArtworkPalette.controlAccent(accent)
+                    : Colors.transparent,
+              ),
+            ),
           ),
           child: Text(
             label,
             style: TextStyle(
-              fontSize: 13,
+              fontSize: 14,
               fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
               color: selected
                   ? Colors.white
@@ -505,15 +523,15 @@ class StageSongInfo extends StatelessWidget {
       (p) => p.isBufferingNext,
     );
     final theme = Theme.of(context);
-    final muted = Colors.white.withValues(alpha: 0.55);
+    final muted = Colors.white.withValues(alpha: 0.72);
     final isStream = song.sourceDeviceId == 'stream';
     final isExternal = isStream && ExternalSourceService.isExternalId(song.id);
     final extSource = isExternal
         ? ExternalSourceService.sourceLabelForId(song.id)
         : '';
     final rawArtist = song.artist ?? '';
-    final extSubtitle = rawArtist.isEmpty ||
-            rawArtist.toLowerCase() == extSource.toLowerCase()
+    final extSubtitle =
+        rawArtist.isEmpty || rawArtist.toLowerCase() == extSource.toLowerCase()
         ? extSource
         : '$extSource · $rawArtist';
     // The artist (plus external source tag), or the connection while a stream starts.
@@ -522,9 +540,7 @@ class StageSongInfo extends StatelessWidget {
         : (isExternal ? extSubtitle : rawArtist);
 
     return Row(
-      crossAxisAlignment: compact
-          ? CrossAxisAlignment.center
-          : CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Expanded(
           child: InkWell(
@@ -540,10 +556,10 @@ class StageSongInfo extends StatelessWidget {
                   maxLines: compact ? 1 : 2,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.headlineSmall?.copyWith(
-                    fontSize: compact ? 17 : 22,
+                    fontSize: compact ? 17 : 25,
                     height: 1.2,
                     fontWeight: FontWeight.w700,
-                    letterSpacing: -0.3,
+                    letterSpacing: -0.6,
                   ),
                 ),
                 if (subtitle.isNotEmpty && !compact) ...[
@@ -553,7 +569,7 @@ class StageSongInfo extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 14,
+                      fontSize: 15,
                       color: connecting && isStream ? accent : muted,
                     ),
                   ),
@@ -604,8 +620,9 @@ class StageToolsRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final speed = context.select<PlayerService, double>((p) => p.speed);
-    final eqEnabled =
-        context.select<PlayerService, bool>((p) => p.equalizerEnabled);
+    final eqEnabled = context.select<PlayerService, bool>(
+      (p) => p.equalizerEnabled,
+    );
     final isStream = song.sourceDeviceId == 'stream';
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceAround,
@@ -713,7 +730,9 @@ class _SleepToolButton extends StatefulWidget {
 }
 
 class _SleepToolButtonState extends State<_SleepToolButton> {
-  Timer? _ticker;
+  void _tick(Duration _) {
+    if (mounted) setState(() {});
+  }
 
   @override
   void initState() {
@@ -732,14 +751,16 @@ class _SleepToolButtonState extends State<_SleepToolButton> {
     }
   }
 
+  bool _listening = false;
+
   void _syncTicker() {
-    if (widget.player.isSleepTimerActive) {
-      _ticker ??= Timer.periodic(const Duration(seconds: 1), (_) {
-        if (mounted) setState(() {});
-      });
+    final active = widget.player.isSleepTimerActive;
+    if (_listening == active) return;
+    _listening = active;
+    if (active) {
+      AmbientTicker.seconds.addListener(_tick);
     } else {
-      _ticker?.cancel();
-      _ticker = null;
+      AmbientTicker.seconds.removeListener(_tick);
     }
   }
 
@@ -750,8 +771,7 @@ class _SleepToolButtonState extends State<_SleepToolButton> {
 
   @override
   void dispose() {
-    _ticker?.cancel();
-    _ticker = null;
+    AmbientTicker.seconds.removeListener(_tick);
     widget.player.removeListener(_onPlayerChanged);
     super.dispose();
   }
@@ -792,18 +812,27 @@ class PlayerMoreButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return PearMenuButton<String>(
-      tooltip: 'More',
-      icon: Icons.more_vert_rounded,
-      onSelected: (action) => action == 'info'
-          ? StreamQualityInfoDialog.show(context)
-          : SongTile.showMenuFor(context, song),
-      itemBuilder: (_) => const [
-        PopupMenuItem(value: 'options', child: Text('Song options')),
-        PopupMenuItem(value: 'info', child: Text('Track info')),
-      ],
-    );
+    return SizedBox.square(dimension:40,child:IconButton(padding:EdgeInsets.zero,tooltip:'More',icon:const Icon(Icons.more_vert_rounded),onPressed:() async {
+      final result=await showPlayerMore(context,song,anchor:popupAnchorBelowRight(context));
+      if(!context.mounted)return;
+      if(result=='info')StreamQualityInfoDialog.show(context);
+      if(result=='options')SongTile.showMenuFor(context,song);
+    }));
   }
+}
+
+Future<String?> showPlayerMore(BuildContext context,Song song,{Offset? anchor}) {
+  final player=context.read<PlayerService>();
+  return showActionPanel<String>(context,width:360,anchoredWidth:332,anchor:anchor,builder:(desktop)=>Builder(builder:(c)=>Material(
+    color:const Color(0xff131c24),clipBehavior:Clip.antiAlias,borderRadius:BorderRadius.vertical(top:const Radius.circular(20),bottom:Radius.circular(desktop?20:0)),
+    child:SafeArea(top:false,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+      Stack(children:[Positioned.fill(child:ToolDots(player)),Padding(padding:const EdgeInsets.fromLTRB(20,20,10,14),child:Row(children:[
+        PlaylistArtwork(firstSong:song,size:50),const SizedBox(width:14),Expanded(child:Text(song.title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:18,fontWeight:FontWeight.bold,color:Colors.white))),const ToolClose()
+      ]))]),
+      PearSheetRow(label:'Song options',icon:Icons.queue_music_rounded,onTap:()=>Navigator.pop(c,'options')),
+      PearSheetRow(label:'Track info',icon:Icons.info_outline_rounded,onTap:()=>Navigator.pop(c,'info')),
+      const SizedBox(height:12)
+    ]))))));
 }
 
 /// The full-height lyrics in the player: a rounded panel with every line,
@@ -849,41 +878,35 @@ class _StageLyricsPanelState extends State<StageLyricsPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final shape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(10),
-      side: BorderSide(
-        color: Colors.white.withValues(alpha: PearGlassTokens.edge),
-      ),
-    );
-    return DecoratedBox(
-      decoration: ShapeDecoration(
-        color: PearGlassTokens.angularPanel,
-        shape: shape,
-      ),
-      child: ClipPath(
-        clipper: ShapeBorderClipper(shape: shape),
-        // The options sit in their own strip so the lines never run under
-        // them.
+    final tint = ArtworkPalette.controlAccent(widget.accent);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(20),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              PearGlassTokens.playerPanel(tint),
+              PearGlassTokens.canvas.withValues(alpha: .88),
+            ],
+          ),
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Container(
-              height: 44,
+              height: 40,
               alignment: Alignment.centerRight,
-              padding: const EdgeInsets.only(right: 4),
-              decoration: BoxDecoration(
-                border: Border(
-                  bottom: BorderSide(
-                    color: Colors.white.withValues(alpha: 0.08),
-                  ),
-                ),
-              ),
+              padding: const EdgeInsets.only(right: 6),
               child: TextButton.icon(
                 onPressed: () => showLyricSyncSheet(
                   context,
                   song: widget.song,
                   player: widget.player,
-                  onLyricsUpdated: () => setState(() => _version++),
+                  onLyricsUpdated: () {
+                    if (mounted) setState(() => _version++);
+                  },
                 ),
                 icon: const Icon(Icons.tune_rounded, size: 15),
                 label: const Text('Options', style: TextStyle(fontSize: 13)),

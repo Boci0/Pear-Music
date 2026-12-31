@@ -122,6 +122,7 @@ class PlayerLandscapeBody extends StatelessWidget {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          if (compact) Padding(padding:const EdgeInsets.only(bottom:16),child:PlayerSongInfo(song:song)),
                           ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: 480),
                             child: PlayerSeekBar(

@@ -1,22 +1,21 @@
+export '../widgets/playlist_artwork.dart' show PlaylistArtwork;
+import '../widgets/playlist_artwork.dart';
 import '../widgets/pear_empty_state.dart';
-import '../widgets/pear_sheet.dart';
-import 'package:flutter/foundation.dart';
+import '../widgets/playlist_dialogs.dart';
+import '../widgets/playlist_options.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../controllers/app_controller.dart';
 import '../models/playlist.dart';
 import '../models/song.dart';
-import '../services/artwork_palette.dart';
 import '../theme/glass.dart';
 import '../widgets/import_export_sheet.dart';
 import '../widgets/pear_app_bar.dart';
-import '../widgets/pear_network_artwork.dart';
 import '../widgets/pear_popup.dart';
-import '../widgets/pear_page_route.dart';
+import 'home_shell.dart';
 import '../widgets/player_bar.dart';
 import '../widgets/tactile_button.dart';
-import 'playlist_detail_screen.dart';
 
 /// Lists the user's playlists with create / play / rename / delete.
 class PlaylistsScreen extends StatelessWidget {
@@ -37,53 +36,47 @@ class PlaylistsScreen extends StatelessWidget {
             icon: const Icon(Icons.playlist_add_rounded),
             onPressed: () => showPlaylistImportDialog(context, controller),
           ),
-          TactileIconButton(
-            tooltip: 'New playlist',
-            icon: const Icon(Icons.add),
-            onPressed: () => createPlaylist(context, controller),
-          ),
+          if (playlists.isNotEmpty)
+            TextButton.icon(
+              onPressed: () => createPlaylist(context, controller),
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('New playlist'),
+            ),
         ],
       ),
       // If pushed as a separate route, show the mini player bar. When embedded
       // inside HomeShell, HomeShell's own PlayerBar handles playback controls.
       bottomNavigationBar: showPlayerBar ? const PlayerBar() : null,
       body: playlists.isEmpty
-          ? _EmptyPlaylists(
-              onCreate: () => createPlaylist(context, controller),
-            )
+          ? EmptyPlaylists(onCreate: () => createPlaylist(context, controller))
           : LayoutBuilder(
               builder: (context, constraints) {
-                // Wide windows get a multi-column card grid; phones keep the
-                // single-column list.
-                final columns = (constraints.maxWidth / 420).floor().clamp(
-                  1,
-                  3,
-                );
-
-                Widget tileAt(int i) =>
-                    playlistTile(context, controller, playlists[i]);
-
-                Widget itemAt(int i) => i < playlists.length
-                    ? tileAt(i)
-                    : newPlaylistTile(context, controller);
-
-                if (columns <= 1) {
-                  return ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(6, 4, 6, 16),
-                    itemExtent: 72.0,
-                    itemCount: playlists.length + 1,
-                    itemBuilder: (context, i) => itemAt(i),
-                  );
-                }
+                const gap = 16.0;
+                final width = constraints.maxWidth;
+                final inset = width >= 900 ? 28.0 : 16.0;
+                final available = width - 2 * inset;
+                final columns = width < 310
+                    ? 1
+                    : width < 560
+                    ? 2
+                    : ((available + gap) / 184).floor().clamp(3, 6);
+                final side = (available - gap * (columns - 1)) / columns;
                 return GridView.builder(
-                  padding: const EdgeInsets.fromLTRB(6, 4, 6, 16),
+                  padding: EdgeInsets.fromLTRB(inset, 10, inset, 24),
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: columns,
-                    mainAxisExtent: 72,
-                    crossAxisSpacing: 0,
+                    crossAxisSpacing: gap,
+                    mainAxisSpacing: 16,
+                    mainAxisExtent:
+                        side + 26 + MediaQuery.textScalerOf(context).scale(36),
                   ),
-                  itemCount: playlists.length + 1,
-                  itemBuilder: (context, i) => itemAt(i),
+                  itemCount: playlists.length,
+                  itemBuilder: (context, i) => playlistTile(
+                    context,
+                    controller,
+                    playlists[i],
+                    coverSize: side,
+                  ),
                 );
               },
             ),
@@ -95,8 +88,9 @@ class PlaylistsScreen extends StatelessWidget {
   static Widget playlistTile(
     BuildContext context,
     AppController controller,
-    Playlist pl,
-  ) {
+    Playlist pl, {
+    double? coverSize,
+  }) {
     final isCurrentPlaylist =
         controller.player.queueSourceId == 'playlist:${pl.id}';
     final isPlayingThisPlaylist =
@@ -105,6 +99,7 @@ class PlaylistsScreen extends StatelessWidget {
     return _PlaylistTile(
       key: ValueKey(pl.id),
       playlist: pl,
+      coverSize: coverSize,
       isActive: isCurrentPlaylist,
       isPlaying: isPlayingThisPlaylist,
       onPlay: () {
@@ -116,182 +111,39 @@ class PlaylistsScreen extends StatelessWidget {
           controller.playPlaylist(pl);
         }
       },
-      onRename: () => _renamePlaylist(context, controller, pl),
-      onDelete: () => _confirmDelete(context, controller, pl),
     );
   }
-
-  /// The "New playlist" card that ends the list.
-  static Widget newPlaylistTile(
-    BuildContext context,
-    AppController controller,
-  ) => _NewPlaylistTile(onTap: () => createPlaylist(context, controller));
 
   static Future<void> createPlaylist(
     BuildContext context,
     AppController controller,
   ) async {
-    final name = await _askPlaylistName(context);
+    final name = await askPlaylistName(context);
     if (name == null || name.trim().isEmpty) return;
     await controller.createPlaylist(name);
   }
 
-  static Future<String?> _askPlaylistName(
-    BuildContext context, {
-    String? initialName,
-  }) {
-    // The dialog route remains mounted during its exit animation. Let the
-    // field own its controller until the route actually leaves the tree.
-    var draft = initialName ?? '';
-    return showDialog<String>(
-      context: context,
-      useRootNavigator: true,
-      builder: (ctx) => PearAlertDialog(
-        title: Text(initialName == null ? 'New playlist' : 'Rename playlist'),
-        content: TextFormField(
-          initialValue: initialName,
-          autofocus: true,
-          textCapitalization: TextCapitalization.sentences,
-          decoration: const InputDecoration(hintText: 'Playlist name'),
-          onChanged: (value) => draft = value,
-          onFieldSubmitted: (value) => Navigator.pop(ctx, value),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, draft),
-            child: Text(initialName == null ? 'Create' : 'Rename'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  static Future<void> _confirmDelete(
-    BuildContext context,
-    AppController controller,
-    Playlist playlist,
-  ) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      useRootNavigator: true,
-      builder: (ctx) => PearAlertDialog(
-        title: Text('Delete "${playlist.name}"?'),
-        content: const Text(
-          'The songs stay in your library; only the playlist '
-          'is removed.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(ctx).colorScheme.error,
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
-    );
-    if (ok == true) {
-      await controller.deletePlaylist(playlist.id);
-    }
-  }
-
-  static Future<void> _renamePlaylist(
-    BuildContext context,
-    AppController controller,
-    Playlist playlist,
-  ) async {
-    final name = await _askPlaylistName(context, initialName: playlist.name);
-    if (name == null || name.trim().isEmpty) return;
-    await controller.renamePlaylist(playlist.id, name.trim());
-  }
 }
 
-/// Trailing "New playlist" card at the end of the playlist list or grid.
-class _NewPlaylistTile extends StatelessWidget {
-  final VoidCallback onTap;
-
-  const _NewPlaylistTile({required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(PearGlassTokens.r(16)),
-        child: InkWell(
-          mouseCursor: WidgetStateMouseCursor.clickable,
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(PearGlassTokens.r(16)),
-          hoverColor: Colors.white.withValues(alpha: 0.055),
-          child: Ink(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(PearGlassTokens.r(16)),
-              color: Colors.white.withValues(
-                alpha: PearGlassTokens.cardFill,
-              ),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
-            ),
-            child: Row(
-              children: [
-                const SizedBox(width: 16),
-                Icon(
-                  Icons.add_rounded,
-                  size: 22,
-                  color: theme.colorScheme.primary,
-                ),
-                const SizedBox(width: 12),
-                Text(
-                  'New playlist',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+/// Used by the Gallery and the test control port.
+Future<void> showPlaylistOptionsFor(BuildContext context, Playlist playlist) async {
+  await openPlaylistOptions(context, playlist);
 }
-
-/// Opens a playlist's options sheet (the control port's /sheet check).
-Future<void> showPlaylistOptionsFor(BuildContext context, Playlist playlist) =>
-    _PlaylistTile(
-      playlist: playlist,
-      isActive: false,
-      onPlay: () {},
-      onRename: () {},
-      onDelete: () {},
-    )._showMenu(context);
 
 class _PlaylistTile extends StatelessWidget {
   final Playlist playlist;
+  final double? coverSize;
   final bool isActive;
   final bool isPlaying;
   final VoidCallback onPlay;
-  final VoidCallback onRename;
-  final VoidCallback onDelete;
 
   const _PlaylistTile({
     super.key,
     required this.playlist,
+    this.coverSize,
     required this.isActive,
     this.isPlaying = false,
     required this.onPlay,
-    required this.onRename,
-    required this.onDelete,
   });
 
   @override
@@ -299,7 +151,119 @@ class _PlaylistTile extends StatelessWidget {
     final theme = Theme.of(context);
     final controller = context.read<AppController>();
 
-    final firstSong = PlaylistArtwork.firstSongOf(controller, playlist);
+    final covers = playlist.songIds
+        .map(controller.findSongById)
+        .whereType<Song>()
+        .take(4)
+        .toList();
+    final count = playlist.songIds.length;
+
+    void open() {
+      TactileFeedback.click();
+      HomeShell.openCollection(context, playlistId: playlist.id);
+    }
+
+    final play = TactileIconButton(
+      tooltip: isPlaying ? 'Pause' : (isActive ? 'Resume' : 'Play all'),
+      icon: Icon(
+        coverSize != null
+            ? (isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded)
+            : isPlaying
+            ? Icons.pause_circle_filled_rounded
+            : Icons.play_circle_fill_rounded,
+        color: coverSize != null
+            ? theme.colorScheme.onPrimary
+            : theme.colorScheme.primary,
+        size: 28,
+      ),
+      onPressed: onPlay,
+    );
+    final options = Builder(
+      builder: (menuContext) => TactileIconButton(
+        icon: Icon(
+          Icons.more_vert_rounded,
+          size: 20,
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+        tooltip: 'Playlist options',
+        onPressed: () =>
+            _showMenu(context, anchor: popupAnchorBelowRight(menuContext)),
+      ),
+    );
+    final side = coverSize;
+    if (side != null) {
+      return RepaintBoundary(
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: open,
+            onLongPress: () => _showMenu(context),
+            onSecondaryTapDown: (details) =>
+                _showMenu(context, anchor: details.globalPosition, atPointer: true),
+            borderRadius: BorderRadius.circular(16),
+            child: Column(
+              children: [
+                Stack(
+                  children: [
+                    PlaylistCover(songs: covers, size: side),
+                    if (count > 0)
+                      Positioned(
+                        right: 8,
+                        bottom: 8,
+                        child: Material(
+                          shape: const CircleBorder(),
+                          color: theme.colorScheme.primary,
+                          child: play,
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              playlist.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 16,
+                                height: 1.2,
+                                fontWeight: FontWeight.w700,
+                                color: isActive
+                                    ? theme.colorScheme.primary
+                                    : null,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '$count ${count == 1 ? "song" : "songs"}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                height: 1.2,
+                                color: Colors.white60,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      options,
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
 
     return RepaintBoundary(
       child: Padding(
@@ -312,43 +276,28 @@ class _PlaylistTile extends StatelessWidget {
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             mouseCursor: WidgetStateMouseCursor.clickable,
-            onTap: () {
-              TactileFeedback.click();
-              Navigator.of(context).push(
-                PearPageRoute(
-                  builder: (_) => PlaylistDetailScreen(playlistId: playlist.id),
-                  // Lets the wide rail light this playlist.
-                  settings: RouteSettings(name: playlist.id),
-                ),
-              );
-            },
+            onTap: open,
+            onLongPress: () => _showMenu(context),
+            onSecondaryTapDown: (details) =>
+                _showMenu(context, anchor: details.globalPosition, atPointer: true),
             hoverColor: Colors.white.withValues(alpha: 0.055),
             child: Ink(
-              // A graphite tile with a thin edge matching the clipped radius.
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(PearGlassTokens.r(14)),
                 color: isActive
-                    ? Colors.white.withValues(alpha: 0.06)
-                    : Colors.white.withValues(alpha: 0.025),
-                border: Border.all(
-                  color: isActive
-                      ? theme.colorScheme.primary
-                      : PearGlassTokens.cardRim,
-                ),
+                    ? PearSection.playlists.highlight
+                    : PearSection.playlists.panel.withValues(alpha: .75),
               ),
               child: SizedBox(
-                height: 64,
+                height: 80,
                 child: Stack(
                   alignment: Alignment.centerLeft,
                   children: [
                     Padding(
-                      padding: const EdgeInsets.only(left: 14, right: 8),
+                      padding: const EdgeInsets.only(left: 8, right: 4),
                       child: Row(
                         children: [
-                          PlaylistArtwork(
-                            firstSong: firstSong,
-                            isActive: isActive,
-                          ),
+                          PlaylistCover(songs: covers, size: 56),
                           const SizedBox(width: 14),
                           Expanded(
                             child: Column(
@@ -366,61 +315,21 @@ class _PlaylistTile extends StatelessWidget {
                                   ),
                                 ),
                                 const SizedBox(height: 4),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 7,
-                                    vertical: 2,
-                                  ),
-                                  decoration: BoxDecoration(
+                                Text(
+                                  '$count ${count == 1 ? "song" : "songs"}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.bodySmall?.copyWith(
                                     color: isActive
-                                        ? theme.colorScheme.primary.withValues(
-                                            alpha: 0.15,
-                                          )
-                                        : Colors.white.withValues(alpha: 0.05),
-                                    borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-                                  ),
-                                  child: Text(
-                                    '${playlist.songIds.length} track${playlist.songIds.length == 1 ? '' : 's'}',
-                                    style: theme.textTheme.labelSmall?.copyWith(
-                                      color: isActive
-                                          ? theme.colorScheme.primary
-                                          : theme.colorScheme.onSurfaceVariant
-                                                .withValues(alpha: 0.8),
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w500,
-                                    ),
+                                        ? theme.colorScheme.primary
+                                        : theme.colorScheme.onSurfaceVariant,
                                   ),
                                 ),
                               ],
                             ),
                           ),
-                          TactileIconButton(
-                            tooltip: isPlaying
-                                ? 'Pause'
-                                : (isActive ? 'Resume' : 'Play all'),
-                            icon: Icon(
-                              isPlaying
-                                  ? Icons.pause_circle_filled_rounded
-                                  : Icons.play_circle_fill_rounded,
-                              color: theme.colorScheme.primary,
-                              size: 28,
-                            ),
-                            onPressed: onPlay,
-                          ),
-                          Builder(
-                            builder: (menuContext) => TactileIconButton(
-                              icon: Icon(
-                                Icons.more_vert_rounded,
-                                size: 20,
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                              tooltip: 'Playlist options',
-                              onPressed: () => _showMenu(
-                                context,
-                                anchor: popupAnchorBelowRight(menuContext),
-                              ),
-                            ),
-                          ),
+                          play,
+                          options,
                         ],
                       ),
                     ),
@@ -434,241 +343,14 @@ class _PlaylistTile extends StatelessWidget {
     );
   }
 
-  Future<void> _showMenu(BuildContext context, {Offset? anchor}) async {
-    final controller = context.read<AppController>();
-    final action = await showPearPopup<String>(
-      context: context,
-      useRootNavigator: true,
-      showDragHandle: true,
-      maxWidth: 376,
-      anchor: anchor,
-      anchorAlignRight: true,
-      builder: (ctx) => SafeArea(
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              PearSheetTitle(
-                playlist.name,
-                leading: PlaylistArtwork(
-                  firstSong: PlaylistArtwork.firstSongOf(controller, playlist),
-                  size: 48,
-                ),
-                subtitle:
-                    '${playlist.songIds.length} track${playlist.songIds.length == 1 ? '' : 's'}',
-              ),
-              PearSheetActions(
-                children: [
-                  PearSheetButton(
-                    label: 'Play all',
-                    icon: Icons.play_arrow_rounded,
-                    filled: true,
-                    onTap: () => Navigator.pop(ctx, 'play'),
-                  ),
-                  PearSheetButton(
-                    label: 'Shuffle',
-                    icon: Icons.shuffle_rounded,
-                    onTap: () => Navigator.pop(ctx, 'shuffle'),
-                  ),
-                ],
-              ),
-              PearSheetRow(
-                label: 'Rename',
-                icon: Icons.edit_outlined,
-                onTap: () => Navigator.pop(ctx, 'rename'),
-              ),
-              PearSheetRow(
-                label: 'Export as .m3u8',
-                icon: Icons.file_upload_outlined,
-                onTap: () => Navigator.pop(ctx, 'export'),
-              ),
-              PearSheetRow(
-                label: 'Delete playlist',
-                icon: Icons.delete_outline_rounded,
-                danger: true,
-                onTap: () => Navigator.pop(ctx, 'delete'),
-              ),
-              const SizedBox(height: 12),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (!context.mounted) return;
-    if (action == 'play') {
-      onPlay();
-    } else if (action == 'shuffle') {
-      controller.playPlaylist(playlist, shuffle: true);
-    } else if (action == 'rename') {
-      onRename();
-    } else if (action == 'export') {
-      controller.exportPlaylistToM3u(playlist);
-    } else if (action == 'delete') {
-      onDelete();
-    }
+  void _showMenu(BuildContext context, {Offset? anchor, bool atPointer = false}) {
+    openPlaylistOptions(context, playlist, anchor: anchor, atPointer: atPointer);
   }
 }
 
-/// A playlist's thumbnail: its first song's cover, or the playlist icon
-/// when it has none. Shared by the Playlists list and the wide rail.
-class PlaylistArtwork extends StatelessWidget {
-  final Song? firstSong;
-  final bool isActive;
-  final double size;
-
-  /// Corner radius; null is the list's rounded 10.
-  final double? radius;
-
-  const PlaylistArtwork({
-    super.key,
-    required this.firstSong,
-    this.isActive = false,
-    this.size = 46,
-    this.radius,
-  });
-
-  /// The playlist's first song still in the library, for its cover.
-  static Song? firstSongOf(AppController controller, Playlist playlist) {
-    for (final id in playlist.songIds) {
-      final s = controller.findSongById(id);
-      if (s != null) return s;
-    }
-    return null;
-  }
-
-  BorderRadius get _corners =>
-      BorderRadius.circular(radius ?? PearGlassTokens.r(10));
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-
-    Widget content;
-    if (firstSong == null) {
-      content = Container(
-        width: size,
-        height: size,
-        decoration: BoxDecoration(
-          borderRadius: _corners,
-          color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
-        ),
-        child: Icon(
-          Icons.queue_music_rounded,
-          color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
-          size: size * 0.48,
-        ),
-      );
-    } else {
-      final song = firstSong!;
-      final bytes =
-          ArtworkPalette.cachedBytes(song) ??
-          (song.artwork != null &&
-                  song.artwork!.isNotEmpty &&
-                  !song.artwork!.startsWith('http') &&
-                  song.artwork!.length < 65536
-              ? ArtworkPalette.bytes(song)
-              : null);
-      final isNetwork =
-          song.artwork != null && song.artwork!.startsWith('http');
-      if (isNetwork) {
-        content = ClipRRect(
-          borderRadius: _corners,
-          child: PearNetworkArtwork(
-            key: ValueKey('pl_net_${song.id}'),
-            url: song.artwork,
-            videoId: song.id,
-            width: size,
-            height: size,
-            cacheWidth: (size * 2).round(),
-            placeholder: _fallback(scheme),
-          ),
-        );
-      } else if (bytes != null && bytes.isNotEmpty) {
-        content = ClipRRect(
-          borderRadius: _corners,
-          child: Image.memory(
-            bytes,
-            key: ValueKey('pl_mem_${song.id}'),
-            width: size,
-            height: size,
-            cacheWidth: (size * 2).round(),
-            fit: BoxFit.cover,
-            gaplessPlayback: true,
-            errorBuilder: (_, _, _) => _fallback(scheme),
-          ),
-        );
-      } else {
-        content = FutureBuilder<Uint8List?>(
-          key: ValueKey('pl_async_${song.id}'),
-          initialData: bytes,
-          future: ArtworkPalette.bytesAsync(song),
-          builder: (context, snap) {
-            final b = snap.data ?? bytes;
-            if (b != null && b.isNotEmpty) {
-              return ClipRRect(
-                borderRadius: _corners,
-                child: Image.memory(
-                  b,
-                  key: ValueKey('pl_mem_${song.id}'),
-                  width: size,
-                  height: size,
-                  cacheWidth: (size * 2).round(),
-                  fit: BoxFit.cover,
-                  gaplessPlayback: true,
-                  errorBuilder: (_, _, _) => _fallback(scheme),
-                ),
-              );
-            }
-            return _fallback(scheme);
-          },
-        );
-      }
-    }
-
-    if (!isActive) return content;
-    return Container(
-      width: size,
-      height: size,
-      foregroundDecoration: BoxDecoration(
-        borderRadius: _corners,
-        border: Border.all(
-          color: scheme.primary.withValues(alpha: 0.65),
-          width: 1.5,
-        ),
-      ),
-      child: content,
-    );
-  }
-
-  Widget _fallback(ColorScheme scheme) {
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        borderRadius: _corners,
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            scheme.primaryContainer,
-            scheme.primary.withValues(alpha: 0.5),
-          ],
-        ),
-      ),
-      child: Icon(
-        Icons.queue_music_rounded,
-        color: scheme.onPrimaryContainer,
-        size: size * 0.48,
-      ),
-    );
-  }
-}
-
-class _EmptyPlaylists extends StatelessWidget {
+class EmptyPlaylists extends StatelessWidget {
   final VoidCallback onCreate;
-  const _EmptyPlaylists({required this.onCreate});
+  const EmptyPlaylists({super.key, required this.onCreate});
 
   @override
   Widget build(BuildContext context) {
@@ -676,8 +358,8 @@ class _EmptyPlaylists extends StatelessWidget {
     // sheet; PearEmptyState takes one action.
     return PearEmptyState(
       icon: Icons.queue_music_rounded,
-      title: 'No playlists created yet',
-      message: 'Make one, or bring playlists in from another app.',
+      title: 'No playlists yet',
+      message: 'Create a playlist to gather songs in one place.',
       actionLabel: 'New playlist',
       onAction: onCreate,
     );

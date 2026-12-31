@@ -278,13 +278,11 @@ mixin _PlayerCrossfade on ChangeNotifier, _PlayerEqualizer {
     }());
   }
 
-  static String _videoIdOf(Song song) =>
-      RecommendationService.extractVideoId(song.id) ??
-      song.id.replaceFirst('stream_', '');
-
   bool _isReadyToStart(Song song) {
     if (song.sourceDeviceId == 'stream') {
-      return StreamCacheManager.isStreamCachedSync(_videoIdOf(song));
+      final id = StreamPlaybackResolver.videoIdFor(song);
+      return library.findLocalByVideoId(id) != null ||
+          StreamCacheManager.isStreamCachedSync(id);
     }
     return library.hasSongFile(song);
   }
@@ -299,8 +297,7 @@ mixin _PlayerCrossfade on ChangeNotifier, _PlayerEqualizer {
       RamAudioBuffer? ramBuf;
       String? videoId;
       if (file == null && song.sourceDeviceId == 'stream') {
-        videoId = RecommendationService.extractVideoId(song.id) ??
-            song.id.replaceFirst('stream_', '');
+        videoId = StreamPlaybackResolver.videoIdFor(song);
         file = await StreamCacheManager.getCachedFile(videoId);
         if (file == null) {
           ramBuf = StreamCacheManager.getRamCachedBuffer(videoId);
@@ -419,7 +416,7 @@ mixin _PlayerCrossfade on ChangeNotifier, _PlayerEqualizer {
       if (ramBuf != null && videoId != null && videoId.isNotEmpty) {
         final endedSong = song;
         unawaited(StreamCacheManager.flushRamToDisk(videoId).then((flushed) {
-          if (flushed != null &&
+          if (!Platform.isAndroid && flushed != null &&
               LoudnessService.isSupported &&
               !LoudnessService.isMeasured(endedSong)) {
             unawaited(LoudnessService.measure(endedSong, flushed.path));

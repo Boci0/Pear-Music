@@ -1,3 +1,4 @@
+import 'queue_controls.dart';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui';
@@ -10,6 +11,7 @@ import '../../services/player_service.dart';
 import '../../theme/glass.dart';
 import '../../theme/tokens.dart';
 import '../live_badge.dart';
+import '../record_print.dart';
 import '../pear_empty_state.dart';
 import '../pear_network_artwork.dart';
 import '../tactile_button.dart';
@@ -236,30 +238,30 @@ class _ExpandableQueueSheetState extends State<ExpandableQueueSheet>
     }
     _animController
         .animateTo(
-      0.0,
-      duration: const Duration(milliseconds: 230),
-      curve: Curves.easeOutCubic,
-    )
+          0.0,
+          duration: const Duration(milliseconds: 230),
+          curve: Curves.easeOutCubic,
+        )
         .then((_) {
-      if (mounted && _scrollController.hasClients) {
-        _scrollController.jumpTo(0.0);
-      }
-    });
+          if (mounted && _scrollController.hasClients) {
+            _scrollController.jumpTo(0.0);
+          }
+        });
   }
 
   void _expand() {
     if (!mounted) return;
     _animController
         .animateTo(
-      1.0,
-      duration: const Duration(milliseconds: 250),
-      curve: Curves.easeOutCubic,
-    )
+          1.0,
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOutCubic,
+        )
         .then((_) {
-      if (mounted) {
-        _scrollToCurrentSong(animate: true);
-      }
-    });
+          if (mounted) {
+            _scrollToCurrentSong(animate: true);
+          }
+        });
   }
 
   void _toggle() {
@@ -313,9 +315,7 @@ class _ExpandableQueueSheetState extends State<ExpandableQueueSheet>
       if (queue.isEmpty) return;
 
       final currentSongId = widget.player.currentSong?.id;
-      final index = currentSongId != null
-          ? queue.indexWhere((s) => s.id == currentSongId)
-          : widget.player.queueIndex;
+      final index = playingRow(queue, widget.player.queueIndex, currentSongId);
 
       if (index < 0 || index >= queue.length) return;
 
@@ -334,11 +334,13 @@ class _ExpandableQueueSheetState extends State<ExpandableQueueSheet>
       final double targetOffset;
       if (_scrollController.position.hasViewportDimension) {
         final viewportHeight = _scrollController.position.viewportDimension;
-        targetOffset =
-            (index * _queueRowExtent - (viewportHeight * 0.25)).clamp(0.0, maxScroll);
+        targetOffset = (index * _queueRowExtent - (viewportHeight * 0.25))
+            .clamp(0.0, maxScroll);
       } else {
-        targetOffset =
-            (index > 0 ? (index - 1) * _queueRowExtent : 0.0).clamp(0.0, maxScroll);
+        targetOffset = (index > 0 ? (index - 1) * _queueRowExtent : 0.0).clamp(
+          0.0,
+          maxScroll,
+        );
       }
 
       if ((_scrollController.offset - targetOffset).abs() > 2.0) {
@@ -366,8 +368,10 @@ class _ExpandableQueueSheetState extends State<ExpandableQueueSheet>
     _dragDistance += delta.abs();
     if (_dragDistance > 4.0) {
       _hasDragged = true;
-      final nextValue =
-          (_animController.value - (delta / travel)).clamp(0.0, 1.0);
+      final nextValue = (_animController.value - (delta / travel)).clamp(
+        0.0,
+        1.0,
+      );
       _animController.value = nextValue;
     }
   }
@@ -415,7 +419,8 @@ class _ExpandableQueueSheetState extends State<ExpandableQueueSheet>
     final totalHeight = mediaQuery.size.height;
     final bottomInset = mediaQuery.padding.bottom;
 
-    final peek = widget.peekHeight ??
+    final peek =
+        widget.peekHeight ??
         math.max(63.0, (widget.minChildSize * totalHeight) + bottomInset);
     final maxH = widget.maxHeight ?? (totalHeight * 0.50);
     final travel = math.max(1.0, maxH - peek);
@@ -423,18 +428,14 @@ class _ExpandableQueueSheetState extends State<ExpandableQueueSheet>
     return AnimatedBuilder(
       animation: _curvedAnimation,
       builder: (context, _) {
-        final currentHeight =
-            lerpDouble(peek, maxH, _curvedAnimation.value)!;
+        final currentHeight = lerpDouble(peek, maxH, _curvedAnimation.value)!;
         final isExpanded = _animController.value > 0.30;
 
-
-        final t = _curvedAnimation.value;
         // The radius no longer follows the animation: a radius that changes
         // every frame rebuilt the container's clip and shadow masks at 60 fps.
         // A blurred shadow on a panel this size is the pattern that used to
         // balloon GPU memory (see the glass shadow note in .dev_context.md),
-        // so the sheet keeps a constant rim and no drop shadow, like every
-        // PearGlass panel.
+        // so the sheet uses a flat fill with fixed corners.
         final radius = BorderRadius.vertical(
           top: Radius.circular(PearGlassTokens.r(24)),
         );
@@ -445,20 +446,10 @@ class _ExpandableQueueSheetState extends State<ExpandableQueueSheet>
           // rebuild a mask every frame, and nothing in the sheet paints past
           // its own bounds (the list viewport clips its rows).
           decoration: BoxDecoration(
-            // Neutral graphite, a touch lighter than the panels around it.
-            color: Color.alphaBlend(
-              Colors.white.withValues(alpha: 0.05),
-              PearGlassTokens.angularPanel,
+            color: PearGlassTokens.playerPanel(
+              ArtworkPalette.controlAccent(widget.accent),
             ),
             borderRadius: radius,
-            border: Border(
-              top: BorderSide(
-                color: Colors.white.withValues(
-                  alpha: lerpDouble(0.14, PearGlassTokens.edge, t)!,
-                ),
-                width: 1,
-              ),
-            ),
           ),
           child: Column(
             children: [
@@ -474,7 +465,7 @@ class _ExpandableQueueSheetState extends State<ExpandableQueueSheet>
               ),
 
               if (_animController.value > 0.001) ...[
-                const Divider(height: 1, color: Color(0x1AFFFFFF)),
+                const SizedBox(height: 1),
 
                 // Scrollable queue list. While the sheet animates, taps in the
                 // list area flip the sheet back instead of selecting a row
@@ -589,18 +580,29 @@ class _QueueHeaderWidgetState extends State<_QueueHeaderWidget> {
                   builder: (context, _) {
                     final queue = widget.player.queue;
                     final currentSongId = widget.player.currentSong?.id;
-                    final currentIndex = currentSongId != null
-                        ? queue.indexWhere((s) => s.id == currentSongId)
-                        : widget.player.queueIndex;
+                    final currentIndex = playingRow(
+                      queue,
+                      widget.player.queueIndex,
+                      currentSongId,
+                    );
                     final nextIndex = currentIndex >= 0 ? currentIndex + 1 : -1;
                     final nextSong =
-                        (nextIndex >= 0 && nextIndex < queue.length) ? queue[nextIndex] : null;
+                        (nextIndex >= 0 && nextIndex < queue.length)
+                        ? queue[nextIndex]
+                        : null;
 
                     if (widget.isExpanded) {
-                      return _buildExpandedToolbar(context, queue.length);
+                      return QueueHeading(
+                        player: widget.player,
+                        title: 'QUEUE',
+                      );
                     } else {
                       return _buildCollapsedPeek(
-                          context, queue.length, nextSong);
+                        context,
+                        queue.length,
+                        currentIndex,
+                        nextSong,
+                      );
                     }
                   },
                 ),
@@ -613,153 +615,70 @@ class _QueueHeaderWidgetState extends State<_QueueHeaderWidget> {
   }
 
   Widget _buildCollapsedPeek(
-      BuildContext context, int queueLength, Song? nextSong) {
+    BuildContext context,
+    int queueLength,
+    int currentIndex,
+    Song? nextSong,
+  ) {
     return Row(
       children: [
-        Icon(Icons.queue_music_rounded, size: 18, color: _readableAccent),
-        const SizedBox(width: 8),
-        Text(
-          'UP NEXT',
-          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-            fontSize: 11.5,
-            fontWeight: FontWeight.bold,
-            letterSpacing: 0.8,
-            color: _readableAccent,
-          ),
-        ),
-        const SizedBox(width: 6),
-        PearCountChip('$queueLength', color: _readableAccent, fontSize: 10),
         if (nextSong != null) ...[
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              nextSong.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.end,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                fontSize: 12,
-                color: Colors.white.withValues(alpha: 0.65),
-              ),
-            ),
-          ),
-        ] else ...[
-          const Spacer(),
-        ],
-      ],
-    );
-  }
-
-  Widget _buildExpandedToolbar(BuildContext context, int queueLength) {
-    return Row(
-      children: [
-        Icon(Icons.queue_music_rounded, size: 20, color: _readableAccent),
-        const SizedBox(width: 8),
-        // shortcut: the board's Save as playlist and Clear buttons, and the
-        // greyed Suggested rows under Endless Play, have no feature behind
-        // them in the queue sheet yet.
-        Text(
-          'QUEUE',
-          style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                fontWeight: FontWeight.w700,
-                letterSpacing: 2,
-              ),
-        ),
-        const SizedBox(width: 8),
-        PearCountChip('$queueLength', color: _readableAccent),
-        // Autoplay toggle chip; shrinks to fit a narrow phone.
-        Expanded(
-          child: Align(
-            alignment: Alignment.centerRight,
+          SizedBox.square(
+            dimension: 34,
             child: FittedBox(
+              child: _QueueArtworkThumbnail(
+                key: ValueKey(nextSong.id),
+                song: nextSong,
+                isCurrent: false,
+                accent: _readableAccent,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+        ],
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, box) => FittedBox(
+              alignment: Alignment.centerLeft,
               fit: BoxFit.scaleDown,
-              alignment: Alignment.centerRight,
-              child:
-        InkWell(
-          mouseCursor: WidgetStateMouseCursor.clickable,
-          onTap: () {
-            TactileFeedback.selection();
-            widget.player.setAutoplay(!widget.player.autoplay);
-          },
-          borderRadius: BorderRadius.circular(PearGlassTokens.r(16)),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-            decoration: BoxDecoration(
-              color: widget.player.autoplay
-                  ? _readableAccent.withValues(alpha: 0.20)
-                  : Colors.white.withValues(alpha: 0.05),
-              borderRadius: BorderRadius.circular(PearGlassTokens.r(16)),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.auto_awesome_rounded,
-                  size: 13,
-                  color: widget.player.autoplay
-                      ? _readableAccent
-                      : Colors.white.withValues(alpha: 0.5),
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  'Endless Play',
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: widget.player.autoplay
-                        ? _readableAccent
-                        : Colors.white.withValues(alpha: 0.6),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-            ),
-          ),
-        ),
-
-        const SizedBox(width: 4),
-
-        // Reroll recommendations button (2 states: manual reroll vs continuous auto-reroll on track change)
-        ListenableBuilder(
-          listenable: widget.player,
-          builder: (context, _) {
-            final active = widget.player.autoRerollSeed;
-            return Tooltip(
-              message: active
-                  ? 'Auto-reroll seed: ON (tap to turn OFF)'
-                  : 'Auto-reroll seed: OFF (tap to turn ON; long press to reroll once)',
-              child: InkWell(
-                mouseCursor: WidgetStateMouseCursor.clickable,
-                onTap: () {
-                  TactileFeedback.click();
-                  widget.player.toggleAutoRerollSeed();
-                },
-                onLongPress: () {
-                  TactileFeedback.selection();
-                  widget.player.rerollUpcomingQueue();
-                },
-                borderRadius: BorderRadius.circular(PearGlassTokens.r(8)),
-                child: Container(
-                  padding: const EdgeInsets.all(5),
-                  decoration: BoxDecoration(
-                    color: active
-                        ? _readableAccent.withValues(alpha: 0.20)
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(PearGlassTokens.r(8)),
-                  ),
-                  child: Icon(
-                    active ? Icons.casino_rounded : Icons.casino_outlined,
-                    size: 18,
-                    color: active
-                        ? _readableAccent
-                        : _readableAccent.withValues(alpha: 0.6),
-                  ),
+              child: SizedBox(
+                width: box.maxWidth,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'UP NEXT',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 1.1,
+                        color: _readableAccent,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      nextSong?.titleOnly ?? 'End of queue',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        height: 1.15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            );
-          },
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Text(
+          currentIndex >= 0
+              ? '${currentIndex + 1} / $queueLength'
+              : '$queueLength',
+          style: const TextStyle(fontSize: 12, color: Colors.white60),
         ),
       ],
     );
@@ -794,139 +713,24 @@ class _PlayerQueuePanelState extends State<PlayerQueuePanel> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final readableAccent = theme.colorScheme.primary;
-
     return Container(
       key: const ValueKey('queue_panel'),
       clipBehavior: Clip.antiAlias,
-      decoration: const BoxDecoration(color: PearGlassTokens.angularPanel),
+      decoration: BoxDecoration(
+        gradient:LinearGradient(begin:Alignment.topLeft,end:Alignment.bottomRight,
+          colors:[Color.lerp(const Color(0xff11161e),ArtworkPalette.controlAccent(widget.accent),.21)!,const Color(0xff11161e)],stops:const [0,.65]),
+        borderRadius: BorderRadius.circular(18),
+      ),
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
+            padding: const EdgeInsets.fromLTRB(16, 8, 8, 4),
             child: ListenableBuilder(
               listenable: widget.player,
-              builder: (context, _) {
-                final queueLength = widget.player.queue.length;
-                final autoplay = widget.player.autoplay;
-                return Row(
-                  children: [
-                    Icon(
-                      Icons.queue_music_rounded,
-                      size: 20,
-                      color: readableAccent,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      'Queue',
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: -0.2,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    PearCountChip(
-                      '$queueLength',
-                      color: readableAccent,
-                      fontSize: 11,
-                    ),
-                    const Spacer(),
-
-                    // Endless Play toggle
-                    InkWell(
-                      mouseCursor: WidgetStateMouseCursor.clickable,
-                      onTap: () {
-                        TactileFeedback.selection();
-                        widget.player.setAutoplay(!autoplay);
-                      },
-                      borderRadius: BorderRadius.circular(PearGlassTokens.r(16)),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: autoplay
-                              ? readableAccent.withValues(alpha: 0.20)
-                              : Colors.white.withValues(alpha: 0.05),
-                          borderRadius: BorderRadius.circular(PearGlassTokens.r(16)),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.auto_awesome_rounded,
-                              size: 13,
-                              color: autoplay
-                                  ? readableAccent
-                                  : Colors.white.withValues(alpha: 0.5),
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              'Endless',
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: autoplay
-                                    ? readableAccent
-                                    : Colors.white.withValues(alpha: 0.6),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-
-                    // Reroll recommendations
-                    ListenableBuilder(
-                      listenable: widget.player,
-                      builder: (context, _) {
-                        final active = widget.player.autoRerollSeed;
-                        return Tooltip(
-                          message: active
-                              ? 'Auto-reroll seed: ON (tap to turn OFF)'
-                              : 'Auto-reroll seed: OFF (tap to turn ON; long press to reroll once)',
-                          child: InkWell(
-                            mouseCursor: WidgetStateMouseCursor.clickable,
-                            onTap: () {
-                              TactileFeedback.click();
-                              widget.player.toggleAutoRerollSeed();
-                            },
-                            onLongPress: () {
-                              TactileFeedback.selection();
-                              widget.player.rerollUpcomingQueue();
-                            },
-                            borderRadius: BorderRadius.circular(PearGlassTokens.r(8)),
-                            child: Container(
-                              padding: const EdgeInsets.all(5),
-                              decoration: BoxDecoration(
-                                color: active
-                                    ? readableAccent.withValues(alpha: 0.20)
-                                    : Colors.transparent,
-                                borderRadius: BorderRadius.circular(PearGlassTokens.r(8)),
-                              ),
-                              child: Icon(
-                                active
-                                    ? Icons.casino_rounded
-                                    : Icons.casino_outlined,
-                                size: 18,
-                                color: active
-                                    ? readableAccent
-                                    : readableAccent.withValues(alpha: 0.6),
-                              ),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ],
-                );
-              },
+              builder: (_, _) =>
+                  QueueHeading(player: widget.player, title: 'Queue'),
             ),
           ),
-          const Divider(height: 1, color: Color(0x1AFFFFFF)),
           Expanded(
             child: _QueueListView(
               player: widget.player,
@@ -1029,9 +833,7 @@ class _QueueListViewState extends State<_QueueListView> {
       );
     }
 
-    final resolvedIndex = currentSongId != null
-        ? queue.indexWhere((s) => s.id == currentSongId)
-        : currentIndex;
+    final resolvedIndex = playingRow(queue, currentIndex, currentSongId);
 
     return ListView.builder(
       controller: widget.scrollController,
@@ -1108,9 +910,9 @@ class _QueueRow extends StatelessWidget {
           highlightColor: Colors.white.withValues(alpha: 0.06),
           child: Container(
             height: 64,
-            // The song lists' flat row and accent bar.
+
             decoration: BoxDecoration(
-              color: isCurrent ? Colors.white.withValues(alpha: 0.05) : null,
+              color: isCurrent ? readableAccent.withValues(alpha: .105) : null,
             ),
             child: Row(
               children: [
@@ -1163,11 +965,11 @@ class _QueueRow extends StatelessWidget {
                           ],
                           Expanded(
                             child: Text(
-                              song.title,
+                              song.titleOnly,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.titleMedium?.copyWith(
-                                fontSize: 14,
+                                fontSize: 15,
                                 fontWeight: FontWeight.w600,
                                 color: isCurrent
                                     ? readableAccent
@@ -1182,12 +984,15 @@ class _QueueRow extends StatelessWidget {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        song.durationLabel ?? song.sizeLabel,
+                        song.artist?.trim().isNotEmpty == true
+                            ? song.artist!
+                            : song.durationLabel ?? song.sizeLabel,
                         maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall?.copyWith(
-                          fontSize: 11.5,
+                          fontSize: 12.5,
                           color: Colors.white.withValues(
-                            alpha: isPlayed ? 0.32 : 0.5,
+                            alpha: isPlayed ? 0.44 : 0.68,
                           ),
                         ),
                       ),
@@ -1195,6 +1000,19 @@ class _QueueRow extends StatelessWidget {
                   ),
                 ),
 
+                if (song.artist?.trim().isNotEmpty == true &&
+                    song.durationLabel != null)
+                  Text(
+                    song.durationLabel!,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Colors.white.withValues(
+                        alpha: isPlayed ? .42 : .68,
+                      ),
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                if (isCurrent) const SizedBox(width: 40),
                 // Remove button for non-playing tracks
                 if (!isCurrent)
                   TactileIconButton(
@@ -1224,6 +1042,7 @@ class _QueueArtworkThumbnail extends StatefulWidget {
   final Color accent;
 
   const _QueueArtworkThumbnail({
+    super.key,
     required this.song,
     required this.isCurrent,
     required this.accent,
@@ -1285,7 +1104,7 @@ class _QueueArtworkThumbnailState extends State<_QueueArtworkThumbnail> {
           width: 44,
           height: 44,
           cacheWidth: 96,
-          
+
           fit: BoxFit.cover,
           gaplessPlayback: true,
           errorBuilder: (_, _, _) => _placeholder(),
@@ -1307,6 +1126,9 @@ class _QueueArtworkThumbnailState extends State<_QueueArtworkThumbnail> {
       );
     }
 
+    if (art == null || art.isEmpty) {
+      return RecordPrint(widget.song.id, size: 44, radius: 8);
+    }
     return _placeholder();
   }
 

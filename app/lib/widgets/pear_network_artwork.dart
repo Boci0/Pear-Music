@@ -109,8 +109,9 @@ class _PearNetworkArtworkState extends State<PearNetworkArtwork> {
       fit: widget.fit,
       filterQuality: FilterQuality.low,
       gaplessPlayback: true,
-      loadingBuilder: (_, child, progress) =>
-          progress == null ? child : widget.placeholder,
+      // No byte counter is displayed. Rebuild only when a frame is ready.
+      frameBuilder: (_, child, frame, synchronous) =>
+          synchronous || frame != null ? child : widget.placeholder,
       errorBuilder: (_, _, _) {
         _advanceFrom(currentAttempt, currentUrl);
         return widget.placeholder;

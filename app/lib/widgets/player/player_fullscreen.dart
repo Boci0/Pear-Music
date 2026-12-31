@@ -12,6 +12,7 @@ import '../../services/player_service.dart';
 import '../../services/video_service.dart';
 import '../system_bars.dart';
 import 'player_controls.dart';
+import '../record_print.dart';
 import 'player_video_view.dart';
 
 /// The video of the playing song filling the whole screen. Tapping brings up
@@ -20,7 +21,8 @@ import 'player_video_view.dart';
 /// to show (the song changed to one without a picture, or the video was
 /// turned off).
 class PlayerFullscreenPage extends StatefulWidget {
-  const PlayerFullscreenPage({super.key});
+  const PlayerFullscreenPage({super.key,this.preview=false});
+  final bool preview;
 
   static Future<void> open(BuildContext context) {
     return Navigator.of(context, rootNavigator: true).push<void>(
@@ -61,6 +63,7 @@ class _PlayerFullscreenPageState extends State<PlayerFullscreenPage> {
   @override
   void initState() {
     super.initState();
+    if(widget.preview)return;
     final mobile =
         !kIsWeb &&
         (defaultTargetPlatform == TargetPlatform.android ||
@@ -88,6 +91,7 @@ class _PlayerFullscreenPageState extends State<PlayerFullscreenPage> {
   }
 
   void _armHide() {
+    if(widget.preview)return;
     _hideTimer?.cancel();
     _hideTimer = Timer(_hideAfter, () {
       if (mounted) setState(() => _controls = false);
@@ -104,6 +108,7 @@ class _PlayerFullscreenPageState extends State<PlayerFullscreenPage> {
   bool _closing = false;
 
   void _close() {
+    if(widget.preview){setState(()=>_controls=false); return;}
     if (_closing) return;
     _closing = true;
     Navigator.of(context).maybePop();
@@ -113,7 +118,7 @@ class _PlayerFullscreenPageState extends State<PlayerFullscreenPage> {
   Widget build(BuildContext context) {
     final song = context.select<PlayerService, Song?>((p) => p.currentSong);
     final video = context.watch<VideoService?>();
-    if (song == null || !(video?.showingFor(song) ?? false)) {
+    if (song == null || (!widget.preview && !(video?.showingFor(song) ?? false))) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _close();
       });
@@ -128,7 +133,7 @@ class _PlayerFullscreenPageState extends State<PlayerFullscreenPage> {
     final accent = Theme.of(context).colorScheme.primary;
     // The picture's own shape (bars the video carries are already trimmed).
     final aspect =
-        (video!.frameAspect ?? 16 / 9) * (video.crop.width / video.crop.height);
+        widget.preview?16/9:(video!.frameAspect ?? 16 / 9) * (video.crop.width / video.crop.height);
     final fill =
         _fill ?? PlayerFullscreenPage.fillsByDefault(aspect, size.aspectRatio);
 
@@ -137,7 +142,7 @@ class _PlayerFullscreenPageState extends State<PlayerFullscreenPage> {
         const SingleActivator(LogicalKeyboardKey.escape): _close,
         const SingleActivator(LogicalKeyboardKey.keyF): _close,
         const SingleActivator(LogicalKeyboardKey.space): () {
-          controller.togglePlayback();
+          if(!widget.preview)controller.togglePlayback();
           if (!_controls) setState(() => _controls = true);
           _armHide();
         },
@@ -163,7 +168,7 @@ class _PlayerFullscreenPageState extends State<PlayerFullscreenPage> {
               fit: StackFit.expand,
               children: [
                 Center(
-                  child: fill
+                  child: widget.preview ? ClipRect(child:SizedBox.expand(child:FittedBox(fit:fill?BoxFit.cover:BoxFit.contain,child:ClipRect(child:SizedBox(width:640,height:360,child:OverflowBox(maxHeight:640,child:RecordPrint(song.id,size:640,radius:0))))))) : fill
                       ? ClipRect(
                           child: SizedBox(
                             width: size.width,
@@ -202,13 +207,14 @@ class _PlayerFullscreenPageState extends State<PlayerFullscreenPage> {
                               gradient: LinearGradient(
                                 begin: Alignment.topCenter,
                                 end: Alignment.bottomCenter,
-                                colors: [Color(0xCC000000), Color(0x00000000)],
+                                colors: [Color(0xf0051019),Color(0x9907101d), Color(0x00000000)],
                               ),
                             ),
                             child: SafeArea(
                               bottom: false,
                               child: Row(
                                 children: [
+                                  const SizedBox(width:10),
                                   IconButton(
                                     tooltip: 'Exit fullscreen',
                                     icon: const Icon(
@@ -217,6 +223,7 @@ class _PlayerFullscreenPageState extends State<PlayerFullscreenPage> {
                                     ),
                                     onPressed: _close,
                                   ),
+                                  const SizedBox(width:10),
                                   Expanded(
                                     child: Text(
                                       song.title,
@@ -224,7 +231,7 @@ class _PlayerFullscreenPageState extends State<PlayerFullscreenPage> {
                                       overflow: TextOverflow.ellipsis,
                                       style: Theme.of(context)
                                           .textTheme
-                                          .titleSmall
+                                          .titleMedium
                                           ?.copyWith(color: Colors.white),
                                     ),
                                   ),
@@ -252,7 +259,7 @@ class _PlayerFullscreenPageState extends State<PlayerFullscreenPage> {
                               gradient: LinearGradient(
                                 begin: Alignment.bottomCenter,
                                 end: Alignment.topCenter,
-                                colors: [Color(0xCC000000), Color(0x00000000)],
+                                colors: [Color(0xf0051019),Color(0x9907101d), Color(0x00000000)],
                               ),
                             ),
                             child: SafeArea(
@@ -266,10 +273,10 @@ class _PlayerFullscreenPageState extends State<PlayerFullscreenPage> {
                                 ),
                                 child: Center(
                                   child: ConstrainedBox(
-                                    constraints: const BoxConstraints(
-                                      maxWidth: 560,
+                                    constraints: BoxConstraints(
+                                      maxWidth: size.width>1000?760:560,
                                     ),
-                                    child: Column(
+                                    child: IgnorePointer(ignoring:widget.preview,child:Column(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
                                         PlayerSeekBar(
@@ -283,7 +290,7 @@ class _PlayerFullscreenPageState extends State<PlayerFullscreenPage> {
                                           accent: accent,
                                         ),
                                       ],
-                                    ),
+                                    )),
                                   ),
                                 ),
                               ),

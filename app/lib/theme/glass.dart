@@ -5,8 +5,27 @@ import 'package:flutter/material.dart';
 
 import 'tokens.dart';
 
+/// A quiet base for each destination and a stronger fill for focal content.
+enum PearSection {
+  library(Color(0xFF172D2B), Color(0xFF23433C)),
+  playlists(Color(0xFF282139), Color(0xFF40305A)),
+  explore(Color(0xFF17283E), Color(0xFF203E60)),
+  history(Color(0xFF302331), Color(0xFF503042)),
+  settings(Color(0xFF19252F), Color(0xFF273845)),
+  home(Color(0xFF102B24), Color(0xFF1D4135));
+
+  const PearSection(this.panel, this.highlight);
+  final Color panel;
+  final Color highlight;
+}
+
 /// Values shared by every panel.
 class PearGlassTokens {
+  static const brand = Color(0xFF39E7AD);
+
+  static Color playerPanel(Color accent) =>
+      Color.alphaBlend(accent.withValues(alpha: .105), rail);
+
   PearGlassTokens._();
 
   /// Whisper-quiet hairline alpha of panels and rules.
@@ -39,11 +58,11 @@ class PearGlassTokens {
   }
 
   static const double panelRadius = 16;
-  static const Color canvas = Color(0xFF101010);
-  static const Color rail = Color(0xFF161616);
-  static const Color angularPanel = Color(0xFF1E1E1E);
-  static const Color field = Color(0xFF262626);
-  static const Color raised = Color(0xFF303030);
+  static const Color canvas = Color(0xFF090E10);
+  static const Color rail = Color(0xFF0F181A);
+  static const Color angularPanel = Color(0xFF172226);
+  static const Color field = Color(0xFF213034);
+  static const Color raised = Color(0xFF304146);
 
   static ShapeBorder angularShape() => RoundedRectangleBorder(
     borderRadius: BorderRadius.circular(panelRadius),
@@ -82,16 +101,20 @@ enum PearGlassEdge {
 class PearGlass extends StatelessWidget {
   final Widget child;
   final PearGlassEdge edge;
+  final Color? color;
 
   /// False draws only [child]: for a bar that sits inside a larger panel
   /// (the phone dock) and must not paint a second surface.
   final bool surface;
+  final bool showBorder;
 
   const PearGlass({
     super.key,
     required this.child,
     this.edge = PearGlassEdge.all,
+    this.color,
     this.surface = true,
+    this.showBorder = true,
   });
 
   @override
@@ -108,8 +131,10 @@ class PearGlass extends StatelessWidget {
       );
       return DecoratedBox(
         decoration: BoxDecoration(
-          color: PearGlassTokens.angularPanel,
-          border: edge == PearGlassEdge.top
+          color: color ?? PearGlassTokens.angularPanel,
+          border: !showBorder
+              ? null
+              : edge == PearGlassEdge.top
               ? Border(top: line)
               : Border(bottom: line),
         ),
@@ -120,21 +145,21 @@ class PearGlass extends StatelessWidget {
       Radius.circular(PearGlassTokens.panelRadius),
     );
     return DecoratedBox(
-      decoration: const BoxDecoration(
-        color: PearGlassTokens.angularPanel,
+      decoration: BoxDecoration(
+        color: color ?? PearGlassTokens.angularPanel,
         borderRadius: corners,
-        border: Border.fromBorderSide(
-          BorderSide(color: PearGlassTokens.cardRim),
-        ),
+        border: showBorder
+            ? const Border.fromBorderSide(
+                BorderSide(color: PearGlassTokens.cardRim),
+              )
+            : null,
       ),
       child: ClipRRect(borderRadius: corners, child: inked),
     );
   }
 }
 
-/// How list rows below this widget draw their body. Without one, rows are
-/// divided: flat on the page with a hairline between them. [divided] false
-/// drops the hairline (the design gallery's plain rows).
+/// Rows use spacing by default. The gallery can opt into separators.
 class PearRowLook extends InheritedWidget {
   const PearRowLook({super.key, this.divided = false, required super.child});
 
@@ -142,7 +167,7 @@ class PearRowLook extends InheritedWidget {
 
   static bool dividedOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<PearRowLook>()?.divided ??
-      true;
+      false;
 
   /// Width of the index column ("01") before the cover.
   static const double numberWidth = 28;

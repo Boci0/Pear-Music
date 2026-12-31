@@ -5,7 +5,10 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../controllers/app_controller.dart';
-import '../services/external_source_service.dart';
+import '../controllers/music_downloads.dart';
+import '../services/youtube_service.dart';
+import 'download_progress.dart';
+import 'player/player_preview.dart';
 import '../services/stream_cache_manager.dart';
 import '../services/video_service.dart';
 import '../services/youtube_search_service.dart';
@@ -13,7 +16,8 @@ import '../theme/glass.dart';
 import '../theme/tokens.dart';
 import 'live_badge.dart';
 import 'pear_network_artwork.dart';
-import 'pear_sheet.dart';
+import 'record_print.dart';
+import 'song_options.dart';
 import 'pear_popup.dart';
 import 'tactile_button.dart';
 
@@ -23,6 +27,7 @@ class YouTubeSongTile extends StatefulWidget {
   final YouTubeSearchResult result;
   final List<YouTubeSearchResult>? allResults;
   final bool isCurrent;
+  final bool featured;
 
   /// Playing this tile starts a radio from its song instead of queueing
   /// [allResults].
@@ -33,6 +38,7 @@ class YouTubeSongTile extends StatefulWidget {
     required this.result,
     this.allResults,
     this.isCurrent = false,
+    this.featured = false,
     this.radioOnPlay = false,
   });
 
@@ -41,8 +47,6 @@ class YouTubeSongTile extends StatefulWidget {
 }
 
 class _YouTubeSongTileState extends State<YouTubeSongTile> {
-  bool _isDownloading = false;
-  double? _downloadProgress;
 
   /// How long the pointer must rest on the row before its audio link is
   /// looked up ahead of a tap. Short enough to beat a deliberate click,
@@ -85,172 +89,66 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
     );
   }
 
-  void _showOptions(
+  Future<void> _showContextMenu(BuildContext context, Offset position) =>
+      _showOptions(
+        context,
+        context.read<AppController>(),
+        anchor: position,
+        atPointer: true,
+      );
+
+  Future<void> _showOptions(
     BuildContext context,
     AppController controller, {
     Offset? anchor,
-  }) {
-    showPearPopup<void>(
-      context: context,
-      showDragHandle: true,
-      maxWidth: 380,
+    bool atPointer = false,
+  }) async {
+    _hoverTimer?.cancel();
+    final result = widget.result;
+    final song = result.toSong();
+    final selected = await showSongOptions(
+      context,
+      song,
+      result: result,
+      downloading: controller.downloads.forSong(song.id) != null,
       anchor: anchor,
-      anchorAlignRight: true,
-      builder: (ctx) => _options(ctx, context, controller),
+      atPointer: atPointer,
     );
-  }
-
-  /// The stream-or-download choice as flat rows under a title.
-  // shortcut: no "Remember my choice" switch, there is no stored default.
-  Widget _options(
-    BuildContext ctx,
-    BuildContext context,
-    AppController controller,
-  ) {
-    final song = widget.result.toSong();
-    final isFav = controller.isFavorite(song.id);
-    void run(VoidCallback action) {
-      Navigator.of(ctx).pop();
-      action();
+    if (!mounted ||
+        !context.mounted ||
+        widget.result.videoId != result.videoId ||
+        selected == null) {
+      return;
     }
-
-    return SafeArea(
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            PearSheetTitle(
-              widget.result.title,
-              leading: _artwork(Theme.of(ctx)),
-              subtitle: widget.result.author,
-            ),
-            PearSheetRow(
-              label: 'Stream now',
-              detail: 'Instant streaming playback',
-              icon: Icons.play_circle_outline,
-              onTap: () => run(() => _streamAndPlay(context, controller)),
-            ),
-            PearSheetRow(
-              label: 'Download audio',
-              detail: 'Keeps the song on this device',
-              icon: Icons.download,
-              onTap: _isDownloading
-                  ? null
-                  : () => run(() => _downloadToLibrary(context, controller)),
-            ),
-            if (VideoService.canImportVideoFiles &&
-                ExternalSourceService.supportsVideo(widget.result.videoId))
-              PearSheetRow(
-                label: 'Download video (${_videoHeight(controller)}p)',
-                detail: 'A larger file that plays its own picture',
-                icon: Icons.movie_outlined,
-                onTap: _isDownloading
-                    ? null
-                    : () => run(
-                          () => _downloadToLibrary(
-                            context,
-                            controller,
-                            videoHeight: _videoHeight(controller),
-                          ),
-                        ),
-              ),
-            PearSheetRow(
-              label: 'Play next',
-              icon: Icons.playlist_play_rounded,
-              onTap: () => run(() => controller.playNext(song)),
-            ),
-            PearSheetRow(
-              label: 'Add to queue',
-              icon: Icons.queue_music_rounded,
-              onTap: () => run(() => controller.addToQueue(song)),
-            ),
-            PearSheetRow(
-              label: isFav ? 'Remove from favorites' : 'Add to favorites',
-              icon: isFav ? Icons.favorite : Icons.favorite_border,
-              selected: isFav,
-              onTap: () => run(
-                () => controller.toggleFavorite(song.id, song: song),
-              ),
-            ),
-            PearSheetRow(
-              label: 'Copy title',
-              icon: Icons.copy_rounded,
-              onTap: () => run(() {
-                Clipboard.setData(ClipboardData(text: widget.result.title));
-              }),
-            ),
-            const SizedBox(height: 12),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// Right-click context menu mirroring the long-press sheet options.
-  Future<void> _showContextMenu(BuildContext context, Offset position) async {
-    final controller = context.read<AppController>();
-    final isFav = controller.isFavorite('stream_${widget.result.videoId}');
-    final selected = await showPearContextMenu(context, position, [
-      const PearMenuEntry(
-        'stream',
-        'Stream Now',
-      ),
-      const PearMenuEntry('play_next', 'Play next'),
-      const PearMenuEntry(
-        'add_to_queue',
-        'Add to queue',
-      ),
-      if (!_isDownloading)
-        const PearMenuEntry(
-          'download',
-          'Download audio',
-          separatorBefore: true,
-        ),
-      if (!_isDownloading &&
-          VideoService.canImportVideoFiles &&
-          ExternalSourceService.supportsVideo(widget.result.videoId))
-        PearMenuEntry(
-          'download_video',
-          'Download video (${_videoHeight(controller)}p)',
-        ),
-      PearMenuEntry(
-        'favorite',
-        isFav ? 'Remove from favorites' : 'Add to favorites',
-        color: isFav ? Theme.of(context).colorScheme.primary : null,
-        separatorBefore: true,
-      ),
-      const PearMenuEntry('copy_title', 'Copy title'),
-    ]);
-    if (!context.mounted || selected == null) return;
-    final song = widget.result.toSong();
     switch (selected) {
-      case 'stream':
+      case SongOption.radio ||
+          SongOption.save ||
+          SongOption.playlist ||
+          SongOption.remove:
+        return;
+      case SongOption.stream:
         _streamAndPlay(context, controller);
-      case 'play_next':
+      case SongOption.next:
         controller.playNext(song);
-      case 'add_to_queue':
+      case SongOption.queue:
         controller.addToQueue(song);
-      case 'download':
+      case SongOption.audio:
         _downloadToLibrary(context, controller);
-      case 'download_video':
+      case SongOption.video:
         _downloadToLibrary(
           context,
           controller,
           videoHeight: _videoHeight(controller),
         );
-      case 'favorite':
-        await controller.toggleFavorite(
-          'stream_${widget.result.videoId}',
-          song: song,
-        );
-      case 'copy_title':
-        await Clipboard.setData(ClipboardData(text: widget.result.title));
+      case SongOption.favorite:
+        await controller.toggleFavorite(song.id, song: song);
+      case SongOption.copy:
+        await Clipboard.setData(ClipboardData(text: result.title));
         if (context.mounted) {
           ScaffoldMessenger.of(context).hideCurrentSnackBar();
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('Copied "${widget.result.title}" to clipboard'),
+              content: Text('Copied "${result.title}" to clipboard'),
               duration: const Duration(seconds: 2),
               behavior: SnackBarBehavior.floating,
             ),
@@ -270,45 +168,41 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
     AppController controller, {
     int? videoHeight,
   }) async {
-    if (_isDownloading) return;
-
+    final result = widget.result;
+    final song = result.toSong();
+    if (PlayerPreview.of(context) != null) {
+      await showDownloadProgress(context, controller,
+          sampleDownload(song, videoHeight: videoHeight, title: result.title));
+      return;
+    }
+    if (controller.downloads.forSong(song.id) != null) return;
     final messenger = ScaffoldMessenger.of(context);
     final scheme = Theme.of(context).colorScheme;
-    setState(() {
-      _isDownloading = true;
-      _downloadProgress = null;
-    });
-
+    final host = Navigator.of(context).context;
+    final job = MusicDownload(song, title: result.title,
+        videoHeight: videoHeight, cancelToken: DownloadCancellation());
+    controller.downloads.start(job);
     messenger.showSnackBar(
       SnackBar(
         behavior: SnackBarBehavior.floating,
-        content: Text(
-          videoHeight == null
-              ? 'Downloading "${widget.result.title}" to library...'
-              : 'Downloading the ${videoHeight}p video of "${widget.result.title}"...',
-        ),
+        content: Text('Downloading "${result.title}"', maxLines: 2,
+            overflow: TextOverflow.ellipsis),
+        action: SnackBarAction(label: 'View', onPressed: () {
+          if (host.mounted) showDownloadProgress(host, controller, job);
+        }),
         duration: const Duration(seconds: 3),
       ),
     );
 
     final res = await controller.downloadAndGetYouTubeSong(
-      widget.result,
+      result,
       videoHeight: videoHeight,
-      onProgress: (downloaded, total) {
-        if (mounted) {
-          setState(() {
-            _downloadProgress = total > 0 ? (downloaded / total) : null;
-          });
-        }
-      },
-    );
-
-    if (!mounted) return;
-
-    setState(() {
-      _isDownloading = false;
-      _downloadProgress = null;
-    });
+      cancel: job.cancelToken,
+      onProgress: job.update,
+    ).onError((Object error, StackTrace _) =>
+        (song: null, error: 'Could not download this track.'));
+    controller.downloads.finish(job, error: res.error);
+    if (!messenger.mounted || job.cancelling) return;
 
     if (res.error != null) {
       messenger.showSnackBar(
@@ -333,7 +227,9 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
     }
   }
 
-  Widget _artwork(ThemeData theme) {
+  double get _cover => widget.featured ? 72 : PearRow.cover;
+
+  Widget _artwork() {
     final thumb = widget.result.thumbnailUrl;
     return ClipRRect(
       borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
@@ -341,22 +237,17 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
         key: ValueKey('yt_thumb_${widget.result.videoId}'),
         url: thumb,
         videoId: widget.result.videoId,
-        width: PearRow.cover,
-        height: PearRow.cover,
-        cacheWidth: 88,
-        placeholder: _placeholder(theme),
+        width: _cover,
+        height: _cover,
+        cacheWidth: widget.featured ? 144 : 88,
+        placeholder: _placeholder(),
       ),
     );
   }
 
-  Widget _placeholder(ThemeData theme) {
-    return Container(
-      width: PearRow.cover,
-      height: PearRow.cover,
-      color: theme.colorScheme.surfaceContainerHighest,
-      child: Icon(Icons.music_note, color: theme.colorScheme.primary, size: 20),
-    );
-  }
+  Widget _placeholder() => RecordPrint(
+    'stream_${widget.result.videoId}', size: _cover, radius: 0,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -398,34 +289,43 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
               splashFactory: NoSplash.splashFactory,
               highlightColor: Colors.white.withValues(alpha: 0.06),
               child: Ink(
-                decoration: PearRowLook.body(context, current: widget.isCurrent),
+                decoration: widget.featured
+                    ? BoxDecoration(
+                        borderRadius: BorderRadius.circular(PearRowLook.radius()),
+                        gradient: LinearGradient(colors: [
+                          widget.isCurrent ? theme.colorScheme.primary.withValues(alpha: .18) : PearSection.explore.highlight,
+                          PearSection.explore.panel,
+                        ]),
+                      )
+                    : PearRowLook.body(context, current: widget.isCurrent),
                 child: SizedBox(
-                  height: PearRow.content,
+                  height: widget.featured ? 100 : PearRow.content,
                   child: Stack(
                     alignment: Alignment.centerLeft,
                     children: [
-                      PearRowLook.accentBar(context, current: widget.isCurrent),
+                      if (!widget.featured) PearRowLook.accentBar(context, current: widget.isCurrent),
                       Padding(
                         padding: const EdgeInsets.only(left: PearRowLook.contentInset, right: 8),
                         child: LayoutBuilder(
                           builder: (context, constraints) {
                             // Wide rows (desktop) move the meta line into a
                             // right-aligned column so the row reads like a table.
-                            final wideRow = constraints.maxWidth >= 900;
+                            final wideRow = !widget.featured && constraints.maxWidth >= 900;
+                            final separateTime = !wideRow && constraints.maxWidth >= 400 && widget.result.duration != null && !widget.result.isLive;
                             final sourceName = widget.result.displaySource;
                             final isExt = widget.result.isExternalSource;
-                            final durationPart = widget.result.duration != null
-                                ? ' · ${widget.result.durationFormatted}'
-                                : '';
-                            final onlineMeta =
-                                '$sourceName · ${widget.result.author}$durationPart';
+                            final onlineMeta = [
+                              if (widget.result.author.isNotEmpty) widget.result.author,
+                              if (widget.result.duration != null && !separateTime && !widget.result.isLive) widget.result.durationFormatted,
+                              sourceName,
+                            ].join(' · ');
                             final sourceIconColor = isExt
                                 ? theme.colorScheme.primary
                                 : theme.colorScheme.tertiary;
                             return Row(
                               crossAxisAlignment: CrossAxisAlignment.center,
                               children: [
-                                _artwork(theme),
+                                _artwork(),
                                 const SizedBox(width: 12),
                                 Expanded(
                                   child: Column(
@@ -442,11 +342,11 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
                                           Expanded(
                                             child: Text(
                                               widget.result.title,
-                                              maxLines: 1,
+                                              maxLines: widget.featured ? 2 : 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: theme.textTheme.titleMedium
                                                   ?.copyWith(
-                                                    fontSize: 15,
+                                                    fontSize: widget.featured ? 18 : 15,
                                                     height: 1.25,
                                                     fontWeight: FontWeight.w600,
                                                     color: widget.isCurrent
@@ -464,14 +364,6 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
                                       if (!wideRow)
                                         Row(
                                           children: [
-                                            Icon(
-                                              isExt
-                                                  ? Icons.hub_outlined
-                                                  : Icons.sensors_rounded,
-                                              size: 13,
-                                              color: sourceIconColor,
-                                            ),
-                                            const SizedBox(width: 4),
                                             Expanded(
                                               child: Text(
                                                 onlineMeta,
@@ -493,6 +385,12 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
                                   ),
                                 ),
                                 const SizedBox(width: 8),
+                                if (separateTime)
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 8),
+                                    child: Text(widget.result.durationFormatted,
+                                      style: const TextStyle(color: Colors.white70, fontSize: 13, fontFeatures: [FontFeature.tabularFigures()])),
+                                  ),
                                 if (wideRow) ...[
                                   SizedBox(
                                     width: 184,
@@ -554,22 +452,7 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
                                         : null,
                                   ),
                                 ],
-                                if (_isDownloading) ...[
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 4,
-                                    ),
-                                    child: SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        value: _downloadProgress,
-                                        strokeWidth: 2,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 4),
-                                ],
+                                DownloadIndicator(controller, 'stream_${widget.result.videoId}'),
                                 if (!wideRow && isFav) ...[
                                   TactileIconButton(
                                     icon: const Icon(Icons.favorite, size: 19),

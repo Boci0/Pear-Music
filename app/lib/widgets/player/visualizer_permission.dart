@@ -1,4 +1,5 @@
 import '../pear_sheet.dart';
+import 'player_preview.dart';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -19,8 +20,10 @@ import '../../services/visualizer_feed.dart';
 /// explanation exists so that prompt is not taken for something it is not.
 class VisualizerPermission {
   /// Shows the audio access question alone (the control port's /sheet check).
-  static Future<bool?> showExplainFor(BuildContext context) =>
-      showDialog<bool>(context: context, builder: (_) => const _ExplainDialog());
+  static Future<bool?> showExplainFor(BuildContext context) => showDialog<bool>(
+    context: context,
+    builder: (_) => const VisualizerExplainDialog(),
+  );
 
   VisualizerPermission._();
 
@@ -34,7 +37,7 @@ class VisualizerPermission {
   /// A refusal turns the visualizer off (the Settings switch asks again
   /// later), so a cover never dances to a made-up pattern behind a refusal.
   static Future<void> askOnce(BuildContext context) async {
-    if (!needed || _askedThisRun) return;
+    if (!needed || _askedThisRun || PlayerPreview.of(context) != null) return;
     final controller = context.read<AppController?>();
     if (controller == null || controller.identity.visualizerAudioExplained) {
       return;
@@ -69,7 +72,7 @@ class VisualizerPermission {
     try {
       final go = await showDialog<bool>(
         context: context,
-        builder: (_) => const _ExplainDialog(),
+        builder: (_) => const VisualizerExplainDialog(),
       );
       if (context.mounted) {
         await context
@@ -82,7 +85,7 @@ class VisualizerPermission {
       if (status.isPermanentlyDenied && context.mounted) {
         final open = await showDialog<bool>(
           context: context,
-          builder: (_) => const _OpenSettingsDialog(),
+          builder: (_) => const VisualizerBlockedDialog(),
         );
         if (open == true) await openAppSettings();
       }
@@ -93,12 +96,13 @@ class VisualizerPermission {
   }
 }
 
-class _ExplainDialog extends StatelessWidget {
-  const _ExplainDialog();
+class VisualizerExplainDialog extends StatelessWidget {
+  const VisualizerExplainDialog({super.key});
 
   @override
   Widget build(BuildContext context) {
     return PearAlertDialog(
+      notice: Notice.sound,
       title: const Text('Allow audio access?'),
       content: const Column(
         mainAxisSize: MainAxisSize.min,
@@ -131,12 +135,13 @@ class _ExplainDialog extends StatelessWidget {
   }
 }
 
-class _OpenSettingsDialog extends StatelessWidget {
-  const _OpenSettingsDialog();
+class VisualizerBlockedDialog extends StatelessWidget {
+  const VisualizerBlockedDialog({super.key});
 
   @override
   Widget build(BuildContext context) {
     return PearAlertDialog(
+      notice: Notice.sound,
       title: const Text('Audio access is blocked'),
       content: const Text(
         'To use the visualizer, allow the Microphone permission for Pear '

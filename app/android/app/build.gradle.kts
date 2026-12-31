@@ -18,6 +18,14 @@ if (hasReleaseSigning) {
     FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
 }
 
+// Flutter test wraps integration tests in flutter_test_listener.*/listener.dart.
+// Isolate both that wrapper and directly built probes from the normal app.
+val flutterTarget = providers.gradleProperty("target").orNull.orEmpty().replace('\\', '/')
+val interactivePreview = flutterTarget.substringAfterLast('/') == "interactive_preview.dart"
+val phoneProbe = flutterTarget.substringAfterLast('/') == "phone_probe.dart" ||
+    flutterTarget.endsWith("/listener.dart") && flutterTarget.contains("flutter_test_listener.") ||
+    providers.gradleProperty("pearIsolatedTest").orNull == "true"
+
 android {
     namespace = "com.peerm.peerm_app"
     // permission_handler_android (notification permission) requires 37.
@@ -33,6 +41,13 @@ android {
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.peerm.peerm_app"
+        if (phoneProbe) applicationIdSuffix = ".probe"
+        else if (interactivePreview) applicationIdSuffix = ".preview"
+        manifestPlaceholders["pearLabel"] = when {
+            phoneProbe -> "Pear Auto Test"
+            interactivePreview -> "Pear Preview"
+            else -> "Pear Music"
+        }
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -57,7 +72,7 @@ android {
             // Use the dedicated release keystore when available so in-app
             // updates can overwrite the previously published APK. Fall back
             // to debug signing only for local dev when key.properties is absent.
-            signingConfig = if (hasReleaseSigning) {
+            signingConfig = if (hasReleaseSigning && !phoneProbe && !interactivePreview) {
                 signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")

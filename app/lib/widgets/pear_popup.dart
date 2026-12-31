@@ -215,9 +215,9 @@ Future<T?> _showAnchoredPopup<T>({
         ),
       );
       return Padding(
-        padding: const EdgeInsets.all(_MenuLayout.margin),
+        padding: const EdgeInsets.all(PearMenuLayout.margin),
         child: CustomSingleChildLayout(
-          delegate: _MenuLayout(anchor, alignRight, maxWidth),
+          delegate: PearMenuLayout(anchor, alignRight, maxWidth),
           child: ScaleTransition(
             scale: scale,
             child: PearGlass(child: builder(ctx)),
@@ -230,8 +230,8 @@ Future<T?> _showAnchoredPopup<T>({
 
 /// Measure the entire menu before choosing a side. When neither side fits,
 /// shift it into the window and scroll only if it exceeds the window itself.
-class _MenuLayout extends SingleChildLayoutDelegate {
-  const _MenuLayout(this.anchor, this.alignRight, this.maxWidth);
+class PearMenuLayout extends SingleChildLayoutDelegate {
+  const PearMenuLayout(this.anchor, this.alignRight, this.maxWidth);
 
   static const margin = 12.0;
   final Offset anchor;
@@ -258,7 +258,7 @@ class _MenuLayout extends SingleChildLayoutDelegate {
   }
 
   @override
-  bool shouldRelayout(_MenuLayout oldDelegate) =>
+  bool shouldRelayout(PearMenuLayout oldDelegate) =>
       anchor != oldDelegate.anchor ||
       alignRight != oldDelegate.alignRight ||
       maxWidth != oldDelegate.maxWidth;

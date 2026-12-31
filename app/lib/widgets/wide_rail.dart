@@ -308,8 +308,7 @@ class _WideRailState extends State<WideRail> {
   }
 }
 
-/// A section link: icon and name. The selected one sits in an
-/// accent-tinted pill with accent text; the pill fades, it never moves.
+/// Section links share one selection treatment with playlist rows.
 class _RailRow extends StatelessWidget {
   const _RailRow({
     required this.label,
@@ -354,16 +353,7 @@ class _RailRow extends StatelessWidget {
             ),
             child: Row(
               children: [
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 180),
-                  width: 2.5,
-                  height: selected ? 16 : 0,
-                  decoration: BoxDecoration(
-                    color: selected ? scheme.primary : Colors.transparent,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-                const SizedBox(width: 9.5),
+                const SizedBox(width: 12),
                 Icon(
                   icon,
                   size: 20,
@@ -401,8 +391,7 @@ class _RailRow extends StatelessWidget {
 final Color _railHover = Colors.white.withValues(alpha: 0.07);
 final Color _railPress = Colors.white.withValues(alpha: 0.12);
 
-/// A playlist link: thumbnail and name. The open one gets the sections'
-/// accent pill.
+/// Playlist thumbnail and name.
 class _PlaylistRow extends StatelessWidget {
   const _PlaylistRow({
     super.key,
@@ -448,16 +437,7 @@ class _PlaylistRow extends StatelessWidget {
             ),
             child: Row(
               children: [
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 180),
-                  width: 2.5,
-                  height: selected ? 14 : 0,
-                  decoration: BoxDecoration(
-                    color: selected ? scheme.primary : Colors.transparent,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-                const SizedBox(width: 8.5),
+                const SizedBox(width: 11),
                 thumb,
                 const SizedBox(width: 10),
                 Expanded(

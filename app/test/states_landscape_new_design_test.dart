@@ -95,11 +95,11 @@ void main() {
       await pump(tester, size, await build());
       HomeShell.requestTab(0);
       await tester.pump(const Duration(milliseconds: 500));
-      expect(find.text('YOUR MUSIC LIBRARY IS EMPTY'), findsOneWidget);
+      expect(find.text('YOUR LIBRARY IS EMPTY'), findsOneWidget);
       expect(find.text('ADD MUSIC'), findsWidgets);
       HomeShell.requestTab(1);
       await tester.pump(const Duration(milliseconds: 500));
-      expect(find.text('NO PLAYLISTS CREATED YET'), findsOneWidget);
+      expect(find.text('NO PLAYLISTS YET'), findsOneWidget);
       expect(find.text('NEW PLAYLIST'), findsOneWidget);
       expect(find.byKey(const ValueKey('landscape_rail')), findsNothing);
       expect(tester.takeException(), isNull);

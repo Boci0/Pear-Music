@@ -357,6 +357,56 @@ void main() {
       player.dispose();
     });
 
+    testWidgets('Windows preserves edits across resize and keyboard save', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      SharedPreferences.setMockInitialValues({});
+      final player = PlayerService(
+        LibraryService(),
+        identity: IdentityService(await SharedPreferences.getInstance()),
+        player: _FakePlayer(),
+      );
+      player.debugDesktopFilterOverride = (_) async {};
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark().copyWith(platform: TargetPlatform.windows),
+          home: Scaffold(
+            body: Center(child: EqualizerButton(player: player)),
+          ),
+        ),
+      );
+      await tester.tap(find.byType(EqualizerButton));
+      await tester.pumpAndSettle();
+      expect(find.text('Presets'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('eq_preset_rock')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('eq_save_preset_button')));
+      await tester.pumpAndSettle();
+      const name = 'My long evening mix 2026';
+      await tester.enterText(find.byType(TextField), name);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      final id = player.customEqualizerPresets.single.id;
+      tester.view.physicalSize = const Size(630, 500);
+      await tester.pumpAndSettle();
+      expect(find.text('Presets'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('eq_reset_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(ValueKey('eq_custom_preset_$id')));
+      await tester.pumpAndSettle();
+      expect(player.equalizerPresetId, id);
+      await tester.tap(find.byTooltip('Delete $name'));
+      await tester.pumpAndSettle();
+      expect(player.customEqualizerPresets, isEmpty);
+      await tester.tap(find.byTooltip('Close equalizer'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('eq_curve')), findsNothing);
+      player.dispose();
+    });
+
     testWidgets(
       'renders 10-band equalizer cleanly on narrow 360px phone viewport and saves presets safely',
       (tester) async {
@@ -388,6 +438,22 @@ void main() {
         expect(tester.takeException(), isNull);
         expect(find.byKey(const ValueKey('eq_band_0')), findsOneWidget);
         expect(find.byKey(const ValueKey('eq_band_9')), findsOneWidget);
+
+        final curve = find.byKey(const ValueKey('eq_curve'));
+        await tester.drag(curve, const Offset(100, -36));
+        await tester.pumpAndSettle();
+        expect(player.equalizerBands.any((gain) => gain > 0), isTrue);
+        final slider = find.descendant(
+          of: find.byKey(const ValueKey('eq_band_0')),
+          matching: find.byType(Slider),
+        );
+        await tester.drag(slider, const Offset(0, 42));
+        await tester.pumpAndSettle();
+        expect(player.equalizerBands.first, lessThan(0));
+        final auto = player.equalizerAutoHeadroom;
+        await tester.tap(find.byKey(const ValueKey('eq_auto_headroom_pill')));
+        await tester.pumpAndSettle();
+        expect(player.equalizerAutoHeadroom, !auto);
 
         // Save a custom preset via the dialog and ensure no disposal error.
         await tester.tap(find.byKey(const ValueKey('eq_save_preset_button')));

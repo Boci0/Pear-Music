@@ -30,6 +30,57 @@ class VideoUnavailable implements Exception {
   String toString() => reason;
 }
 
+/// A refused URL can take up to 25 seconds to replace. Give a replacement
+/// its own first-frame deadline without slowing ordinary startup failures.
+class VideoStartup {
+  final _ready = Completer<bool>();
+  Timer? _deadline;
+  bool _refreshing = false;
+  StreamSubscription<int?>? _width;
+
+  void _arm(Duration limit) {
+    if (_ready.isCompleted) return;
+    _deadline?.cancel();
+    _deadline = Timer(limit, () => _finish(false));
+  }
+
+  void refreshing() {
+    _refreshing = true;
+    _arm(const Duration(seconds: 27));
+  }
+
+  void refreshed(bool available) {
+    _refreshing = false;
+    if (available) {
+      _arm(const Duration(seconds: 15));
+    } else {
+      _finish(false);
+    }
+  }
+
+  Future<bool> waitForWidth(Stream<int?> widths, {required bool local}) {
+    if (_ready.isCompleted) return _ready.future;
+    if (!_refreshing) _arm(Duration(seconds: local ? 5 : 15));
+    _width = widths.listen(
+      (width) {
+        if ((width ?? 0) > 0) _finish(true);
+      },
+      onDone: () => _finish(false),
+      onError: (Object _) => _finish(false),
+    );
+    return _ready.future;
+  }
+
+  void _finish(bool result) {
+    if (_ready.isCompleted) return;
+    _deadline?.cancel();
+    unawaited(_width?.cancel());
+    _ready.complete(result);
+  }
+
+  void dispose() => _finish(false);
+}
+
 typedef _Link = ({
   String url,
   Map<String, String> headers,
@@ -583,6 +634,7 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
 
   bool _shown = false;
   Player? _video;
+  VideoStartup? _startup;
   Future<({Player player, VideoController controller})>? _creatingPlayer;
   VideoController? _controller;
   String? _loadedId;
@@ -723,6 +775,7 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
     final song = _player.currentSong;
     if (song == null) return;
     _failed.remove(song.id);
+    _links.remove(pictureStreamId(song));
     _loadedId = null;
     notifyListeners();
     unawaited(_sync());
@@ -878,11 +931,13 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
         ? ExternalSourceService.sourceLabelForId(streamId)
         : 'The source';
 
+    final startup = _startup = VideoStartup();
     try {
       final Media media;
       if (streamId != null) {
         final isExternal = ExternalSourceService.isExternalId(streamId);
         final maxHeight = await _maxHeight();
+        if (token != _token || !_shown) return;
         Future<({String url, Map<String, String> headers})?> ytDlp() async {
           final l = await StreamCacheManager.resolveVideoLink(
             streamId,
@@ -973,6 +1028,7 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
               );
             }
           }
+          if (token != _token || !_shown) return;
           final now = DateTime.now();
           _links.removeWhere((_, l) => now.difference(l.at) >= _linkLife);
           _links[streamId] = link;
@@ -997,8 +1053,18 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
           link.url,
           headers: link.headers,
           client: isExternal ? ExternalSourceService.createVideoHttpClient() : null,
-          relink: ytDlp,
+          relink: () async {
+            if (token != _token || !_shown) return null;
+            // The cached URL was refused. Do not serve it again on Retry.
+            _links.remove(streamId);
+            startup.refreshing();
+            final fresh = await ytDlp();
+            if (token != _token || !_shown) return null;
+            startup.refreshed(fresh != null);
+            return fresh;
+          },
         );
+        if (token != _token || !_shown) return;
         final startAt = _player.position ?? Duration.zero;
         media = _streamMedia = Media(
           local.toString(),
@@ -1038,18 +1104,9 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (token != _token || !_shown) return;
       await video.open(media, play: false);
-      var hasPicture = (video.state.width ?? 0) > 0;
-      if (!hasPicture) {
-        try {
-          await video.stream.width
-              .firstWhere((w) => (w ?? 0) > 0)
-              // A streamed picture may first have to find a new link.
-              .timeout(Duration(seconds: streamId != null ? 15 : 5));
-          hasPicture = true;
-        } on TimeoutException {
-          hasPicture = false;
-        }
-      }
+      if (token != _token || !_shown) return;
+      final hasPicture = (video.state.width ?? 0) > 0 ||
+          await startup.waitForWidth(video.stream.width, local: streamId == null);
       if (token != _token || !_shown) return;
       if (!hasPicture) {
         if (streamId != null) {
@@ -1141,10 +1198,12 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
       DebugLog.write('[video] video is unavailable here: ${e.reason}');
       if (token == _token) giveUp('Video is not available on this device.');
     } catch (e) {
+      if (token != _token || !_shown) return;
       DebugLog.write('[video] could not open the video for ${song.title}: $e');
-      if (token == _token) {
-        giveUp('Could not get the video. $sourceName may be refusing right now.');
-      }
+      giveUp('Could not get the video. $sourceName may be refusing right now.');
+    } finally {
+      if (identical(_startup, startup)) _startup = null;
+      startup.dispose();
     }
   }
 
@@ -1370,6 +1429,8 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
     if (platform is NativePlayer) {
       // The audio player owns the sound: no audio or subtitle decoding here.
       await platform.setProperty('aid', 'no');
+      // The loopback relay can be waiting for a replacement URL.
+      await platform.setProperty('network-timeout', '45');
       await platform.setProperty('sid', 'no');
       await platform.setProperty('sub-auto', 'no');
       // Prefer GPU hardware decoding where available and lightweight lavc paths.
@@ -1490,6 +1551,8 @@ class VideoService extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Clears everything that belongs to the picture of one song.
   void _resetPicture() {
+    _startup?.dispose();
+    _startup = null;
     _clearPendingSeek();
     _lead = streamLead;
     _holdingAhead = false;

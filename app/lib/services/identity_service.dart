@@ -32,6 +32,7 @@ class IdentityService extends ChangeNotifier {
   static const _knownOnlineSongsKey = 'peerm_known_online_songs';
   static const _sortOptionKey = 'peerm_sort_option';
   static const _loudnessNormKey = 'peerm_loudness_normalization';
+  static const _audioOffloadKey = 'peerm_android_audio_offload';
   static const _synthesizerBarKey = 'peerm_synthesizer_bar';
   static const _visualizerGlowKey = 'peerm_visualizer_glow';
   static const _reducedEffectsKey = 'peerm_reduced_effects';
@@ -431,6 +432,23 @@ class IdentityService extends ChangeNotifier {
     notifyListeners();
   }
 
+  // Some Android devices report offload support incorrectly. Keep the
+  // preference independent from the temporary requirements of each feature.
+  bool get audioOffload => _prefs.getBool(_audioOffloadKey) ?? false;
+
+  bool get audioOffloadAllowed =>
+      audioOffload &&
+      !synthesizerBar &&
+      !equalizerEnabled &&
+      crossfadeSeconds == 0 &&
+      playbackSpeed == 1.0;
+
+  Future<void> setAudioOffload(bool value) async {
+    if (audioOffload == value) return;
+    await _prefs.setBool(_audioOffloadKey, value);
+    notifyListeners();
+  }
+
   bool get synthesizerBar => _synthesizerBar;
 
   Future<void> setSynthesizerBar(bool value) async {
@@ -466,6 +484,8 @@ class IdentityService extends ChangeNotifier {
   /// Whether sparks float up on kicks and snares. Needs
   /// [synthesizerBar] as well.
   bool get beatSparks => _beatSparks;
+
+  bool get reactiveDotsEnabled => synthesizerBar && beatSparks && !reducedEffects;
 
   Future<void> setBeatSparks(bool value) async {
     if (_beatSparks == value) return;

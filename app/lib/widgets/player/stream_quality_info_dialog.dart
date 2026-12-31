@@ -8,9 +8,12 @@ import 'package:provider/provider.dart';
 import '../../models/song.dart';
 import '../../services/external_source_service.dart';
 import '../../services/player_service.dart';
-import '../../theme/glass.dart';
-import '../pear_popup.dart';
-import '../pear_sheet.dart';
+import '../../services/artwork_palette.dart';
+import '../../services/recommendation_service.dart';
+import '../../services/stream_cache_manager.dart';
+import '../playlist_artwork.dart';
+import 'player_preview.dart';
+import 'playback_tool.dart';
 import '../tactile_button.dart';
 
 /// Top bar button displaying a simple info icon next to the sleep timer.
@@ -29,72 +32,143 @@ class StreamQualityInfoButton extends StatelessWidget {
   }
 }
 
-/// Read-only information pane displaying audio stream diagnostics, track file
-/// metadata, cache details, and network policies.
-class StreamQualityInfoDialog extends StatefulWidget {
-  const StreamQualityInfoDialog({super.key, this.desktop = false});
+class StreamQualityInfoDialog extends StatelessWidget {
+  const StreamQualityInfoDialog({super.key});
 
-  /// Desktop card look: all-corner radius and no sheet drag grip.
-  final bool desktop;
-
-  static Future<void> show(BuildContext context) {
-    if (isDesktopPopupPlatform) {
-      // The pane paints its own dark card, so the dialog surface stays out of
-      // the way and the card gets all four corners rounded.
-      return showPearPopup<void>(
-        context: context,
-        maxWidth: 560,
-        maxHeightFactor: 0.82,
-        barrierColor: Colors.black54,
-        useDialogSurface: false,
-        builder: (ctx) => const RepaintBoundary(
-          child: StreamQualityInfoDialog(desktop: true),
-        ),
-      );
-    }
-    return showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      barrierColor: Colors.black54,
-      builder: (ctx) => const RepaintBoundary(
-        child: StreamQualityInfoDialog(),
-      ),
-    );
-  }
+  static Future<void> show(BuildContext context) => showPlaybackTool(
+    context,
+    width: 740,
+    child: const StreamQualityInfoDialog(),
+  );
 
   @override
-  State<StreamQualityInfoDialog> createState() => _StreamQualityInfoDialogState();
+  Widget build(BuildContext context) {
+    final player = context.read<PlayerService>();
+    final song = context.select<PlayerService, Song?>((p) => p.currentSong);
+    if (song == null) {
+      return const Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _Heading(),
+          Padding(
+            padding: EdgeInsets.fromLTRB(24, 20, 24, 44),
+            child: Text(
+              'No track currently loaded.',
+              style: TextStyle(color: Colors.white70),
+            ),
+          ),
+        ],
+      );
+    }
+    // The player publishes the next title before its decoder opens. Never
+    // attach the previous file to that new title during the handoff.
+    final opening = context.select<PlayerService, bool>(
+      (p) => p.lastTrackLoadMs < 0 || p.isLoadingTrack,
+    );
+    final loaded = context.select<PlayerService, String?>(
+      (p) => p.currentLoadedFile?.path,
+    );
+    final stream = song.sourceDeviceId == 'stream';
+    final live =
+        song.isLive ||
+        (stream &&
+            !opening &&
+            context.select<PlayerService, bool>((p) => p.isLive));
+    final path =
+        (!opening && !live ? loaded : null) ??
+        (stream ? null : player.library.songFile(song).path);
+    return _TrackDetails(
+      key: ValueKey((song.id, path, opening, live)),
+      song: song,
+      path: path,
+      opening: opening,
+      live: live,
+    );
+  }
 }
 
-class _StreamQualityInfoDialogState extends State<StreamQualityInfoDialog> {
-  bool _canOpen = false;
-  String? _lastCheckedPath;
+class _Heading extends StatelessWidget {
+  const _Heading();
+  @override
+  Widget build(BuildContext context) => const Padding(
+    padding: EdgeInsets.fromLTRB(22, 10, 8, 4),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            'Track info',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 21,
+              letterSpacing: -.5,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        ToolClose(),
+      ],
+    ),
+  );
+}
+
+class _TrackDetails extends StatefulWidget {
+  const _TrackDetails({
+    super.key,
+    required this.song,
+    required this.path,
+    required this.opening,
+    required this.live,
+  });
+  final Song song;
+  final String? path;
+  final bool opening;
+  final bool live;
+  @override
+  State<_TrackDetails> createState() => _TrackDetailsState();
+}
+
+class _TrackDetailsState extends State<_TrackDetails> {
+  String? diskPath;
+  int? diskSize;
+  bool expanded = false;
 
   @override
   void initState() {
     super.initState();
-    _initFileMetadata();
+    _inspect();
   }
 
-  Future<void> _initFileMetadata() async {
-    final player = context.read<PlayerService>();
-    final file = await player.resolveCurrentLoadedFile();
-    if (mounted && file != null) {
-      _checkCanOpen(file.path);
-      setState(() {});
+  // Keep asynchronous inspection local to the open track. Switching songs
+  // disposes this state, and late results cannot modify the playback engine.
+  Future<void> _inspect() async {
+    final path = widget.path;
+    if (path != null) {
+      final stat = await File(path).stat();
+      if (!mounted) return;
+      if (stat.type == FileSystemEntityType.file) {
+        setState(() {
+          diskPath = path;
+          diskSize = stat.size;
+        });
+        return;
+      }
     }
-  }
-
-  void _checkCanOpen(String? path) {
-    if (path == _lastCheckedPath) return;
-    _lastCheckedPath = path;
-    if (path == null || path.isEmpty) {
-      _canOpen = false;
+    if (widget.live ||
+        widget.opening ||
+        widget.song.sourceDeviceId != 'stream') {
       return;
     }
-    _canOpen = (Platform.isWindows || Platform.isMacOS || Platform.isLinux) &&
-        File(path).existsSync();
+    final id = widget.song.id;
+    final cached = await StreamCacheManager.inspectTrackCache(
+      RecommendationService.extractVideoId(id) ??
+          id.replaceFirst('stream_', ''),
+    );
+    if (mounted && cached.isCached) {
+      setState(() {
+        diskPath = cached.filePath;
+        diskSize = cached.fileSize;
+      });
+    }
   }
 
   String _formatBytes(int bytes) {
@@ -115,7 +189,10 @@ class _StreamQualityInfoDialogState extends State<StreamQualityInfoDialog> {
   }
 
   String _formatAudioCodecAndContainer(String? format, String? path) {
-    final ext = (format ?? (path != null ? p.extension(path).replaceFirst('.', '') : '')).toLowerCase();
+    final ext =
+        (format ??
+                (path != null ? p.extension(path).replaceFirst('.', '') : ''))
+            .toLowerCase();
     switch (ext) {
       case 'webm':
         return 'Opus (WebM container)';
@@ -149,13 +226,19 @@ class _StreamQualityInfoDialogState extends State<StreamQualityInfoDialog> {
     } catch (_) {}
   }
 
-  Future<void> _copyToClipboard(BuildContext context, String text) async {
+  Future<void> _copyToClipboard(
+    BuildContext context,
+    String text,
+    bool id,
+  ) async {
     await Clipboard.setData(ClipboardData(text: text));
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Path copied to clipboard'),
-          duration: Duration(seconds: 2),
+        SnackBar(
+          content: Text(
+            id ? 'Track ID copied to clipboard' : 'Path copied to clipboard',
+          ),
+          duration: const Duration(seconds: 2),
           behavior: SnackBarBehavior.floating,
         ),
       );
@@ -165,301 +248,369 @@ class _StreamQualityInfoDialogState extends State<StreamQualityInfoDialog> {
   @override
   Widget build(BuildContext context) {
     final player = context.read<PlayerService>();
-    final currentSong = context.select<PlayerService, Song?>((p) => p.currentSong);
-    final isStream = currentSong?.sourceDeviceId == 'stream';
-
-    final loadedFile = context.select<PlayerService, File?>((p) => p.currentLoadedFile);
-    final loadedSize = context.select<PlayerService, int?>((p) => p.currentLoadedFileSize);
-    final loadedFormat = context.select<PlayerService, String?>((p) => p.currentLoadedFormat);
-
-    final filePath = loadedFile?.path ??
-        (currentSong != null && !isStream ? player.library.songFile(currentSong).path : null);
-    final copyTarget = filePath ?? (currentSong?.id ?? '');
-    _checkCanOpen(filePath);
-
-    return RepaintBoundary(
-      child: PearGlass(
-        child: Material(
-        type: MaterialType.transparency,
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: EdgeInsets.only(
-            bottom: MediaQuery.viewInsetsOf(context).bottom +
-                MediaQuery.paddingOf(context).bottom +
-                12,
+    final song = widget.song;
+    final stream = song.sourceDeviceId == 'stream';
+    final preview = PlayerPreview.of(context) != null;
+    final path = diskPath ?? widget.path;
+    final meta = context
+        .select<
+          PlayerService,
+          (int?, String?, Duration?, StreamRouteType, int)
+        >(
+          (p) => (
+            p.currentLoadedFileSize,
+            p.currentLoadedFormat,
+            p.duration,
+            p.currentRouteType,
+            p.lastTrackLoadMs,
           ),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // Drag handle (phone sheet only; the desktop card has no grip)
-                if (!widget.desktop)
-                  Center(
-                    child: Container(
-                      margin: const EdgeInsets.only(top: 12, bottom: 8),
-                      width: 38,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.22),
-                        borderRadius: BorderRadius.circular(PearGlassTokens.r(2)),
-                      ),
-                    ),
-                  ),
-
-                // Header
-                PearSheetTitle(
-                  'Track info',
-                  trailing: IconButton(
-                    icon: const Icon(Icons.close_rounded, size: 20),
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
-                ),
-
-                // Quick actions: Copy Path & Open Location
-                if (copyTarget.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: Colors.white,
-                            backgroundColor: Colors.white.withValues(alpha: 0.06),
-                            side: BorderSide(
-                              color: Colors.white.withValues(alpha: PearGlassTokens.edge),
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(PearGlassTokens.r(8)),
-                            ),
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                            visualDensity: VisualDensity.compact,
-                          ),
-                          icon: const Icon(Icons.content_copy_rounded, size: 14, color: Colors.white70),
-                          label: Text(
-                            'Copy path',
-                            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          onPressed: () => _copyToClipboard(context, copyTarget),
-                        ),
-                        if (_canOpen && filePath != null)
-                          OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: Colors.white,
-                              backgroundColor: Colors.white.withValues(alpha: 0.06),
-                              side: BorderSide(
-                                color: Colors.white.withValues(alpha: PearGlassTokens.edge),
-                              ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(PearGlassTokens.r(8)),
-                              ),
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                              visualDensity: VisualDensity.compact,
-                            ),
-                            icon: const Icon(Icons.folder_open_rounded, size: 14, color: Colors.white70),
-                            label: Text(
-                              'Open location',
-                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                            onPressed: () => _openFileLocation(filePath),
-                          ),
-                      ],
-                    ),
-                  ),
-
-                const SizedBox(height: 8),
-
-                // Section 1: Track & File Properties
-                _buildSectionHeader('TRACK & FILE PROPERTIES'),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.045),
-                      borderRadius: BorderRadius.circular(PearGlassTokens.r(12)),
-                    ),
-                    child: currentSong == null
-                        ? Text(
-                            'No track currently loaded.',
-                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: const Color(0xFF888888),
-                              fontSize: 12,
-                            ),
-                          )
-                        : Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                currentSong.title,
-                                style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 13.5,
-                                ),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              const SizedBox(height: 10),
-                              if (filePath != null)
-                                _buildPropertyRow(
-                                  'File Name',
-                                  p.basename(filePath),
-                                ),
-                              _buildPropertyRow(
-                                'Location',
-                                filePath ?? 'Streaming memory buffer',
-                              ),
-                              if (loadedSize != null || currentSong.size > 0)
-                                _buildPropertyRow(
-                                  'File Size',
-                                  _formatBytes(loadedSize ?? currentSong.size),
-                                ),
-                              _buildPropertyRow(
-                                'Duration',
-                                player.duration != null
-                                    ? _formatDuration(player.duration!)
-                                    : '--:--',
-                              ),
-                              if (loadedFormat != null || (filePath != null && p.extension(filePath).isNotEmpty))
-                                _buildPropertyRow(
-                                  'Audio Format',
-                                  _formatAudioCodecAndContainer(loadedFormat, filePath),
-                                ),
-                            ],
-                          ),
-                  ),
-                ),
-
-                const SizedBox(height: 12),
-
-                // Section 2: Stream & Resolver Diagnostics
-                _buildSectionHeader('STREAM & RESOLVER DIAGNOSTICS'),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.045),
-                      borderRadius: BorderRadius.circular(PearGlassTokens.r(12)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _buildPropertyRow(
-                          'Source',
-                          isStream && currentSong != null
-                              ? ExternalSourceService.sourceLabelForId(currentSong.id)
-                              : 'Local Music Library',
-                        ),
-                        _buildPropertyRow(
-                          'Source Route',
-                          isStream
-                              ? switch (player.currentRouteType) {
-                                  StreamRouteType.cached =>
-                                    'Local Disk / RAM Cache (0ms hit)',
-                                  StreamRouteType.direct =>
-                                    'Direct Fast Stream',
-                                  StreamRouteType.fallback =>
-                                    'Fallback Stream via yt-dlp',
-                                  StreamRouteType.local =>
-                                    'Local Music Library',
-                                }
-                              : 'Local Music Library',
-                        ),
-                        if (isStream) ...[
-                          _buildPropertyRow(
-                            'Stream Engine',
-                            currentSong != null &&
-                                    ExternalSourceService.isExternalId(
-                                      currentSong.id,
-                                    )
-                                ? (player.currentRouteType ==
-                                          StreamRouteType.fallback
-                                      ? 'yt-dlp external resolver'
-                                      : 'Fast ${ExternalSourceService.sourceLabelForId(currentSong.id)} resolver')
-                                : (player.currentRouteType ==
-                                          StreamRouteType.fallback
-                                      ? 'yt-dlp resolver'
-                                      : 'Fast stream / yt-dlp resolver'),
-                          ),
-                          _buildPropertyRow(
-                            'Load Latency',
-                            player.lastTrackLoadMs > 0
-                                ? '${player.lastTrackLoadMs} ms'
-                                : 'Instant (0 ms)',
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-
-                const SizedBox(height: 12),
-              ],
+        );
+    final (loadedSize, loadedFormat, trackDuration, route, latency) = meta;
+    final duration = widget.opening ? null : trackDuration;
+    final time = widget.live
+        ? 'Live'
+        : duration != null && duration > Duration.zero
+        ? _formatDuration(duration)
+        : song.durationLabel ?? 'Unknown';
+    // Gallery files are one-byte placeholders. Use the copied library index.
+    final bytes = widget.live
+        ? 0
+        : (preview
+              ? song.size
+              : (widget.opening ? null : loadedSize) ?? diskSize ?? song.size);
+    final format =
+        (widget.opening ? null : loadedFormat) ??
+        (path == null ? '' : p.extension(path).replaceFirst('.', ''));
+    final codec = _formatAudioCodecAndContainer(format, path);
+    final source = stream
+        ? ExternalSourceService.sourceLabelForId(song.id)
+        : 'Local library';
+    final external = ExternalSourceService.isExternalId(song.id);
+    final accent = ArtworkPalette.readableAccent(
+      ArtworkPalette.dominantSync(
+        song,
+        fallbackColor: Theme.of(context).colorScheme.primary,
+      ),
+    );
+    final desktop = switch (Theme.of(context).platform) {
+      TargetPlatform.windows ||
+      TargetPlatform.macOS ||
+      TargetPlatform.linux => true,
+      _ => false,
+    };
+    final canOpen =
+        desktop &&
+        diskPath != null &&
+        (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
+    final folder = path == null ? null : p.dirname(path);
+    final routeText = widget.opening
+        ? 'Connecting'
+        : switch (route) {
+            StreamRouteType.cached => 'Disk or memory cache',
+            StreamRouteType.direct => 'Direct stream',
+            StreamRouteType.fallback => 'Fallback stream',
+            StreamRouteType.local => 'Local library',
+          };
+    final engine = route == StreamRouteType.fallback
+        ? (external ? 'yt-dlp external resolver' : 'yt-dlp resolver')
+        : external
+        ? 'Fast $source resolver'
+        : 'Fast stream / yt-dlp resolver';
+    return LayoutBuilder(
+      builder: (context, box) {
+        final wide = box.maxWidth >= 620;
+        final coverSize = wide
+            ? 184.0
+            : box.maxWidth < 360
+            ? 84.0
+            : 104.0;
+        final sleeve = _Sleeve(song, coverSize, accent);
+        final name = Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              song.titleOnly,
+              style: TextStyle(
+                fontSize: wide ? 25 : 22,
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+                letterSpacing: -.6,
+                height: 1.15,
+              ),
             ),
+            if (song.artist?.isNotEmpty ?? false) ...[
+              const SizedBox(height: 6),
+              Text(
+                song.artist!,
+                style: TextStyle(
+                  fontSize: 16,
+                  color: accent,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ],
+        );
+        final art = Stack(
+          children: [
+            Positioned.fill(child: ToolDots(player)),
+            Padding(
+              padding: wide
+                  ? const EdgeInsets.fromLTRB(28, 32, 20, 32)
+                  : const EdgeInsets.fromLTRB(22, 8, 22, 24),
+              child: wide
+                  ? Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [sleeve, const SizedBox(height: 22), name],
+                    )
+                  : Row(
+                      children: [
+                        sleeve,
+                        const SizedBox(width: 18),
+                        Expanded(child: name),
+                      ],
+                    ),
+            ),
+          ],
+        );
+        final facts = Padding(
+          padding: const EdgeInsets.fromLTRB(22, 6, 22, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _metric('Duration', time),
+                  _metric(
+                    'Format',
+                    format.isEmpty ? 'Unknown' : format.toUpperCase(),
+                  ),
+                  if (bytes > 0)
+                    _metric('File size', _formatBytes(bytes))
+                  else if (stream)
+                    _metric(
+                      'Load time',
+                      widget.opening ? 'Loading' : '$latency ms',
+                    ),
+                ],
+              ),
+              const SizedBox(height: 22),
+              _row('Source', source),
+              if (format.isNotEmpty && codec != format.toUpperCase())
+                _row('Audio', codec),
+              if (!stream)
+                _row(
+                  'Added',
+                  MaterialLocalizations.of(
+                    context,
+                  ).formatShortDate(song.addedAt.toLocal()),
+                ),
+              if (stream) ...[
+                _row('Route', routeText),
+                if (!widget.opening && route != StreamRouteType.local)
+                  _row('Engine', engine),
+                if (bytes > 0)
+                  _row('Load time', widget.opening ? 'Loading' : '$latency ms'),
+              ],
+              if (path != null) _row('File name', p.basename(path)),
+              if (folder != null)
+                _row('Location', folder, collapsible: true)
+              else if (stream)
+                _row(
+                  'Location',
+                  widget.live ? 'Live stream' : 'Streaming memory buffer',
+                ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                children: [
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                    ),
+                    onPressed: () => _copyToClipboard(
+                      context,
+                      path ?? song.id,
+                      path == null,
+                    ),
+                    icon: const Icon(Icons.content_copy_rounded, size: 17),
+                    label: Text(path == null ? 'Copy track ID' : 'Copy path'),
+                  ),
+                  if (canOpen)
+                    TextButton.icon(
+                      onPressed: () => _openFileLocation(diskPath!),
+                      icon: const Icon(Icons.folder_open_rounded, size: 19),
+                      label: const Text('Open location'),
+                    ),
+                ],
+              ),
+            ],
           ),
-        ),
-      ),
-    ),
-      ),
-  );
-  }
-
-  Widget _buildSectionHeader(String title) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 4, 20, 6),
-      child: Text(
-        title,
-        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-          color: const Color(0xFF888888),
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 1.1,
-        ),
-      ),
+        );
+        return wide
+          ? Row(
+              children: [
+                SizedBox(width: 292, child: art),
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [const _Heading(), facts],
+                  ),
+                ),
+              ],
+            )
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [const _Heading(), art, facts],
+            );
+      },
     );
   }
 
-  Widget _buildPropertyRow(String label, String value) {
-    final textTheme = Theme.of(context).textTheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
+  Widget _metric(String label, String value) => Expanded(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(label, style: _label),
+        const SizedBox(height: 4),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            value,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 20,
+              fontWeight: FontWeight.w600,
+              letterSpacing: -.4,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  static const _label = TextStyle(color: Color(0xffa7b1bc), fontSize: 13);
+  Widget _row(String label, String value, {bool collapsible = false}) {
+    final text = Text(
+      collapsible && !expanded ? p.basename(value) : value,
+      style: const TextStyle(
+        color: Color(0xffeef1f4),
+        fontSize: 14,
+        height: 1.4,
+      ),
+      maxLines: collapsible && !expanded ? 1 : null,
+      overflow: collapsible && !expanded ? TextOverflow.ellipsis : null,
+    );
+    final row = Padding(
+      padding: EdgeInsets.symmetric(vertical: collapsible ? 13 : 6),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: 135,
-            child: Text(
-              label,
-              style: textTheme.bodySmall?.copyWith(
-                color: const Color(0xFF9E9E9E),
-                fontSize: 12,
-                fontWeight: FontWeight.w400,
-              ),
+          SizedBox(width: 88, child: Text(label, style: _label)),
+          Expanded(child: text),
+          if (collapsible)
+            Icon(
+              expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+              size: 19,
+              color: Colors.white70,
             ),
-          ),
-          Expanded(
-            child: Text(
-              value,
-              style: textTheme.bodySmall?.copyWith(
-                color: Colors.white,
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
+        ],
+      ),
+    );
+    return collapsible
+        ? Semantics(
+            expanded: expanded,
+            button: true,
+            child: InkWell(
+              key: const ValueKey('track_info_location'),
+              onTap: () => setState(() => expanded = !expanded),
+              child: row,
+            ),
+          )
+        : row;
+  }
+}
+
+class _Sleeve extends StatelessWidget {
+  const _Sleeve(this.song, this.size, this.accent);
+  final Song song;
+  final double size;
+  final Color accent;
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: SizedBox(
+      width: size * 1.32,
+      height: size,
+      child: Stack(
+        alignment: Alignment.centerRight,
+        children: [
+          CustomPaint(size: Size.square(size * .96), painter: _Record(accent)),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: DecoratedBox(
+              decoration: const BoxDecoration(
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black45,
+                    offset: Offset(4, 6),
+                    blurRadius: 14,
+                  ),
+                ],
+              ),
+              child: PlaylistArtwork(
+                key: ValueKey(song.id),
+                firstSong: song,
+                size: size,
+                radius: 6,
               ),
             ),
           ),
         ],
       ),
-    );
+    ),
+  );
+}
+
+class _Record extends CustomPainter {
+  const _Record(this.accent);
+  final Color accent;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final radius = size.width / 2;
+    final paint = Paint()
+      ..shader = const SweepGradient(
+        colors: [
+          Color(0xff0c0d12),
+          Color(0xff434750),
+          Color(0xff0b0d10),
+          Color(0xff0b0d10),
+          Color(0xff545661),
+          Color(0xff0c0d12),
+        ],
+        stops: [0, .12, .22, .78, .88, 1],
+      ).createShader(Offset.zero & size);
+    canvas.drawCircle(center, radius, paint);
+    paint
+      ..shader = null
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = .65
+      ..color = Colors.white12;
+    for (double r = radius * .4; r < radius; r += 3) {
+      canvas.drawCircle(center, r, paint);
+    }
+    paint
+      ..style = PaintingStyle.fill
+      ..color = accent;
+    canvas.drawCircle(center, radius * .36, paint);
   }
+
+  @override
+  bool shouldRepaint(_Record old) => old.accent != accent;
 }

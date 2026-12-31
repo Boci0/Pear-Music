@@ -16,13 +16,21 @@ import '../services/recommendation_service.dart';
 import '../services/youtube_search_service.dart';
 import '../widgets/explore_discovery.dart';
 
+/// Local examples for Gallery. Opening a preview must not start online lookups.
+class ExplorePreview {
+  const ExplorePreview(this.tracks, {this.query = ''});
+  final List<YouTubeSearchResult> tracks;
+  final String query;
+}
+
 /// Middle section: Explore music with YouTube search, stream playback,
 /// mood/genre pills, and dynamic recommended music feeds.
 class ExploreScreen extends StatefulWidget {
   final bool isActive;
   const ExploreScreen({super.key, this.isActive = true});
 
-  static final ValueNotifier<String> _searchRequests = ValueNotifier('');
+  static String _pendingQuery = '';
+  static final _searchRequests = ValueNotifier<int>(0);
   static final ValueNotifier<int> _rerollRequests = ValueNotifier(0);
   static final ValueNotifier<int> _clearRequests = ValueNotifier(0);
   static Map<String, Object?> Function()? _snapshotReader;
@@ -30,9 +38,8 @@ class ExploreScreen extends StatefulWidget {
   /// Searches online for [query] as typing it here does. Library's "Search
   /// online" row calls this, then switches to this tab.
   static void requestSearch(String query) {
-    // Cleared first so asking for the same query twice still notifies.
-    _searchRequests.value = '';
-    _searchRequests.value = query;
+    _pendingQuery = query.trim();
+    _searchRequests.value++;
   }
 
   /// Triggers a Quick Radio Mix re-roll (used by the control port).
@@ -61,7 +68,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
   /// Whether the last search was the live-streams-only one.
   bool _lastSearchLive = false;
 
-  /// The Live pill: search for streams that are on right now.
+  /// Search for streams that are on right now.
   bool _liveOnly = false;
   Timer? _debounceTimer;
   int _searchToken = 0;
@@ -105,9 +112,16 @@ class _ExploreScreenState extends State<ExploreScreen> {
     ExploreScreen._rerollRequests.addListener(_onRerollRequest);
     ExploreScreen._clearRequests.addListener(_onClearRequest);
     ExploreScreen._snapshotReader = _buildSnapshot;
+    final preview = context.read<ExplorePreview?>();
+    if (ExploreScreen._pendingQuery.isNotEmpty) {
+      _onSearchRequest();
+    } else if (preview != null && preview.query.isNotEmpty) {
+      _searchController.text = preview.query;
+      _performSearch(preview.query);
+    }
     if (widget.isActive) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        _loadRecommendations();
+        if (mounted && _searchController.text.isEmpty) _loadRecommendations();
       });
     }
   }
@@ -116,7 +130,9 @@ class _ExploreScreenState extends State<ExploreScreen> {
   void didUpdateWidget(covariant ExploreScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.isActive && !oldWidget.isActive) {
-      if (_recommendedResults.isEmpty && !_isLoadingRecommendations) {
+      if (_searchController.text.isEmpty &&
+          _recommendedResults.isEmpty &&
+          !_isLoadingRecommendations) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _loadRecommendations();
         });
@@ -175,6 +191,20 @@ class _ExploreScreenState extends State<ExploreScreen> {
 
   Future<void> _loadRecommendations() async {
     if (_isLoadingRecommendations) return;
+    final preview = context.read<ExplorePreview?>();
+    if (preview != null) {
+      final tracks = preview.tracks;
+      final offset = tracks.isEmpty
+          ? 0
+          : (_recommendationToken++ * 3) % tracks.length;
+      setState(() {
+        _recommendedResults = [...tracks.skip(offset), ...tracks.take(offset)];
+        _recommendationSeedLabel = tracks.isEmpty
+            ? 'Trending Mix'
+            : 'Based on "${tracks[offset].title}"';
+      });
+      return;
+    }
     final token = ++_recommendationToken;
     final sw = Stopwatch()..start();
     setState(() {
@@ -332,8 +362,12 @@ class _ExploreScreenState extends State<ExploreScreen> {
   }
 
   void _onSearchRequest() {
-    final query = ExploreScreen._searchRequests.value.trim();
+    final query = ExploreScreen._pendingQuery;
     if (query.isEmpty || !mounted) return;
+    ExploreScreen._pendingQuery = '';
+    _selectedGenre = null;
+    _liveOnly = false;
+    _lastQuery = '';
     _searchController.text = query;
     _performSearch(query);
   }
@@ -342,19 +376,26 @@ class _ExploreScreenState extends State<ExploreScreen> {
     _debounceTimer?.cancel();
     final trimmed = query.trim();
     if (trimmed.isEmpty) {
-      _searchToken++;
-      setState(() {
-        _liveOnly = false;
-        _results = [];
-        _lastQuery = '';
-        _isLoading = false;
-        _error = null;
-        _selectedGenre = null;
-      });
+      _clearSearch();
       return;
     }
-    if (trimmed.length < 2) return;
-
+    // Invalidate the previous request immediately, including during debounce.
+    _searchToken++;
+    if (_selectedGenre != null ||
+        _results.isNotEmpty ||
+        _error != null ||
+        _isLoading != (trimmed.length >= 2)) {
+      setState(() {
+        _selectedGenre = null;
+        _results = [];
+        _error = null;
+        _isLoading = trimmed.length >= 2;
+      });
+    }
+    if (trimmed.length < 2) {
+      if (_lastQuery.isNotEmpty) setState(() => _lastQuery = '');
+      return;
+    }
     _debounceTimer = Timer(const Duration(milliseconds: 400), () {
       _performSearch(trimmed);
     });
@@ -386,12 +427,33 @@ class _ExploreScreenState extends State<ExploreScreen> {
         _results.isNotEmpty) {
       return;
     }
+    final preview = context.read<ExplorePreview?>();
+    if (preview != null) {
+      final q = trimmed.toLowerCase();
+      setState(() {
+        _lastQuery = trimmed;
+        _lastSearchLive = live;
+        _isLoading = false;
+        _error = null;
+        _results = preview.tracks
+            .where(
+              (t) =>
+                  (!live || t.isLive) &&
+                  (_selectedGenre != null ||
+                      q == 'live radio' ||
+                      '${t.title} ${t.author}'.toLowerCase().contains(q)),
+            )
+            .toList();
+      });
+      return;
+    }
     _lastQuery = trimmed;
     _lastSearchLive = live;
     final token = ++_searchToken;
     final sw = Stopwatch()..start();
 
     setState(() {
+      _results = [];
       _isLoading = true;
       _error = null;
     });
@@ -434,10 +496,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
     } else if (_liveOnly) {
       _performSearch('live radio');
     } else {
-      setState(() {
-        _results = [];
-        _lastQuery = '';
-      });
+      _clearSearch();
     }
   }
 
@@ -451,18 +510,15 @@ class _ExploreScreenState extends State<ExploreScreen> {
       _searchController.text = term;
       _performSearch(term);
     } else {
-      _searchController.clear();
-      setState(() {
-        _results = [];
-        _lastQuery = '';
-      });
+      _clearSearch();
     }
   }
 
   void _clearSearch() {
     _debounceTimer?.cancel();
     _searchToken++; // drop a search still in flight so it cannot refill the page
-    _searchController.clear();
+    if (_searchController.text.isNotEmpty) _searchController.clear();
+    if (widget.isActive && _recommendedResults.isEmpty) _loadRecommendations();
     setState(() {
       _results = [];
       _lastQuery = '';
@@ -474,7 +530,9 @@ class _ExploreScreenState extends State<ExploreScreen> {
   }
 
   Future<void> _playQuickMix(PlayerService player) async {
-    final queue = PlayerService.quickMixBatch(_recommendedResults.map((r) => r.toSong()));
+    final queue = PlayerService.quickMixBatch(
+      _recommendedResults.map((r) => r.toSong()),
+    );
     if (queue.isEmpty) return;
     await player.playSong(
       queue.first,
@@ -486,11 +544,11 @@ class _ExploreScreenState extends State<ExploreScreen> {
 
   bool _hadTypedQuery = false;
 
-  /// The Graphite discovery page.
   Widget _buildPage(PlayerService player, String? currentSongId) {
     final scheme = Theme.of(context).colorScheme;
     final fieldRadius = BorderRadius.circular(PearGlassTokens.r(14));
     _hadTypedQuery = _searchController.text.trim().isNotEmpty;
+    final preview = context.read<ExplorePreview?>() != null;
     final searchField = TextField(
       controller: _searchController,
       focusNode: _searchFocusNode,
@@ -503,9 +561,10 @@ class _ExploreScreenState extends State<ExploreScreen> {
           setState(() => _hadTypedQuery = hasQuery);
         }
       },
+      textInputAction: TextInputAction.search,
       onSubmitted: _performSearch,
       decoration: InputDecoration(
-        hintText: 'Search songs, artists, or paste link...',
+        hintText: 'Songs, artists or a link',
         prefixIcon: const Icon(Icons.search_rounded),
         suffixIcon: ValueListenableBuilder<TextEditingValue>(
           valueListenable: _searchController,
@@ -518,20 +577,18 @@ class _ExploreScreenState extends State<ExploreScreen> {
                 ),
         ),
         filled: true,
-        fillColor: PearGlassTokens.field,
+        fillColor: PearSection.explore.panel,
         border: OutlineInputBorder(
           borderRadius: fieldRadius,
-          borderSide: const BorderSide(color: PearGlassTokens.cardRim),
+          borderSide: BorderSide.none,
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: fieldRadius,
-          borderSide: const BorderSide(color: PearGlassTokens.cardRim),
+          borderSide: BorderSide.none,
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: fieldRadius,
-          borderSide: BorderSide(
-            color: scheme.primary.withValues(alpha: 0.55),
-          ),
+          borderSide: BorderSide(color: scheme.primary.withValues(alpha: 0.55)),
         ),
       ),
     );
@@ -540,12 +597,17 @@ class _ExploreScreenState extends State<ExploreScreen> {
         bottom: false,
         child: ExploreDiscoveryView(
           searchField: searchField,
+          preview: preview,
+          waitingForInput:
+              _searchController.text.trim().length == 1 && _lastQuery.isEmpty,
           genres: _genres,
           selectedGenre: _selectedGenre,
           liveOnly: _liveOnly,
           onGenreTap: _toggleGenre,
           onLiveTap: _toggleLive,
-          query: _searchController.text.trim(),
+          query: _liveOnly && _searchController.text.trim().isEmpty
+              ? 'live radio'
+              : _searchController.text.trim(),
           isSearching: _isLoading,
           error: _error,
           onRetry: () => _performSearch(
@@ -555,7 +617,13 @@ class _ExploreScreenState extends State<ExploreScreen> {
           recommended: _recommendedResults,
           isLoadingRecommendations: _isLoadingRecommendations,
           seedLabel: _recommendationSeedLabel,
-          onPlayMix: () => _playQuickMix(player),
+          onPlayMix: preview
+              ? () => ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Sample tracks are for preview only.'),
+                  ),
+                )
+              : () => _playQuickMix(player),
           onReroll: _loadRecommendations,
           currentSongId: currentSongId,
         ),

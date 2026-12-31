@@ -22,7 +22,30 @@ mixin _PlayerPlayback
   int _advanceId = 0;
   abstract String? _lastAutoRerolledSongId;
   abstract int _lastTrackLoadMs;
+  Future<({File file, FileStat stat})?> _probeLocal(Song song) async {
+    try {
+      final file = library.songFile(song);
+      final stat = await file.stat();
+      // Only use a positive probe. Recheck a missing or empty file at the
+      // point of use before the library can prune a newly finished import.
+      if (stat.type != FileSystemEntityType.file || stat.size == 0) return null;
+      return (file: file, stat: stat);
+    } catch (_) {
+      // A speculative read can outlive its request. Retry under the normal
+      // playback error handler if this is still the selected track.
+      return null;
+    }
+  }
+
+  int? _localOpenToken;
+  bool get switchingLocalTrack =>
+      _isLoadingTrack && _localOpenToken == _playRequestToken;
+
+  PlaybackTiming? _timing;
+  Map<String, int> get playbackTiming => _timing?.metrics ?? const {};
+
   void _levelSong(Song song, int token, Future<File?>? pendingDownload);
+  Future<void> _preparePlaybackMeter({bool live = false});
   void _maybeCompactMemory();
   bool get _nextIsAutoRerollable;
   void _notifyUser(String message);
@@ -67,11 +90,19 @@ mixin _PlayerPlayback
   Future<void> _openSource(
     AudioSource source, {
     Duration? timeout,
+    bool live = false,
   }) async {
     final attempt = ++_openAttempt;
     final limit = timeout ?? PlayerService.fileOpenTimeout;
     _openPending = true;
     try {
+      if (Platform.isAndroid) {
+        final request = _playRequestToken;
+        await _preparePlaybackMeter(live: live);
+        if (attempt != _openAttempt || request != _playRequestToken) {
+          throw PlayerInterruptedException('a newer song was opened');
+        }
+      }
       await _player.setAudioSource(source).timeout(limit);
       final eq = _androidEqualizer;
       if (eq != null) {
@@ -128,7 +159,7 @@ mixin _PlayerPlayback
         refresh: () async =>
             (await StreamCacheManager.resolveLiveLink(videoId))?.url,
       ));
-      await _openSource(source, timeout: PlayerService.earlyStreamOpenTimeout);
+      await _openSource(source, timeout: PlayerService.earlyStreamOpenTimeout, live: true);
     } catch (e) {
       DebugLog.write('[player] Live stream $videoId would not play: $e');
       return token != _playRequestToken;
@@ -209,6 +240,8 @@ mixin _PlayerPlayback
       unawaited(identity!.cacheFavoriteSongMetadata(song));
     }
     final token = requestToken ?? ++_playRequestToken;
+    if (token != _playRequestToken) return;
+    final timing = _timing = PlaybackTiming(stopwatch, token);
     _resetStreamSeek();
     final generation = _sourceGeneration;
     _isManuallyPaused = false;
@@ -218,11 +251,26 @@ mixin _PlayerPlayback
     _isAdvancing = true;
     _isLoadingTrack = true;
 
+    _localOpenToken = song.sourceDeviceId == 'stream' ? null : token;
+    if (_isBufferingNext && _localOpenToken != null) {
+      // A direct library play bypasses the resolver's cancellation path.
+      _streamResolver.cache.cancelActiveDownload();
+    }
+    _isBufferingNext = false;
+    _bufferingVideoId = null;
+    // Overlap the read-only disk probe with silencing the outgoing decoder.
+    // File.stat reports notFound for missing files. Only the owning request
+    // may act on that result, including pruning a missing library entry.
+    final localProbe = _localOpenToken == null ? null : _probeLocal(song);
     await _abandonPendingOpen();
+    if (token != _playRequestToken) return;
     // Immediately mute and pause existing playback so the previous track does not
     // produce an audio pop, crackle, or continue playing while the new track is resolving.
-    if (_player.playing) {
-      await _player.setVolume(0.0);
+    final wasPlaying = _player.playing;
+    if (wasPlaying) {
+      _volumeFadeToken++;
+      if (_player.volume != 0.0) await _player.setVolume(0.0);
+      if (token != _playRequestToken) return;
       await _player.pause();
     }
     // A pause (or a newer play) that lands while the previous source is being
@@ -278,6 +326,9 @@ mixin _PlayerPlayback
     _plannedShuffleId = null;
     _loadedSongId = null;
     currentSong = song;
+    _currentLoadedFile = null;
+    _currentLoadedFileSize = null;
+    _currentLoadedFormat = null;
     _pendingNaturalAdvance = false;
     _lastTrackLoadMs = -1;
     _updateActiveQueueCacheProtection();
@@ -310,14 +361,13 @@ mixin _PlayerPlayback
       if (token != _playRequestToken) return;
 
       if (song.sourceDeviceId == 'stream') {
-        final videoId =
-            RecommendationService.extractVideoId(song.id) ??
-            song.id.replaceFirst('stream_', '');
         var opened = false;
         final outcome = await _streamResolver.resolveAndOpen(
           song: song,
           library: library,
           stopwatch: stopwatch,
+          onLink: timing.link,
+          onFirstData: timing.firstData,
           earlyStreamOpenTimeout: PlayerService.earlyStreamOpenTimeout,
           isStale: () => generation != _sourceGeneration ||
               (!opened && token != _playRequestToken),
@@ -325,6 +375,7 @@ mixin _PlayerPlayback
           abandonPendingOpen: _abandonPendingOpen,
           onMetadata: (meta) {
             _currentRouteType = meta.routeType;
+            if (meta.routeType == StreamRouteType.local) _localOpenToken = token;
             _lastTrackLoadMs = meta.elapsedMs;
             _currentLoadedFile = meta.loadedFile;
             _currentLoadedFileSize = meta.loadedFileSize;
@@ -398,8 +449,6 @@ mixin _PlayerPlayback
             notifyListeners();
             return;
         }
-        // Keep `videoId` referenced for log clarity when needed.
-        assert(videoId.isNotEmpty || true);
       } else {
         // Local song: play directly from local file
         _currentRouteType = StreamRouteType.local;
@@ -407,8 +456,10 @@ mixin _PlayerPlayback
         _isBufferingNext = false;
         _bufferingVideoId = null;
         DebugLog.write('[player] Playing LOCAL file (${_lastTrackLoadMs}ms): ${song.title}');
-        final file = library.songFile(song);
-        final stat = await file.stat();
+        final probe = await localProbe;
+        if (token != _playRequestToken) return;
+        final file = probe?.file ?? library.songFile(song);
+        final stat = probe?.stat ?? await file.stat();
         if (token != _playRequestToken) return;
         if (stat.type != FileSystemEntityType.file || stat.size == 0) {
           DebugLog.write('[player] File missing or empty on disk for ${song.title} (${file.path}). Pruning ghost song.');
@@ -424,7 +475,16 @@ mixin _PlayerPlayback
         _currentLoadedFormat = p.extension(file.path).replaceFirst('.', '');
         notifyListeners();
         try {
+          // just_audio applies the current volume when activating the decoder.
+          // Prepare silence before opening so the first play need not wait
+          // behind the new file's native events for a second mixer command.
+          if (!wasPlaying) {
+            _volumeFadeToken++;
+            await _player.setVolume(0.0);
+            if (token != _playRequestToken) return;
+          }
           await _openSource(AudioSource.file(file.path));
+          if (token != _playRequestToken) return;
           _loadedSongId = song.id;
         } catch (e) {
           // Never delete the song here. Failing to open a file says little about
@@ -458,6 +518,7 @@ mixin _PlayerPlayback
         DebugLog.write('[player] Token stale before play() ($token != $_playRequestToken), aborting');
         return;
       }
+      timing.opened();
       if ((_speed - 1.0).abs() > 0.01) {
         try {
           await _player.setSpeed(_speed);
@@ -468,7 +529,11 @@ mixin _PlayerPlayback
       if (token != _playRequestToken) return;
       _songGain = LoudnessService.startGainFor(song);
       final targetVol = _effectiveVolume;
-      await _player.setVolume(0.0);
+      // Streams may replace the engine. Also re-mute after a volume change
+      // during open, before the existing intro seek and fade-in.
+      if (localProbe == null || _player.volume != 0.0) {
+        await _player.setVolume(0.0);
+      }
       final musicStart = _musicStartFor(song);
       if (token != _playRequestToken) return;
       if (musicStart > Duration.zero && _pendingSeek == null && !_needsSeekableCopy) {
@@ -482,14 +547,14 @@ mixin _PlayerPlayback
       _lastTrackLoadMs = stopwatch.elapsedMilliseconds;
       DebugLog.write('[player] Play requested after ${_lastTrackLoadMs}ms '
           '(token=$token)');
+      timing.requestPlay(_player.position);
       unawaited(_player.play());
       _levelSong(song, token, pendingDownload);
-      if (song.sourceDeviceId == 'stream') {
+      if (song.sourceDeviceId == 'stream' && _localOpenToken != token) {
         // Keep a played song on disk once its fetch is done, not only when it
         // ends: skipped or interrupted songs stayed in RAM, fell out of it,
         // and then streamed (and buffered) again on a slow connection.
-        final id = RecommendationService.extractVideoId(song.id) ??
-            song.id.replaceFirst('stream_', '');
+        final id = StreamPlaybackResolver.videoIdFor(song);
         final cached = (pendingDownload ?? Future<File?>.value())
             .catchError((Object _) => null)
             .then((file) async => await StreamCacheManager.flushRamToDisk(id) ?? file)
@@ -668,7 +733,7 @@ mixin _PlayerPlayback
   void _updateActiveQueueCacheProtection() {
     final vIds = <String>{};
     if (currentSong != null && currentSong!.sourceDeviceId == 'stream') {
-      final vId = RecommendationService.extractVideoId(currentSong!.id) ?? currentSong!.id.replaceFirst('stream_', '');
+      final vId = StreamPlaybackResolver.videoIdFor(currentSong!);
       if (vId.isNotEmpty) vIds.add(vId);
     }
     // Protect only a sliding window around the active track (2 behind for Back,
@@ -681,7 +746,7 @@ mixin _PlayerPlayback
       for (var i = start; i < end; i++) {
         final song = _queue[i];
         if (song.sourceDeviceId == 'stream') {
-          final vId = RecommendationService.extractVideoId(song.id) ?? song.id.replaceFirst('stream_', '');
+          final vId = StreamPlaybackResolver.videoIdFor(song);
           if (vId.isNotEmpty) vIds.add(vId);
         }
       }
@@ -759,6 +824,7 @@ mixin _PlayerPlayback
       );
       return;
     }
+    final token = _playRequestToken;
     _isManuallyPaused = false;
     _publishNotificationState();
     notifyListeners();
@@ -777,21 +843,28 @@ mixin _PlayerPlayback
       final window = liveWindow;
       await _openLive(liveBehind.clamp(0.0, window > 0 ? window : liveBehind).toDouble());
     }
+    if (token != _playRequestToken) return;
     final targetVol = _effectiveVolume;
-    await _player.setVolume(targetVol);
-    try {
-      await _player.play();
-      await _player.setVolume(targetVol);
-      _resetStreamFailureCounters();
-      _preloadUpcomingStreams(delay: const Duration(milliseconds: 500));
-    } catch (e) {
-      DebugLog.write('[player] resume failed ($e), reloading track: ${currentSong?.title}');
-      if (currentSong != null) {
-        await playSong(currentSong!);
-      }
-    }
+    if (_player.volume != targetVol) await _player.setVolume(targetVol);
+    if (token != _playRequestToken) return;
+    unawaited(_playLoadedTrack(token));
+    _resetStreamFailureCounters();
+    _preloadUpcomingStreams(delay: const Duration(milliseconds: 500));
     _publishNotificationState();
     notifyListeners();
+  }
+
+  // just_audio completes play() at pause, stop or end of track. Waiting for
+  // it in a transport action blocks the caller and can restore stale volume.
+  Future<void> _playLoadedTrack(int token) async {
+    try {
+      await _player.play();
+    } catch (e) {
+      if (token != _playRequestToken || _isManuallyPaused) return;
+      final song = currentSong;
+      DebugLog.write('[player] playback failed ($e), reloading: ${song?.title}');
+      if (song != null) await playSong(song);
+    }
   }
 
   /// Retries the track that failed last: clears the error state and runs a
@@ -803,9 +876,12 @@ mixin _PlayerPlayback
     _lastInteraction = DateTime.now();
     final wasBlocked = _playbackError?.kind == StreamFetchFailureKind.blocked;
     clearPlaybackError(notify: false);
-    if (wasBlocked && song.sourceDeviceId == 'stream') {
+    if (wasBlocked && song.sourceDeviceId == 'stream' &&
+        library.findLocalByVideoId(StreamPlaybackResolver.videoIdFor(song)) == null) {
+      final request = _playRequestToken;
       DebugLog.write('[player] Retrying blocked stream "${song.title}" with a fresh yt-dlp player cache');
       await StreamCacheManager.refreshYtDlpCache();
+      if (request != _playRequestToken) return;
     }
     notifyListeners();
     await playSong(
@@ -850,10 +926,31 @@ mixin _PlayerPlayback
     }
   }
 
+  // Automatic advances must not overlap. A manual skip, however, must not
+  // wait for a stalled provider. Keep the pending song if there is no target.
+  Future<void> _skipPendingStream({required bool forward}) async {
+    if (!_isBufferingNext || _loadedSongId != null) return;
+    _syncQueueIndexWithCurrentSong();
+    final int? index;
+    if (forward) {
+      index = _pickNextIndex();
+    } else if (_queueIndex > 0) {
+      index = _queueIndex - 1;
+    } else {
+      index = _loopMode == LoopSetting.all ? _queue.length - 1 : null;
+    }
+    if (index == null || index == _queueIndex) return;
+    _advanceId++;
+    await playSong(_queue[index], queue: _queue, initialIndex: index);
+  }
+
   @override
   Future<void> next({bool userAction = false, bool crossfade = false}) async {
     if (userAction) {
       _lastInteraction = DateTime.now();
+    }
+    if (userAction && _isAdvancing && _queue.isNotEmpty) {
+      return _skipPendingStream(forward: true);
     }
     if (_queue.isEmpty || _isAdvancing) {
       if (crossfade) {
@@ -868,7 +965,12 @@ mixin _PlayerPlayback
     final advanceToken = _playRequestToken;
     try {
       if (!crossfade && _player.playing && _userVolume > 0.05) {
-        await _fadeVolume(0.0, duration: const Duration(milliseconds: 80));
+        await _fadeVolume(
+          0.0,
+          duration: userAction && Platform.isAndroid
+              ? const Duration(milliseconds: 36)
+              : const Duration(milliseconds: 80),
+        );
         // A pause (which bumps the token) or a newer play during the fade
         // wins over this advance: stay on the current track and hand the
         // listener their volume back.
@@ -953,13 +1055,19 @@ mixin _PlayerPlayback
   }
 
   Future<void> previous() async {
-    if (_queue.isEmpty || _isAdvancing) return;
+    if (_queue.isEmpty) return;
+    if (_isAdvancing) return _skipPendingStream(forward: false);
     _isAdvancing = true;
     final myAdvance = ++_advanceId;
     final advanceToken = _playRequestToken;
     try {
       if (_player.playing && _userVolume > 0.05) {
-        await _fadeVolume(0.0, duration: const Duration(milliseconds: 80));
+        await _fadeVolume(
+          0.0,
+          duration: Platform.isAndroid
+              ? const Duration(milliseconds: 36)
+              : const Duration(milliseconds: 80),
+        );
         // Paused or superseded during the fade: stay put and hand the
         // listener their volume back.
         if (advanceToken != _playRequestToken) {
@@ -1084,6 +1192,7 @@ mixin _PlayerPlayback
   }
 
   Future<void> _replayCurrent() async {
+    final token = _playRequestToken;
     _outroSkippedToken = -1;
     try {
       final song = currentSong;
@@ -1099,18 +1208,24 @@ mixin _PlayerPlayback
         // so play() sends a real request, and reload the same source so the
         // state goes back to ready.
         await _player.pause();
+        if (token != _playRequestToken) return;
+        if (Platform.isAndroid) {
+          await _preparePlaybackMeter();
+          if (token != _playRequestToken) return;
+        }
         await _player.setAudioSource(source, initialPosition: start);
       } else {
         await _player.seek(start);
       }
-      final targetVol = _effectiveVolume;
-      await _player.setVolume(targetVol);
-      await _player.play();
-      await _player.setVolume(targetVol);
+      if (token != _playRequestToken) return;
+      await _player.setVolume(_effectiveVolume);
+      if (token != _playRequestToken) return;
       _isManuallyPaused = false;
+      unawaited(_playLoadedTrack(token));
       _publishNotificationState();
       notifyListeners();
     } catch (e) {
+      if (token != _playRequestToken) return;
       DebugLog.write('[player] _replayCurrent error: $e; reloading current song');
       if (currentSong != null) {
         await playSong(currentSong!);
@@ -1156,8 +1271,14 @@ mixin _PlayerPlayback
           : _lastNotifPosition;
       final positionJumped =
           (position - expectedPos).abs() >= const Duration(milliseconds: 750);
-      final bufferedProgressed =
-          elapsed >= const Duration(seconds: 1) &&
+      // Android extrapolates position. Batch buffer-only notification
+      // changes while keeping transport, seeks and the final buffer immediate.
+      final end = Platform.isAndroid ? _player.duration : null;
+      final bufferedToEnd = end != null &&
+          bufferedPosition >= end &&
+          _lastNotifBuffered < end;
+      final bufferedProgressed = bufferedToEnd ||
+          elapsed >= Duration(seconds: Platform.isAndroid ? 5 : 1) &&
           (bufferedPosition - _lastNotifBuffered).abs() >=
               const Duration(seconds: 1);
       if (!discreteChanged && !positionJumped && !bufferedProgressed) {
@@ -1265,6 +1386,7 @@ mixin _PlayerPlayback
   }
 
   Future<void> seek(Duration position) async {
+    _timing?.cancelProgress();
     // A live stream's position is only what has been buffered; it is moved
     // with seekLive.
     if (_isLive) return;

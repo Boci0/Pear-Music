@@ -6,31 +6,42 @@ import 'package:peerm_app/services/identity_service.dart';
 import 'package:peerm_app/services/library_service.dart';
 import 'package:peerm_app/services/player_service.dart';
 import 'package:peerm_app/services/youtube_service.dart';
-import 'package:peerm_app/theme/glass.dart';
+import 'package:peerm_app/widgets/audio_engine_card.dart';
 import 'package:peerm_app/widgets/pear_app_bar.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Every setting's title, in screen order.
 const _settings = [
-  'Master Volume',
-  'Loudness Normalization',
+  'Master volume',
+  'Loudness normalization',
+  'Equalizer',
   'Crossfade',
-  'Endless Play',
-  'Auto-Reroll Seed',
-  'Fast audio engine',
-  'Backup audio engine',
   'Visualizer',
   'Wave on the mini player',
+  'Reactive halftone dots',
+  'Colour filter',
+  'Soft blur',
+  'Reduced effects',
+  'Endless play',
+  'Refresh recommendations',
+  'Recommendation batch size',
+  'Expanded search',
+  'External audio sources',
   'Video quality',
-  'Reduced Effects',
-  'Expanded Search Scope',
+  'Fast audio engine',
+  'Backup audio engine',
   'Clear streaming cache',
   'Check for updates',
   'About Pear Music',
+  'Resource overlay',
 ];
 
-Future<void> _pump(WidgetTester tester, {required Size size}) async {
+Future<void> _pump(
+  WidgetTester tester, {
+  required Size size,
+  TargetPlatform platform = TargetPlatform.windows,
+}) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
@@ -51,7 +62,10 @@ Future<void> _pump(WidgetTester tester, {required Size size}) async {
         ChangeNotifierProvider.value(value: controller),
         ChangeNotifierProvider.value(value: player),
       ],
-      child: const MaterialApp(home: SettingsScreen()),
+      child: MaterialApp(
+        theme: ThemeData.dark().copyWith(platform: platform),
+        home: const SettingsScreen(),
+      ),
     ),
   );
   await tester.pumpAndSettle();
@@ -68,148 +82,129 @@ void _expectEverySettingInOrder(WidgetTester tester) {
   }
 }
 
-/// A numbered section heading ("02   Performance") naming [name].
-Finder _sectionTitle(String name) => find.byWidgetPredicate((w) {
-  if (w is! RichText) return false;
-  final text = w.text.toPlainText();
-  return RegExp(r'^\d\d   ').hasMatch(text) && text.contains(name);
-});
-
-bool _marked(WidgetTester tester, String name) {
-  final box = tester.widget<AnimatedContainer>(
-    find.ancestor(
-      of: find.text(name),
-      matching: find.byType(AnimatedContainer),
-    ),
-  );
-  return (box.decoration as BoxDecoration?)?.border != null;
-}
+Finder _heading(String title) => find.byKey(ValueKey('heading_$title'));
+Finder _jump(String title) => find.byKey(ValueKey('jump_$title'));
+bool _marked(WidgetTester tester, String title) =>
+    tester.widget<ListTile>(_jump(title)).selected;
 
 void main() {
-  for (final (label, size) in [
-    ('phone', const Size(430, 920)),
-    ('wide', const Size(1440, 900)),
+  for (final size in const [
+    Size(320, 700),
+    Size(430, 920),
+    Size(672, 840),
+    Size(1440, 900),
   ]) {
-    testWidgets('the $label screen keeps every setting in order', (
+    testWidgets('settings at $size retain all controls in their groups', (
       tester,
     ) async {
-      await _pump(tester, size: size);
+      final phone = size.width < 600;
+      await _pump(
+        tester,
+        size: size,
+        platform: phone ? TargetPlatform.android : TargetPlatform.windows,
+      );
       expect(find.byType(PearTabTitle), findsNothing);
       expect(find.text('SETTINGS'), findsOneWidget);
-      expect(find.text('Preferences'), findsOneWidget);
-      _expectEverySettingInOrder(tester);
-      // The New design switch is gone; Visualizer leads 02 Performance.
-      final performance = _sectionTitle('02   Performance');
-      expect(performance, findsOneWidget);
+      expect(find.text('Preferences'), findsNothing);
       expect(find.text('New design'), findsNothing);
+      _expectEverySettingInOrder(tester);
       expect(
-        tester.getTopLeft(find.text('Visualizer')).dy,
-        greaterThan(tester.getTopLeft(performance).dy),
+        find.text('Hardware audio offload'),
+        phone ? findsOneWidget : findsNothing,
       );
-      // Panels stop at about 760 px.
-      for (final panel in find.byType(PearGlass).evaluate()) {
+      expect(
+        find.byType(AudioEngineCard),
+        phone ? findsNothing : findsOneWidget,
+      );
+      expect(_jump('Playback'), phone ? findsNothing : findsOneWidget);
+      expect(
+        find.byTooltip('Jump to section'),
+        phone ? findsOneWidget : findsNothing,
+      );
+      for (final title in [
+        'Playback',
+        'Appearance',
+        'Discovery',
+        'Streaming',
+        'About',
+      ]) {
         expect(
-          tester.getSize(find.byWidget(panel.widget)).width,
+          tester.getSize(find.byKey(ValueKey('panel_$title'))).width,
           lessThanOrEqualTo(760),
         );
+        expect(
+          tester.getSize(_heading(title)).height,
+          greaterThanOrEqualTo(tester.getSize(find.text('Crossfade')).height),
+        );
       }
+      expect(tester.takeException(), isNull);
     });
   }
 
-  testWidgets('phone: no section list', (tester) async {
-    await _pump(tester, size: const Size(430, 920));
-    expect(find.text('Discovery & Search'), findsNothing);
-  });
-
-  testWidgets('wide: the section list scrolls to its section and marks it', (
+  testWidgets('Windows centre pane jumps to sections and follows scrolling', (
     tester,
   ) async {
-    await _pump(tester, size: const Size(1440, 900));
-    expect(_marked(tester, 'Audio & Playback'), isTrue);
-
-    await tester.tap(find.text('Discovery & Search'));
+    await _pump(tester, size: const Size(672, 820));
+    expect(_marked(tester, 'Playback'), isTrue);
+    await tester.tap(_jump('Discovery'));
     await tester.pumpAndSettle();
-    final top = tester.getTopLeft(_sectionTitle('Discovery & Search')).dy;
-    // Hosts without the Windows or Android only sections have a shorter list
-    // that cannot scroll the section all the way up; it then stops at the end.
-    final position = Scrollable.of(
-      tester.element(_sectionTitle('Discovery & Search')),
-    ).position;
-    expect(
-      top <= 60 || position.pixels >= position.maxScrollExtent - 1,
-      isTrue,
-      reason:
-          'top $top, scrolled ${position.pixels} of ${position.maxScrollExtent}',
+    expect(_marked(tester, 'Discovery'), isTrue);
+    expect(_heading('Discovery').hitTestable(), findsOneWidget);
+    expect(find.byType(TextField).hitTestable(), findsOneWidget);
+    await tester.drag(_heading('Discovery'), const Offset(0, 2000));
+    await tester.pumpAndSettle();
+    expect(_marked(tester, 'Playback'), isTrue);
+    await tester.drag(find.text('Equalizer'), const Offset(0, -4000));
+    await tester.pumpAndSettle();
+    expect(_marked(tester, 'About'), isTrue);
+  });
+
+  testWidgets('Android jump menu can reach the end and return', (tester) async {
+    await _pump(
+      tester,
+      size: const Size(390, 760),
+      platform: TargetPlatform.android,
     );
-    expect(position.pixels, greaterThan(0));
-    expect(_marked(tester, 'Discovery & Search'), isTrue);
-    expect(_marked(tester, 'Audio & Playback'), isFalse);
-
-    // Scrolling by hand moves the mark too.
-    // Top first: on a short list the jump may already have reached the end.
-    await tester.drag(find.text('Check for updates'), const Offset(0, 3000));
-    await tester.pumpAndSettle();
-    expect(_marked(tester, 'Audio & Playback'), isTrue);
-    await tester.drag(
-      _sectionTitle('Audio & Playback'),
-      const Offset(0, -3000),
-    );
-    await tester.pumpAndSettle();
-    expect(_marked(tester, 'About & Updates'), isTrue);
-  });
-
-  testWidgets('wide: the section in view stands out and a picked one flashes', (
-    tester,
-  ) async {
-    await _pump(tester, size: const Size(1440, 900));
-    final accent = Theme.of(
-      tester.element(find.byType(SettingsScreen)),
-    ).colorScheme.primary;
-    expect(_titleColor(tester, 'Audio & Playback'), accent);
-    expect(_titleColor(tester, 'Discovery & Search'), isNot(accent));
-    expect(_edge(tester, 0), accent);
-    expect(_edge(tester, 2), Colors.transparent);
-
-    await tester.tap(find.text('Discovery & Search'));
-    // The scroll takes 320 ms, then the panel flashes.
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.pump(const Duration(milliseconds: 50));
-    expect(_tint(tester, 2), greaterThan(0.12));
-    await tester.pumpAndSettle();
-    // Settled: the faint tint of the section in view stays.
-    expect(_tint(tester, 2), closeTo(0.05, 0.01));
-    expect(_tint(tester, 0), 0);
-    expect(_titleColor(tester, 'Discovery & Search'), accent);
-    expect(_edge(tester, 2), accent);
-    expect(_edge(tester, 0), Colors.transparent);
-  });
-
-  testWidgets('section headings are larger than the rows', (tester) async {
-    await _pump(tester, size: const Size(1440, 900));
-    final heading = tester.getSize(_sectionTitle('Audio & Playback')).height;
-    final row = tester.getSize(find.text('Crossfade')).height;
-    expect(heading, greaterThanOrEqualTo(row));
-  });
-}
-
-Color? _titleColor(WidgetTester tester, String name) {
-  Color? color;
-  tester.widget<RichText>(_sectionTitle(name)).text.visitChildren((span) {
-    if ((span as TextSpan).text?.contains(name) ?? false) {
-      color = span.style?.color;
+    for (final title in ['About', 'Playback']) {
+      await tester.tap(find.byTooltip('Jump to section'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(PopupMenuItem<String>, title));
+      await tester.pumpAndSettle();
+      expect(_heading(title).hitTestable(), findsOneWidget);
     }
-    return true;
   });
-  return color;
-}
 
-Color _edge(WidgetTester tester, int i) {
-  final box = tester.widget<DecoratedBox>(
-    find.byKey(ValueKey('settings_panel_$i')),
+  testWidgets(
+    'search filters settings and lets users change the matching row',
+    (tester) async {
+      await _pump(
+        tester,
+        size: const Size(390, 760),
+        platform: TargetPlatform.android,
+      );
+      final field = find.byType(TextField);
+      await tester.enterText(field, 'DOTS  reactive');
+      await tester.pumpAndSettle();
+      expect(find.text('Reactive halftone dots'), findsOneWidget);
+      expect(find.text('Crossfade'), findsNothing);
+      final identity = Provider.of<AppController>(
+        tester.element(find.byType(SettingsScreen)),
+        listen: false,
+      ).identity;
+      final wasOn = identity.beatSparks;
+      await tester.tap(find.text('Reactive halftone dots'));
+      await tester.pumpAndSettle();
+      expect(identity.beatSparks, !wasOn);
+      await tester.enterText(field, 'storage');
+      await tester.pumpAndSettle();
+      expect(find.text('Clear streaming cache'), findsOneWidget);
+      await tester.enterText(field, 'missing setting');
+      await tester.pumpAndSettle();
+      expect(find.text('No matching settings'), findsOneWidget);
+      await tester.tap(find.text('Show all settings'));
+      await tester.pumpAndSettle();
+      _expectEverySettingInOrder(tester);
+      expect(identity.beatSparks, !wasOn);
+    },
   );
-  return ((box.decoration as BoxDecoration).border! as Border).left.color;
 }
-
-double _tint(WidgetTester tester, int i) =>
-    tester.widget<Material>(find.byKey(ValueKey('settings_tint_$i'))).color!.a;

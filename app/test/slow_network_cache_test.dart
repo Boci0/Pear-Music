@@ -9,6 +9,7 @@ import 'package:peerm_app/services/debug_log.dart';
 import 'package:peerm_app/services/innertube_audio_engine.dart';
 import 'package:peerm_app/services/library_service.dart';
 import 'package:peerm_app/services/player_service.dart';
+import 'package:peerm_app/services/player_service/stream_resolver.dart';
 import 'package:peerm_app/services/stream_cache_manager.dart';
 
 /// Songs played on a slow, unstable connection and skipped before their end
@@ -99,6 +100,26 @@ class _Engine extends AudioPlayer {
   Future<void> setLoopMode(LoopMode mode) async {}
 }
 
+class _StalledCache extends StreamCachePort {
+  final started = Completer<void>();
+  final result = Completer<File?>();
+  int attempts = 0;
+
+  @override
+  Future<File?> getCachedFile(String videoId) async => null;
+
+  @override
+  Future<File?> ensureStreamCached(
+    String videoId, {
+    bool skipFastExternal = false,
+    void Function(ResolvedStream stream)? onStreamUrl,
+  }) {
+    attempts++;
+    if (!started.isCompleted) started.complete();
+    return result.future;
+  }
+}
+
 /// Lets a test say when the engine is playing, buffering or ready.
 class _StarvingEngine extends _Engine {
   final states = StreamController<PlayerState>.broadcast();
@@ -130,6 +151,74 @@ void main() {
     StreamCacheManager.debugSkipFallbackEngines = false;
     InnerTubeAudioEngine.debugReset();
     await StreamCacheManager.clearCache();
+  });
+
+  for (final forward in [true, false]) {
+    test('manual ${forward ? "Next" : "Previous"} escapes a stalled stream', () async {
+      final dir = await sandbox.createTemp('offline');
+      final library = LibraryService()..debugBaseDirectory = dir;
+      await library.init();
+      addTearDown(library.dispose);
+      final audio = File('${dir.path}/song [download001].m4a')
+        ..writeAsBytesSync([1, 2, 3]);
+      final saved = (await library.addScrapedFile(audio, title: 'Saved'))!;
+      final cache = _StalledCache();
+      final player = PlayerService(
+        library,
+        player: _Engine(),
+        streamResolver: StreamPlaybackResolver(cache: cache),
+      );
+      addTearDown(player.dispose);
+      await player.setLoudnessNormalization(false);
+      final stalled = _song('slowtrack01');
+      final queue = [saved, stalled, _song('download001')];
+      final pending = player.playSong(stalled, queue: queue);
+      await cache.started.future.timeout(const Duration(seconds: 2));
+      expect(player.isBuffering, isTrue);
+      await player.next();
+      expect(player.currentSong, stalled, reason: 'no automatic advance');
+      await (forward ? player.next(userAction: true) : player.previous())
+          .timeout(const Duration(seconds: 2));
+      expect(player.currentSong, forward ? queue.last : saved);
+      expect(player.currentLoadedFile?.path, library.songFile(saved).path);
+      expect(player.currentRouteType, StreamRouteType.local);
+      expect(player.isBuffering, isFalse);
+      expect(player.playing, isTrue);
+      cache.result.complete(null);
+      await pending;
+      expect(player.currentSong, forward ? queue.last : saved);
+      expect(player.isBuffering, isFalse);
+      expect(cache.attempts, 1);
+    });
+  }
+
+  test('secondary preload yields to power saver or new playback pressure', () async {
+    StreamCacheManager.debugAllowFastEngineInTests = true;
+    StreamCacheManager.debugSkipFallbackEngines = true;
+    InnerTubeAudioEngine.debugPlayerOverride = (id, _) async => _playerOk(id);
+    final opened = <String>[];
+    InnerTubeAudioEngine.debugOpenOverride = (url, bytes) {
+      opened.add(url.split('/').last);
+      return Stream.value(List<int>.filled(bytes, 0));
+    };
+    for (final saver in [true, false]) {
+      final done = Completer<void>();
+      var busy = false;
+      var checked = false;
+      StreamCacheManager.preloadSlidingWindow(
+        ['priority001', 'priority002'],
+        allowSecondary: () async {
+          checked = true;
+          busy = !saver;
+          return !saver;
+        },
+        canFetch: () => !busy,
+        onDone: done.complete,
+      );
+      await done.future.timeout(const Duration(seconds: 5));
+      expect(checked, isTrue);
+      expect(opened, ['priority001']);
+    }
   });
 
   test('shuffle advances to the preloaded song without a new fetch', () async {

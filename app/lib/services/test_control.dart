@@ -166,6 +166,9 @@ Future<HttpServer?> startTestControl(
               'format': player.currentLoadedFormat,
               'route': player.currentRouteType.name,
               'loadMs': player.lastTrackLoadMs,
+              'startup': player.playbackTiming,
+              'rssBytes': ProcessInfo.currentRss,
+              'imageBytes': PaintingBinding.instance.imageCache.currentSizeBytes,
               'queueLength': player.queue.length,
               'error': player.playbackError?.label,
               'liveBehind': player.liveBehind,
@@ -378,6 +381,7 @@ Future<HttpServer?> startTestControl(
                 v.isEmpty ? 0 : v[((v.length - 1) * f).round()];
             // Gaps between frame starts longer than one and a half 60 Hz
             // frames: a skipped frame, seen as a jump in steady motion.
+            final gaps = <double>[];
             var skips = 0;
             for (var i = 1; i < timings.length; i++) {
               final gap =
@@ -385,9 +389,13 @@ Future<HttpServer?> startTestControl(
                   timings[i - 1].timestampInMicroseconds(
                     ui.FramePhase.vsyncStart,
                   );
+              gaps.add(gap / 1000);
               if (gap > 25000) skips++;
             }
+            gaps.sort();
             body = {
+              'gapP95Ms': p(gaps, 0.95),
+              'gapMaxMs': p(gaps, 1),
               'frames': timings.length,
               'skips': skips,
               'buildP50': p(build, 0.5),

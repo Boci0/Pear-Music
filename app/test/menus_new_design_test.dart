@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:peerm_app/controllers/app_controller.dart';
+import 'package:peerm_app/controllers/music_downloads.dart';
+import 'package:peerm_app/widgets/add_music.dart';
+import 'package:peerm_app/widgets/download_progress.dart';
 import 'package:peerm_app/models/song.dart';
 import 'package:peerm_app/services/history_service.dart';
 import 'package:peerm_app/services/identity_service.dart';
@@ -12,6 +15,9 @@ import 'package:peerm_app/services/player_service.dart';
 import 'package:peerm_app/services/youtube_service.dart';
 import 'package:peerm_app/widgets/import_export_sheet.dart';
 import 'package:peerm_app/widgets/pear_sheet.dart';
+import 'package:peerm_app/widgets/playlist_actions.dart';
+import 'package:peerm_app/widgets/playlist_options.dart';
+import 'package:peerm_app/widgets/playlist_dialogs.dart';
 import 'package:peerm_app/screens/playlists_screen.dart';
 import 'package:peerm_app/widgets/player/playback_speed_dialog.dart';
 import 'package:peerm_app/widgets/player/queue_bottom_sheet.dart';
@@ -50,6 +56,7 @@ void main() {
     required double width,
     required void Function(BuildContext) open,
     Widget? extra,
+    TargetPlatform? platform,
   }) async {
     tester.view.physicalSize = Size(width, 920);
     tester.view.devicePixelRatio = 1.0;
@@ -78,7 +85,7 @@ void main() {
           ChangeNotifierProvider<HistoryService>.value(value: history),
         ],
         child: MaterialApp(
-          theme: ThemeData.dark(),
+          theme: ThemeData.dark().copyWith(platform: platform),
           home: Scaffold(
             body: Builder(
               builder: (context) => Column(
@@ -104,6 +111,200 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
   }
 
+  for (final platform in [TargetPlatform.android, TargetPlatform.windows]) {
+    final width = platform == TargetPlatform.android ? 320.0 : 1100.0;
+
+    testWidgets('follow a download across panels on $platform', (tester) async {
+      await pump(tester, width: width, platform: platform,
+        open: (c) => openAddMusic(c, controller));
+      final token = DownloadCancellation();
+      final job = MusicDownload(_song(), cancelToken: token);
+      final downloads = controller.downloads;
+      var changes = 0;
+      downloads.addListener(() => changes++);
+      downloads.start(job);
+      await open(tester);
+      expect(find.text('Choose files'), findsOneWidget);
+      expect(find.text('Preparing…'), findsOneWidget);
+      job.update(100, 0);
+      await tester.pump();
+      expect(find.text('Downloading'), findsOneWidget);
+      job.update(100, 400);
+      await tester.pump();
+      expect(changes, 1);
+      await tester.tap(find.text('25%'));
+      await tester.pumpAndSettle();
+      expect(find.text('100 B of 400 B'), findsOneWidget);
+      await tester.tap(find.text('Keep browsing'));
+      await tester.pumpAndSettle();
+      expect(token.isCancelled, isFalse);
+      expect(downloads.forSong('s1'), same(job));
+      await tester.tap(find.byType(ActiveDownload));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel'));
+      await tester.pump();
+      expect(token.isCancelled, isTrue);
+      downloads.finish(job, error: 'Cancelled.');
+      await tester.pumpAndSettle();
+      expect(find.text('Cancelled'), findsOneWidget);
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ActiveDownload), findsNothing);
+      expect(changes, 2);
+    });
+
+    testWidgets('completed download clears the row on $platform', (tester) async {
+      await pump(tester, width: width, platform: platform, open: (_) {},
+        extra: Builder(builder: (context) => DownloadIndicator(controller, 's1')));
+      final job = MusicDownload(_song(), videoHeight: 720)..update(44, 100);
+      controller.downloads.start(job);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Download progress'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('720p'), findsOneWidget);
+      job.update(100, 100);
+      await tester.pump();
+      expect(find.text('Finishing…'), findsOneWidget);
+      controller.downloads.finish(job);
+      await tester.pumpAndSettle();
+      expect(find.text('Saved to library'), findsOneWidget);
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Download progress'), findsNothing);
+    });
+
+    testWidgets('playlist name validation and keyboard on $platform', (tester) async {
+      String? result;
+      await pump(tester, width: width, platform: platform, open: (c) async {
+        result = await askPlaylistName(c);
+      });
+      await open(tester);
+      if (platform == TargetPlatform.android) {
+        tester.view.physicalSize = const Size(320, 600);
+        tester.view.viewInsets = const FakeViewPadding(bottom: 310);
+        await tester.pumpAndSettle();
+      }
+      final input = find.byType(TextFormField);
+      await tester.enterText(input, '   ');
+      await tester.pump();
+      expect(tester.widget<FilledButton>(find.byType(FilledButton)).onPressed, isNull);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(input, findsOneWidget);
+      await tester.enterText(input, '  Coast  ');
+      await tester.pumpAndSettle();
+      expect(find.text('Create').hitTestable(), findsOneWidget);
+      await tester.tap(find.text('Create'));
+      await tester.pumpAndSettle();
+      expect(result, 'Coast');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('filter and add missing tracks on $platform', (tester) async {
+      final first = _song();
+      final second = Song(
+        id: 's2', title: 'Second', fileName: 'second.mp3',
+        size: 1, checksum: 'b', addedAt: DateTime(2026),
+      );
+      await pump(tester, width: width, platform: platform,
+        open: (c) => addSongsToPlaylist(c, controller, [first, second]));
+      final list = await controller.createPlaylist('Quiet');
+      await controller.createPlaylist('Other');
+      await controller.addSongToPlaylist(list.id, first.id, song: first);
+      await open(tester);
+      expect(find.text('1 of 2 already added'), findsOneWidget);
+      await tester.enterText(find.byKey(const ValueKey('playlist_search')), 'QUI');
+      await tester.pump();
+      expect(find.text('Other'), findsNothing);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(controller.playlists.firstWhere((p) => p.id == list.id).songIds,
+        ['s1', 's2']);
+    });
+
+    testWidgets('create, rename and confirm deletion on $platform', (tester) async {
+      await pump(tester, width: width, platform: platform, open: (c) {
+        if (controller.playlists.isEmpty) {
+          addSongsToPlaylist(c, controller, [_song()]);
+        } else {
+          openPlaylistOptions(c, controller.playlists.single);
+        }
+      });
+      Future<void> choose(String key) async {
+        await tester.tap(find.byKey(ValueKey(key)));
+        await tester.pumpAndSettle();
+      }
+      Future<void> submit(String name) async {
+        await tester.enterText(find.byType(TextFormField), name);
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+      }
+      await open(tester);
+      await choose('picker_create');
+      await submit('Dusk');
+      expect(controller.playlists.single.songIds, ['s1']);
+      await open(tester);
+      await choose('playlist_option_rename');
+      await submit('Night');
+      expect(controller.playlists.single.name, 'Night');
+      for (final action in ['Cancel', 'Delete']) {
+        await open(tester);
+        await choose('playlist_option_delete');
+        await tester.tap(find.text(action).last);
+        await tester.pumpAndSettle();
+        expect(controller.playlists.length, action == 'Cancel' ? 1 : 0);
+      }
+    });
+
+    testWidgets('fine speed adjustment and reset on $platform', (tester) async {
+      await pump(
+        tester,
+        width: width,
+        platform: platform,
+        open: (c) => showPlaybackSpeedDialog(c, player),
+      );
+      await open(tester);
+      await tester.tap(find.byTooltip('Faster'));
+      await tester.pumpAndSettle();
+      expect(player.speed, 1.05);
+      final ruler = find.byKey(const ValueKey('speed_ruler'));
+      await tester.drag(ruler, const Offset(80, 0));
+      await tester.pumpAndSettle();
+      expect(player.speed, greaterThan(1.25));
+      expect(player.speed * 20, closeTo((player.speed * 20).round(), .001));
+      await tester.tap(find.byTooltip('Reset'));
+      await tester.pumpAndSettle();
+      expect(player.speed, 1);
+      expect(ruler, findsNothing);
+    });
+
+    testWidgets('replace and cancel sleep timer on $platform', (tester) async {
+      await pump(
+        tester,
+        width: width,
+        platform: platform,
+        open: (c) => showSleepTimerDialog(c, player),
+      );
+      await open(tester);
+      await tester.tap(find.text('1 hour'));
+      await tester.pumpAndSettle();
+      expect(player.sleepTimerRemaining!.inMinutes, greaterThanOrEqualTo(59));
+      await open(tester);
+      expect(find.textContaining('Stops at'), findsOneWidget);
+      await tester.tap(find.text('End of song'));
+      await tester.pumpAndSettle();
+      expect(player.sleepTimerEndOfSong, isTrue);
+      await open(tester);
+      await tester.tap(find.text('End of queue'));
+      await tester.pumpAndSettle();
+      expect(player.sleepTimerEndOfQueue, isTrue);
+      await open(tester);
+      await tester.tap(find.text('Cancel timer'));
+      await tester.pumpAndSettle();
+      expect(player.isSleepTimerActive, isFalse);
+    });
+  }
+
   for (final width in [320.0, 430.0]) {
     testWidgets('sleep timer sheet @$width', (tester) async {
       await pump(
@@ -113,7 +314,7 @@ void main() {
       );
       await open(tester);
       expect(tester.takeException(), isNull);
-      expect(find.byType(PearSheetChip), findsWidgets);
+      expect(find.text('End of queue'), findsOneWidget);
       // 15 minutes sets the timer and closes the sheet.
       await tester.tap(find.text('15 min'));
       await tester.pump(const Duration(milliseconds: 400));
@@ -129,7 +330,7 @@ void main() {
       );
       await open(tester);
       expect(tester.takeException(), isNull);
-      expect(find.byType(PearSheetChip), findsWidgets);
+      expect(find.byKey(const ValueKey('speed_ruler')), findsOneWidget);
       await tester.tap(find.text('1.5x'));
       await tester.pump(const Duration(milliseconds: 400));
       expect(player.speed, 1.5);
@@ -146,7 +347,7 @@ void main() {
       );
       await open(tester);
       expect(tester.takeException(), isNull);
-      expect(find.byType(PearSheetRow), findsWidgets);
+      expect(find.text('Restore backup'), findsOneWidget);
       await tester.tap(
         find.byKey(const ValueKey('import_export_import_playlists')),
       );
@@ -199,7 +400,8 @@ void main() {
       await open(tester);
       expect(tester.takeException(), isNull);
       expect(find.text('Road trip'), findsOneWidget);
-      expect(find.byType(PearSheetButton), findsNWidgets(2));
+      expect(find.byKey(const ValueKey('playlist_option_play')), findsOneWidget);
+      expect(find.byKey(const ValueKey('playlist_option_shuffle')), findsOneWidget);
       expect(find.text('Export as .m3u8'), findsOneWidget);
       await tester.tap(find.text('Shuffle'));
       await tester.pump(const Duration(milliseconds: 400));
@@ -256,39 +458,19 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pump(const Duration(milliseconds: 400));
       expect(tester.takeException(), isNull);
-      expect(find.byType(PearSheetRow), findsWidgets);
-      // The header shows the cover beside the title.
+      final panel = find.byKey(const ValueKey('song_options_panel'));
       final title = tester.getRect(find.text(_song().title).last);
-      final sheetTitle = find.byType(PearSheetTitle);
-      expect(
-        find.descendant(of: sheetTitle, matching: find.byType(ClipRRect)),
-        findsWidgets,
-      );
-      expect(title.left, greaterThan(tester.getRect(sheetTitle).left + 48));
-      // Every row has an icon; Add to playlist ends in a chevron at the
-      // right edge.
-      for (final row in tester.widgetList<PearSheetRow>(
-        find.byType(PearSheetRow),
-      )) {
-        expect(row.icon, isNotNull, reason: row.label);
+      expect(title.left, greaterThan(tester.getRect(panel).left + 76));
+      final playlist = find.byKey(const ValueKey('option_playlist'));
+      expect(find.descendant(of: playlist, matching: find.byIcon(Icons.chevron_right_rounded)), findsOneWidget);
+      final quick = ['next', 'queue', 'radio'].map(
+        (id) => find.byKey(ValueKey('option_$id')),
+      ).toList();
+      for (final action in quick) {
+        expect(tester.getSize(action).width, closeTo(tester.getSize(quick.first).width, .5));
+        expect(tester.getSize(action).height, greaterThanOrEqualTo(48));
       }
-      final addRow = find.widgetWithText(PearSheetRow, 'Add to playlist');
-      final chevron = find.descendant(
-        of: addRow,
-        matching: find.byIcon(Icons.chevron_right_rounded),
-      );
-      expect(
-        tester.getRect(chevron).right,
-        closeTo(tester.getRect(addRow).right - 20, 1),
-      );
-      // The three quick buttons are equal.
-      final buttons = find.byType(PearSheetButton);
-      expect(buttons, findsNWidgets(3));
-      expect(
-        tester.getSize(buttons.at(0)).width,
-        closeTo(tester.getSize(buttons.at(2)).width, 0.5),
-      );
-      await tester.tap(find.text('Queue'));
+      await tester.tap(quick[1]);
       await tester.pump(const Duration(milliseconds: 400));
       expect(player.queue.map((s) => s.id), contains('s1'));
     });

@@ -88,6 +88,20 @@ void main() {
     return engine;
   }
 
+  testWidgets('manual browsing can return to the current line', (tester) async {
+    await pumpLyrics(tester, scrolling: true);
+    await tester.drag(find.byType(LyricsView), const Offset(0, -90));
+    await tester.pump();
+    await tester.tap(find.text('Current line'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Current line'), findsNothing);
+    expect(
+      tester.getCenter(find.text('Line two has words')).dy,
+      closeTo(tester.getCenter(find.byType(LyricsView)).dy, 3),
+    );
+  });
+
   testWidgets('scrolling lyrics list every line around the sung one', (
     tester,
   ) async {
@@ -177,8 +191,11 @@ void main() {
     final text = tester.widget<Text>(find.text('Line three'));
     expect(text.textSpan, isNull, reason: 'plain text, no per-word pieces');
     await tester.pump(const Duration(milliseconds: 100));
-    expect(tester.binding.hasScheduledFrame, isFalse,
-        reason: 'nothing is animating, so no frames are drawn');
+    expect(
+      tester.binding.hasScheduledFrame,
+      isFalse,
+      reason: 'nothing is animating, so no frames are drawn',
+    );
   });
 
   testWidgets('a sweeping line keeps drawing frames', (tester) async {
@@ -197,7 +214,12 @@ void main() {
     navigator.currentState!.push(
       MaterialPageRoute<void>(
         builder: (_) => Scaffold(
-          body: LyricsView(song: song, player: player, size: 320, scrolling: true),
+          body: LyricsView(
+            song: song,
+            player: player,
+            size: 320,
+            scrolling: true,
+          ),
         ),
       ),
     );
@@ -233,8 +255,10 @@ void main() {
     LyricsDisplay.wordGlow.value = WordGlowMode.off;
     addTearDown(() => LyricsDisplay.wordGlow.value = WordGlowMode.estimated);
     await pumpLyrics(tester);
-    expect(tester.widget<Text>(find.text('Line two has words')).textSpan,
-        isNull);
+    expect(
+      tester.widget<Text>(find.text('Line two has words')).textSpan,
+      isNull,
+    );
   });
 
   testWidgets('with black text the sung words light up in colour', (

@@ -1,10 +1,10 @@
+import '../theme/glass.dart';
 import '../widgets/pear_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../controllers/app_controller.dart';
 import '../models/song.dart';
-import '../theme/glass.dart';
 import '../theme/tokens.dart';
 import '../widgets/pear_empty_state.dart';
 import '../widgets/song_tile.dart';
@@ -24,11 +24,12 @@ String? playedAgo(DateTime? time, DateTime now) {
   // played "yesterday" early on Wednesday, however few hours ago that was.
   final local = time.toLocal();
   final today = now.toLocal();
-  final days = (DateTime(today.year, today.month, today.day)
-              .difference(DateTime(local.year, local.month, local.day))
-              .inHours /
-          24)
-      .round();
+  final days =
+      (DateTime(today.year, today.month, today.day)
+                  .difference(DateTime(local.year, local.month, local.day))
+                  .inHours /
+              24)
+          .round();
   if (days <= 1) return 'yesterday';
   if (days < 7) return '$days days ago';
   return _shortDate(local, now);
@@ -55,26 +56,25 @@ String _shortDate(DateTime local, DateTime now) {
   return local.year == now.year ? date : '$date ${local.year}';
 }
 
-/// Date header over a group of plays: TODAY, YESTERDAY,
+/// Date header over a group of plays: Today, Yesterday,
 /// then the date, by calendar day.
 @visibleForTesting
 String historyDayLabel(DateTime time, DateTime now) {
   final local = time.toLocal();
-  final days = (DateUtils.dateOnly(now.toLocal())
-              .difference(DateUtils.dateOnly(local))
-              .inHours /
-          24)
-      .round();
-  if (days <= 0) return 'TODAY';
-  if (days == 1) return 'YESTERDAY';
-  return _shortDate(local, now).toUpperCase();
+  final days =
+      (DateUtils.dateOnly(
+                now.toLocal(),
+              ).difference(DateUtils.dateOnly(local)).inHours /
+              24)
+          .round();
+  if (days <= 0) return 'Today';
+  if (days == 1) return 'Yesterday';
+  return _shortDate(local, now.toLocal());
 }
 
 /// History tab: every song that started playing, newest first, local files and
 /// online streams mixed together in one list.
 ///
-/// The list is intentionally plain (no filters, no grouping) and reuses
-/// [SongTile], so rows cost the same as the library ones.
 class HistoryScreen extends StatelessWidget {
   const HistoryScreen({super.key});
 
@@ -82,29 +82,7 @@ class HistoryScreen extends StatelessWidget {
     BuildContext context,
     AppController controller,
   ) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => PearAlertDialog(
-        title: const Text('Clear listening history?'),
-        content: const Text(
-          'This only clears the history list. Your songs, favorites and '
-          'playlists are untouched.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(ctx).colorScheme.error,
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Clear'),
-          ),
-        ],
-      ),
-    );
+    final ok = await confirmLibraryChange(context, Notice.history);
     if (ok == true) {
       TactileFeedback.selection();
       await controller.clearHistory();
@@ -133,9 +111,7 @@ class HistoryScreen extends StatelessWidget {
   }
 }
 
-/// History: a kicker and title over plays grouped by day,
-/// each row showing the time it was played.
-class _GroupedHistory extends StatelessWidget {
+class _GroupedHistory extends StatefulWidget {
   final List<Song> songs;
   final Map<String, DateTime> playedAt;
   final String? currentSongId;
@@ -150,84 +126,126 @@ class _GroupedHistory extends StatelessWidget {
     required this.onClear,
   });
 
-  static TextStyle _spaced(Color color) => TextStyle(
-        fontSize: 10,
-        letterSpacing: 2.4,
-        fontWeight: FontWeight.w600,
-        color: color,
-      );
+  @override
+  State<_GroupedHistory> createState() => _GroupedHistoryState();
+}
+
+class _GroupedHistoryState extends State<_GroupedHistory> {
+  final _search = TextEditingController();
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _filter() {
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    setState(() {});
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final localizations = MaterialLocalizations.of(context);
     final use24h = MediaQuery.alwaysUse24HourFormatOf(context);
+    final query = _search.text.trim().toLowerCase();
+    final songs = query.isEmpty
+        ? widget.songs
+        : widget.songs
+              .where(
+                (song) =>
+                    song.lowerTitle.contains(query) ||
+                    song.lowerArtist.contains(query),
+              )
+              .toList();
 
-    // Day headers (String) and songs (Song) in reading order.
+    // Flatten the groups so only visible rows and headers need widgets.
     final items = <Object>[];
-    String? lastDay;
+    final groups = <String, List<Song>>{};
     for (final song in songs) {
-      final time = playedAt[song.id];
-      final day = time == null ? 'EARLIER' : historyDayLabel(time, now);
-      if (day != lastDay) items.add(day);
-      lastDay = day;
+      final time = widget.playedAt[song.id];
+      final day = time == null ? 'Earlier' : historyDayLabel(time, widget.now);
+      groups
+          .putIfAbsent(day, () {
+            items.add(day);
+            return [];
+          })
+          .add(song);
       items.add(song);
     }
-
+    final search = TextField(
+      controller: _search,
+      onChanged: (_) => _filter(),
+      textInputAction: TextInputAction.search,
+      decoration: InputDecoration(
+        hintText: 'Search history',
+        fillColor: PearSection.history.panel,
+        prefixIcon: const Icon(Icons.search_rounded),
+        suffixIcon: _search.text.isEmpty
+            ? null
+            : IconButton(
+                tooltip: 'Clear search',
+                icon: const Icon(Icons.close_rounded),
+                onPressed: () {
+                  _search.clear();
+                  _filter();
+                },
+              ),
+      ),
+    );
     return Scaffold(
       body: SafeArea(
         bottom: false,
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final inset = constraints.maxWidth >= 900 ? 12.0 : 0.0;
+            final inline = constraints.maxWidth >= 530;
+            final inset = constraints.maxWidth >= 900 ? 28.0 : 16.0;
             return CustomScrollView(
-              physics: const AlwaysScrollableScrollPhysics(),
+              controller: _scroll,
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               slivers: [
-                SliverPadding(
-                  padding: EdgeInsets.fromLTRB(
-                    inset + 16,
-                    pearShortScreen(context) ? 8 : 16,
-                    inset + 8,
-                    8,
-                  ),
-                  sliver: SliverToBoxAdapter(
-                    child: Row(
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      inset,
+                      pearShortScreen(context) ? 4 : 10,
+                      inset,
+                      4,
+                    ),
+                    child: Column(
                       children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'HISTORY',
-                                style: _spaced(theme.colorScheme.primary),
+                        Row(
+                          children: [
+                            Text(
+                              'HISTORY',
+                              style: theme.textTheme.titleLarge?.copyWith(
+                                fontSize: 20,
+                                fontWeight: FontWeight.w700,
                               ),
-                              const SizedBox(height: 4),
-                              Text(
-                                'Recently played',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: (pearShortScreen(context)
-                                        ? theme.textTheme.titleLarge
-                                        : theme.textTheme.headlineSmall)
-                                    ?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                  letterSpacing: -0.4,
-                                ),
+                            ),
+                            const SizedBox(width: 16),
+                            if (inline && widget.songs.isNotEmpty)
+                              Expanded(child: search)
+                            else
+                              const Spacer(),
+                            if (widget.songs.isNotEmpty)
+                              TactileIconButton(
+                                icon: const Icon(Icons.delete_sweep_outlined),
+                                tooltip: 'Clear history',
+                                onPressed: widget.onClear,
                               ),
-                            ],
-                          ),
+                          ],
                         ),
-                        if (songs.isNotEmpty)
-                          TactileIconButton(
-                            icon: const Icon(Icons.delete_sweep_outlined),
-                            tooltip: 'Clear history',
-                            onPressed: onClear,
-                          ),
+                        if (!inline && widget.songs.isNotEmpty) search,
                       ],
                     ),
                   ),
                 ),
-                if (songs.isEmpty)
+                if (widget.songs.isEmpty)
                   SliverFillRemaining(
                     hasScrollBody: false,
                     child: PearEmptyState(
@@ -238,31 +256,91 @@ class _GroupedHistory extends StatelessWidget {
                       onAction: () => HomeShell.requestTab(0),
                     ),
                   )
+                else if (songs.isEmpty)
+                  const SliverToBoxAdapter(
+                    child: Padding(
+                      padding: EdgeInsets.all(32),
+                      child: Center(child: Text('No matching songs')),
+                    ),
+                  )
                 else
                   SliverPadding(
-                    padding: EdgeInsets.fromLTRB(inset, 0, inset, 16),
+                    padding: EdgeInsets.fromLTRB(inset - 8, 0, inset - 8, 16),
                     sliver: SliverList.builder(
                       itemCount: items.length,
                       itemBuilder: (context, i) {
                         final item = items[i];
                         if (item is String) {
-                          return PearSectionHeader(
-                            label: item,
-                            padding: const EdgeInsets.fromLTRB(16, 18, 16, 6),
+                          final group = groups[item]!;
+                          final label = item;
+                          return Padding(
+                            padding: const EdgeInsets.fromLTRB(8, 10, 8, 0),
+                            child: Row(
+                              children: [
+                                Text(
+                                  label,
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 19,
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    '${group.length} ${group.length == 1 ? "song" : "songs"}',
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: colors.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Play $label',
+                                  icon: const Icon(Icons.play_arrow_rounded),
+                                  color: colors.primary,
+                                  onPressed: () =>
+                                      context.read<AppController>().playSong(
+                                        group.first,
+                                        queue: group,
+                                        sourceId: 'history',
+                                        sourceTitle: 'History · $label',
+                                      ),
+                                ),
+                              ],
+                            ),
                           );
                         }
                         final song = item as Song;
-                        final time = playedAt[song.id];
-                        return SizedBox(
+                        final time = widget.playedAt[song.id];
+                        final first = items[i - 1] is String;
+                        final last =
+                            i + 1 == items.length || items[i + 1] is String;
+                        const radius = Radius.circular(18);
+                        return Container(
                           key: ValueKey(song.id),
                           height: PearRow.extent,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.vertical(
+                              top: first ? radius : Radius.zero,
+                              bottom: last ? radius : Radius.zero,
+                            ),
+                            color:
+                                (time != null &&
+                                            DateUtils.isSameDay(
+                                              time.toLocal(),
+                                              widget.now,
+                                            )
+                                        ? PearSection.history.highlight
+                                        : PearSection.history.panel)
+                                    .withValues(alpha: .78),
+                          ),
                           child: SongTile(
                             song: song,
                             queue: songs,
                             sourceId: 'history',
                             sourceTitle: 'History',
-                            isCurrent: currentSongId == song.id,
-                            metaSuffix: time == null
+                            useRecordPrint: true,
+                            isCurrent: widget.currentSongId == song.id,
+                            playedTime: time == null
                                 ? null
                                 : localizations.formatTimeOfDay(
                                     TimeOfDay.fromDateTime(time.toLocal()),

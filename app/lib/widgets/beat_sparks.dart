@@ -70,7 +70,14 @@ class BeatEnvelope {
 ///   performs zero per-frame allocations, zero `MaskFilter.blur`, zero trig,
 ///   and 1 GPU draw call capped to ~60 Hz.
 class BeatSparks extends StatefulWidget {
-  const BeatSparks({super.key, required this.enabled, required this.player});
+  const BeatSparks({super.key, required this.enabled, required this.player})
+      : _preview = false;
+
+  /// A resting frame for Pear Gallery, without capture or a running ticker.
+  const BeatSparks.preview({super.key, required this.player})
+      : _preview = true, enabled = true;
+
+  final bool _preview;
 
   final bool enabled;
   final PlayerService? player;
@@ -98,6 +105,7 @@ class _BeatSparksState extends State<BeatSparks>
 
   late final Ticker _ticker = createTicker(_onFrame);
   Timer? _listen;
+  bool _waitingForSignal = false;
   Duration _lastTick = Duration.zero;
   int _lastPaintUs = -_minPaintGapUs;
   double _smoothDt = 1.0 / 60.0;
@@ -138,6 +146,9 @@ class _BeatSparksState extends State<BeatSparks>
   /// For tests: whether the backdrop is currently active and allowed to paint.
   @visibleForTesting
   bool get debugRunning => _running;
+
+  @visibleForTesting
+  bool get debugPolling => _listen != null;
 
   /// For tests: number of active frames painted by the custom painter.
   @visibleForTesting
@@ -185,7 +196,19 @@ class _BeatSparksState extends State<BeatSparks>
   }
 
   void _startIdleListener() {
-    if (!_running || _ticker.isActive || _listen != null) return;
+    if (!_running || _ticker.isActive) return;
+    // Native capture signals both silence and the next audible spectrum.
+    // Allow the existing decay and artwork transition to finish first.
+    if (_feed.nativeSilent) {
+      _stopIdleListener();
+      _waitingForSignal = true;
+      return;
+    }
+    if (_waitingForSignal) {
+      _startTicker();
+      return;
+    }
+    if (_listen != null) return;
     _listen = Timer.periodic(
       const Duration(milliseconds: 80),
       (_) => _onListen(),
@@ -193,6 +216,7 @@ class _BeatSparksState extends State<BeatSparks>
   }
 
   void _stopIdleListener() {
+    _waitingForSignal = false;
     _listen?.cancel();
     _listen = null;
   }
@@ -251,6 +275,11 @@ class _BeatSparksState extends State<BeatSparks>
 
   void _applyArtGrid(Uint8List? grid) {
     _buffers.setRawArtwork(grid);
+    if (widget._preview) {
+      _artFade = 1.0;
+      _repaint.value++;
+      return;
+    }
     _artFade = 0.0;
     if (_running) {
       _startTicker();
@@ -262,16 +291,17 @@ class _BeatSparksState extends State<BeatSparks>
     if (!mounted) return;
     final player = widget.player;
     final on = widget.enabled && player != null && !_calm;
-    if (on && !_acquired) {
+    final capture = on && !widget._preview;
+    if (capture && !_acquired) {
       _feed.acquire(player);
       _acquired = true;
-    } else if (!on && _acquired) {
+    } else if (!capture && _acquired) {
       _feed.release();
       _acquired = false;
     }
     _syncArtwork(player, on);
     final run =
-        on && player.playing && _feed.hasNativeFft && _feed.renderActive;
+        capture && player.playing && _feed.hasNativeFft && _feed.renderActive;
     final stateChanged = _running != run;
     _running = run;
     if (run) {
@@ -457,7 +487,7 @@ class _BeatSparksState extends State<BeatSparks>
 
   @override
   Widget build(BuildContext context) {
-    final color = Theme.of(context).colorScheme.primary;
+    final color = Theme.of(context).colorScheme.tertiary;
     return IgnorePointer(
       child: RepaintBoundary(
         child: CustomPaint(
@@ -469,7 +499,7 @@ class _BeatSparksState extends State<BeatSparks>
             octaveEnergy: _octaveEnergy,
             // Read live so play/resume/focus changes never stay stuck on a
             // stale constructor bool when build() does not re-run.
-            isActive: () => _running,
+            isActive: () => _running || widget._preview,
             bassDrive: () => _bassDrive,
             midDrive: () => _midDrive,
             highDrive: () => _highDrive,
@@ -497,6 +527,7 @@ class _HalftoneBuffers {
   double _cachedH = -1;
   bool _cachedCompact = false;
   bool _restPopulated = false;
+  bool _albumRest = false;
 
   int count = 0;
   int paintCount = 0;
@@ -516,6 +547,12 @@ class _HalftoneBuffers {
   bool _currHasArt = false;
   Uint8List artRgb = Uint8List(0);
   Float32List artLum = Float32List(0);
+  // Derived from the mapped Float32 luminance, independent of the beat.
+  // Keep double precision so the response is identical after a crossfade.
+  Float64List midWeights = Float64List(0);
+  Float64List highWeights = Float64List(0);
+  Int32List packedRgb = Int32List(0);
+  final spectrum = Float64List(8);
   Uint8List prevArtRgb = Uint8List(0);
   Float32List prevArtLum = Float32List(0);
 
@@ -534,9 +571,13 @@ class _HalftoneBuffers {
 
   bool get hasRawArtwork => _rawArtwork != null;
 
-  void markRestDirty() => _restPopulated = false;
+  void markRestDirty() {
+    _restPopulated = false;
+    _albumRest = false;
+  }
 
   void setRawArtwork(Uint8List? grid) {
+    _albumRest = false;
     if (identical(_rawArtwork, grid)) return;
     // Snapshot current artwork into prev buffers for cross-fade.
     _prevHadArt = _currHasArt;
@@ -588,6 +629,7 @@ class _HalftoneBuffers {
         count == 0;
 
     if (layoutChanged) {
+      _albumRest = false;
       _cachedW = w;
       _cachedH = h;
       _cachedCompact = compact;
@@ -621,6 +663,9 @@ class _HalftoneBuffers {
         binIdx = Uint8List(n);
         artRgb = Uint8List(n * 3);
         artLum = Float32List(n);
+        midWeights = Float64List(n);
+        highWeights = Float64List(n);
+        packedRgb = Int32List(n);
         prevArtRgb = Uint8List(n * 3);
         prevArtLum = Float32List(n);
         rects = Float32List(n * 4);
@@ -844,7 +889,12 @@ class _HalftoneBuffers {
       artRgb[rgbOff] = r.round();
       artRgb[rgbOff + 1] = g.round();
       artRgb[rgbOff + 2] = b.round();
+      packedRgb[i] = (artRgb[rgbOff] << 16) |
+          (artRgb[rgbOff + 1] << 8) | artRgb[rgbOff + 2];
       artLum[i] = shapedLum;
+      final lum = artLum[i];
+      midWeights[i] = lum * (1.0 - lum) * 3.4;
+      highWeights[i] = lum * lum;
     }
   }
 
@@ -958,6 +1008,7 @@ class _HalftoneAtlasPainter extends CustomPainter {
       return;
     }
 
+    buffers._albumRest = false;
     _paintThemeHalftone(
       canvas,
       sprite,
@@ -986,6 +1037,15 @@ class _HalftoneAtlasPainter extends CustomPainter {
     required bool hasPrevArt,
   }) {
     buffers._restPopulated = false;
+    // A parent repaint can reuse every dot once both motion and the
+    // cover transition have settled. Keep the full atlas and resolution.
+    final resting = act == 0 && fade >= 1;
+    if (resting && buffers._albumRest) {
+      canvas.drawRawAtlas(sprite, rst, buffers.rects, cols,
+          BlendMode.modulate, null, buffers.atlasPaint);
+      return;
+    }
+    buffers._albumRest = resting;
 
     final minScale =
         (compact ? 0.75 : 0.85) / _HalftoneBuffers.spriteCoreRadius;
@@ -1018,6 +1078,10 @@ class _HalftoneAtlasPainter extends CustomPainter {
     final midPresence = mLvl * 0.24;
     final highPresence = hLvl * 0.26;
     final floorLift = bLvl * 0.045;
+    final spectrum = buffers.spectrum;
+    for (var i = 0; i < spectrum.length; i++) {
+      spectrum[i] = octaveEnergy[i] * specScale;
+    }
 
     for (var i = 0; i < n; i++) {
       final rgbOff = i * 3;
@@ -1050,9 +1114,9 @@ class _HalftoneAtlasPainter extends CustomPainter {
 
       // Mid-tones swell with vocals/snares; bright highlights sparkle gently
       // with treble; bass lifts the whole cover smoothly.
-      final midBell = lum * (1.0 - lum) * 3.4;
-      final highSpark = lum * lum;
-      final localSpec = octaveEnergy[binIdx[i]] * specScale * lum;
+      final midBell = blending ? lum * (1.0 - lum) * 3.4 : buffers.midWeights[i];
+      final highSpark = blending ? lum * lum : buffers.highWeights[i];
+      final localSpec = spectrum[binIdx[i]] * lum;
       final raw =
           lum * basePresence +
           midBell * midPresence +
@@ -1071,6 +1135,12 @@ class _HalftoneAtlasPainter extends CustomPainter {
       final a = ((shadowAlpha + alphaSpan * v) * 255.0).round().clamp(0, 255);
       // Gentle treble highlight lift capped below blinding white.
       final hiLift = highSpark * hLvl * 18.0;
+      // Mapped RGB is integral and capped at 232. A lift comfortably
+      // below half a channel step rounds to those same three bytes.
+      if (!blending && hiLift < 0.49) {
+        cols[i] = (a << 24) | buffers.packedRgb[i];
+        continue;
+      }
       final ri = (r + hiLift).round().clamp(0, 236);
       final gi = (g + hiLift).round().clamp(0, 236);
       final bi = (b + hiLift).round().clamp(0, 236);

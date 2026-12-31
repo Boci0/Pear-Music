@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
 
+import 'music_downloads.dart';
 import '../models/playlist.dart';
 import '../models/song.dart';
 import '../services/artwork_palette.dart';
@@ -46,6 +47,7 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   final LibraryService library;
   final PlayerService player;
   final YoutubeService youtube;
+  final downloads = MusicDownloads();
 
   /// Play log backing the History tab. Optional so tests and any host that
   /// does not need history can omit it.
@@ -341,6 +343,11 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> init() async {
     await library.init();
+    await initWithLoadedLibrary();
+  }
+
+  /// Android overlaps library initialization with media service startup.
+  Future<void> initWithLoadedLibrary() async {
     await player.init();
 
     // Playback failures explain themselves through the same snackbar feed as
@@ -375,6 +382,13 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (Platform.isAndroid) {
+      player.setPlaybackBackground(
+        state == AppLifecycleState.paused ||
+            state == AppLifecycleState.hidden ||
+            state == AppLifecycleState.detached,
+      );
+    }
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       final now = DateTime.now().millisecondsSinceEpoch;
@@ -589,36 +603,37 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   /// Returns null when nothing was picked or another import is running.
   Future<({int playlists, int songs, int missing, bool cancelled})?>
       importPlaylistsFromM3u({
+    List<String>? filePaths,
+    VoidCallback? onCommitting,
     void Function(String status)? onStatus,
     void Function(int done, int total)? onProgress,
     DownloadCancellation? cancel,
   }) async {
-    if (_playlistImporting) {
-      _postMessage('A playlist import is already running.');
+    if (_playlistImporting || _profileImporting) {
+      _postMessage('An import is already running.');
       return null;
     }
     _playlistImporting = true;
     var playlistsMade = 0;
     var songsAdded = 0;
     var missing = 0;
-    var cancelled = false;
+    var committing = false;
     final names = <String>[];
+    final copies = <Song>[];
+    final streams = <String, Song>{};
+    final pending = <({String name, List<String> ids})>[];
     try {
       onStatus?.call('Choosing playlist files…');
-      final picked = await FilePicker.pickFiles(
+      final paths = filePaths ?? (await FilePicker.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['m3u', 'm3u8'],
         dialogTitle: 'Import Playlists',
-      );
-      final paths = picked.map((f) => f.path).whereType<String>().toList();
+      )).map((f) => f.path).whereType<String>().toList();
       if (paths.isEmpty) return null;
 
       final index = _PlaylistMatchIndex(this);
       for (final filePath in paths) {
-        if (cancel?.isCancelled ?? false) {
-          cancelled = true;
-          break;
-        }
+        if (cancel?.isCancelled ?? false) break;
         final file = File(filePath);
         if (!await file.exists()) continue;
         final content = PlaylistFile.decode(await file.readAsBytes());
@@ -639,6 +654,8 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
         final result = await _resolvePlaylistEntries(
           parsed.entries,
           index: index,
+          copies: copies,
+          streams: streams,
           m3uDir: p.dirname(filePath),
           label: baseName,
           onStatus: onStatus,
@@ -646,21 +663,32 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
           cancel: cancel,
         );
         missing += result.missing;
-        if (result.cancelled) cancelled = true;
+        if (cancel?.isCancelled ?? false) break;
         if (result.songIds.isNotEmpty) {
-          final name = _uniquePlaylistName(baseName);
-          final created = await library.createPlaylist(name);
-          await library.setPlaylistSongIds(created.id, result.songIds);
-          playlistsMade++;
-          songsAdded += result.songIds.length;
-          names.add(name);
+          pending.add((name: baseName, ids: result.songIds));
         }
-        if (cancelled) break;
       }
+
+      if (cancel?.isCancelled ?? false) {
+        await _undoImport(copies);
+        _postMessage('Playlist import cancelled.');
+        return (playlists: 0, songs: 0, missing: missing, cancelled: true);
+      }
+      onCommitting?.call();
+      committing = true;
+      for (final item in pending) {
+        final name = _uniquePlaylistName(item.name);
+        final created = await library.createPlaylist(name);
+        await library.setPlaylistSongIds(created.id, item.ids);
+        playlistsMade++;
+        songsAdded += item.ids.length;
+        names.add(name);
+      }
+      if (streams.isNotEmpty) await identity.registerOnlineSongs(streams.values);
 
       if (playlistsMade == 0) {
         _postMessage(
-          cancelled ? 'Playlist import cancelled.' : 'No matching songs found.',
+          'No matching songs found.',
         );
       } else {
         final what = playlistsMade == 1
@@ -669,17 +697,19 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
         final notFound = missing > 0 ? ', $missing not found' : '';
         _postMessage(
           'Imported $what: $songsAdded song${songsAdded == 1 ? '' : 's'}'
-          '$notFound${cancelled ? ' (cancelled)' : ''}.',
+          '$notFound.',
         );
       }
       return (
         playlists: playlistsMade,
         songs: songsAdded,
         missing: missing,
-        cancelled: cancelled,
+        cancelled: false,
       );
     } catch (e) {
       debugPrint('[controller] Error importing playlist: $e');
+      // Once saving starts a playlist may already reference these files.
+      if (!committing) await _undoImport(copies);
       _postMessage('Failed to import playlist.');
       return null;
     } finally {
@@ -687,10 +717,12 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<({List<String> songIds, int missing, bool cancelled})>
+  Future<({List<String> songIds, int missing})>
       _resolvePlaylistEntries(
     List<PlaylistFileEntry> entries, {
     required _PlaylistMatchIndex index,
+    required List<Song> copies,
+    required Map<String, Song> streams,
     required String m3uDir,
     required String label,
     void Function(String status)? onStatus,
@@ -699,15 +731,10 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   }) async {
     final songIds = <String>[];
     final seen = <String>{};
-    final newOnlineSongs = <Song>[];
     var missing = 0;
     var lookups = 0;
-    var cancelled = false;
     for (var i = 0; i < entries.length; i++) {
-      if (cancel?.isCancelled ?? false) {
-        cancelled = true;
-        break;
-      }
+      if (cancel?.isCancelled ?? false) break;
       final entry = entries[i];
       onProgress?.call(i, entries.length);
       final shown = entry.title.isNotEmpty
@@ -715,7 +742,9 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
           : p.basenameWithoutExtension(entry.target);
       onStatus?.call('$label: $shown');
 
-      var song = await _matchDirectOrLocalSong(entry, index, m3uDir: m3uDir);
+      if (cancel?.isCancelled ?? false) break;
+      var song = await _matchDirectOrLocalSong(entry, index, copies, m3uDir: m3uDir);
+      if (cancel?.isCancelled ?? false) break;
       if (song == null && lookups < maxOnlineLookupsPerPlaylist) {
         final query = _extractSearchQuery(entry);
         if (query.isNotEmpty) {
@@ -723,6 +752,7 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
           if (lookups > 0) {
             await Future.delayed(const Duration(milliseconds: 250));
           }
+          if (cancel?.isCancelled ?? false) break;
           lookups++;
           song = await _searchAndResolveOnlineTrack(query);
           if (song != null) index.add(song, title: entry.title);
@@ -733,15 +763,14 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
         continue;
       }
       if (song.id.startsWith('stream_') && findSongById(song.id) == null) {
-        newOnlineSongs.add(song);
+        streams[song.id] = song;
       }
       if (seen.add(song.id)) songIds.add(song.id);
     }
-    if (!cancelled) onProgress?.call(entries.length, entries.length);
-    if (newOnlineSongs.isNotEmpty) {
-      await identity.registerOnlineSongs(newOnlineSongs);
+    if (!(cancel?.isCancelled ?? false)) {
+      onProgress?.call(entries.length, entries.length);
     }
-    return (songIds: songIds, missing: missing, cancelled: cancelled);
+    return (songIds: songIds, missing: missing);
   }
 
   /// [name], or "name (2)", "name (3)"... when a playlist already uses it.
@@ -756,7 +785,8 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<Song?> _matchDirectOrLocalSong(
     PlaylistFileEntry entry,
-    _PlaylistMatchIndex index, {
+    _PlaylistMatchIndex index,
+    List<Song> copies, {
     required String m3uDir,
   }) async {
     final target = entry.target;
@@ -797,6 +827,7 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
         }
         final added = await library.addLocalFiles([candidate]);
         if (added.isNotEmpty) {
+          copies.addAll(added);
           index.add(added.first);
           return added.first;
         }
@@ -970,28 +1001,44 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _undoImport(List<Song> copies) async {
+    // Only the importer's own successful additions, never a library diff.
+    if (copies.isEmpty) return;
+    final ids = copies.map((song) => song.id).toSet();
+    player.removeSongsFromQueue(ids);
+    await library.removeSongs(ids);
+    _pruneHistory();
+    notifyListeners();
+  }
+
   /// Imports a profile file, fetching every listed song into the library one
   /// at a time. Songs already present (same YouTube ID) are skipped so
   /// importing the same profile twice can never duplicate anything.
   Future<({int added, int skipped, int failed, bool cancelled})?>
       importLibraryProfile({
+    String? backupPath,
+    VoidCallback? onCommitting,
     void Function(String status)? onStatus,
     void Function(int done, int total)? onProgress,
     void Function(int downloadedBytes, int totalBytes)? onBytes,
   }) async {
-    if (_profileImporting) {
-      _postMessage('A library profile import is already running.');
+    if (_profileImporting || _playlistImporting) {
+      _postMessage('An import is already running.');
       return null;
+    }
+    _profileImporting = true;
+    final cancel = _profileImportCancel = DownloadCancellation();
+    void commit() {
+      _profileImportCancel = null;
+      onCommitting?.call();
     }
     try {
       onStatus?.call('Choosing a backup file…');
-      final picked = await FilePicker.pickFiles(
+      final filePath = backupPath ?? (await FilePicker.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['m3u', 'm3u8'],
         dialogTitle: 'Import Library Profile',
-      );
-      if (picked.isEmpty) return null;
-      final filePath = picked.first.path;
+      )).firstOrNull?.path;
       if (filePath == null) return null;
       final file = File(filePath);
       if (!await file.exists()) return null;
@@ -1025,7 +1072,12 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
           skipped++;
         }
       }
+      if (cancel.isCancelled) {
+        _postMessage('Profile import cancelled.');
+        return (added: 0, skipped: skipped, failed: 0, cancelled: true);
+      }
       if (todo.isEmpty) {
+        commit();
         // Everything downloadable is already here, but hearts and online
         // favorites may still be missing.
         final restored = await _restoreProfileFavorites(favoriteIds) +
@@ -1039,9 +1091,7 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
         return (added: 0, skipped: skipped, failed: 0, cancelled: false);
       }
 
-      _profileImporting = true;
-      _profileImportCancel = DownloadCancellation();
-      final cancel = _profileImportCancel!;
+      final copies = <Song>[];
       final isAndroid = !kIsWeb && Platform.isAndroid;
       // Coalesce index writes: without this every imported song re-encodes the
       // entire library (all base64 artwork) and raises the heap for good.
@@ -1051,15 +1101,10 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
         // not freeze the app if it is backgrounded mid-import.
         unawaited(_importWake('startImportWake', 'Preparing…'));
       }
-      var added = 0;
       var failed = 0;
-      var cancelled = false;
       try {
         for (var i = 0; i < todo.length; i++) {
-          if (cancel.isCancelled) {
-            cancelled = true;
-            break;
-          }
+          if (cancel.isCancelled) break;
           final entry = todo[i];
           final label = entry.title.isEmpty ? entry.videoId : entry.title;
           onProgress?.call(i, todo.length);
@@ -1070,6 +1115,7 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
               'Fetching ${i + 1} of ${todo.length}: $label',
             ));
           }
+          if (cancel.isCancelled) break;
           final url = StreamCacheManager.resolveTargetUrl(entry.videoId);
           try {
             final song = await (isAndroid
@@ -1077,34 +1123,33 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
                     onStatus: onStatus, onProgress: onBytes, cancel: cancel)
                 : youtube.scrapeAndAddWithYtDlp(library, url,
                     onStatus: onStatus, onProgress: onBytes, cancel: cancel));
-            if (cancel.isCancelled) {
-              cancelled = true;
-              break;
-            }
-            if (song != null) {
-              added++;
-            } else {
-              skipped++;
-            }
+            // A cancel can arrive while the last file is being copied.
+            if (song != null) copies.add(song);
+            if (cancel.isCancelled) break;
+            if (song == null) skipped++;
           } catch (e) {
-            if (cancel.isCancelled) {
-              cancelled = true;
-              break;
-            }
+            if (cancel.isCancelled) break;
             failed++;
             debugPrint(
                 '[controller] Profile import failed for ${entry.videoId}: $e');
           }
         }
       } finally {
-        _profileImporting = false;
-        _profileImportCancel = null;
         library.deferIndexSaves = false;
-        await library.flushSaveIndex();
-        if (isAndroid) {
-          await _importWake('stopImportWake');
+        try {
+          // Do not persist the partial batch when cancellation is known.
+          if (!cancel.isCancelled) await library.flushSaveIndex();
+        } finally {
+          if (isAndroid) await _importWake('stopImportWake');
         }
       }
+
+      if (cancel.isCancelled) {
+        await _undoImport(copies);
+        _postMessage('Profile import cancelled.');
+        return (added: 0, skipped: skipped, failed: failed, cancelled: true);
+      }
+      commit();
 
       // Restore the hearts the profile marked as favorites, and recreate the
       // online-only favorites as stream references. Both also cover songs
@@ -1113,6 +1158,7 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
       final favoritesRestored = await _restoreProfileFavorites(favoriteIds) +
           await _restoreOnlineFavorites(onlineFavorites);
 
+      final added = copies.length;
       if (added > 0) {
         // The import decoded a cover for every added song; shed those caches
         // so memory settles near a fresh-launch baseline instead of waiting
@@ -1128,21 +1174,22 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
           ? ', $favoritesRestored favorite${favoritesRestored == 1 ? '' : 's'} restored'
           : '';
       _postMessage(
-        cancelled
-            ? 'Profile import cancelled: $added added, $skipped already had$favoritesNote.'
-            : 'Profile import finished: $added added, $skipped already had, $failed failed$favoritesNote.',
+        'Profile import finished: $added added, $skipped already had, $failed failed$favoritesNote.',
       );
       notifyListeners();
       return (
         added: added,
         skipped: skipped,
         failed: failed,
-        cancelled: cancelled,
+        cancelled: false,
       );
     } catch (e) {
       debugPrint('[controller] Error importing library profile: $e');
       _postMessage('Failed to import the library profile.');
       return null;
+    } finally {
+      _profileImporting = false;
+      _profileImportCancel = null;
     }
   }
 
@@ -1206,9 +1253,27 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     return restored;
   }
 
-  final Map<String, Future<String?>> _inFlightAddFromLink = {};
+  final _inFlightAddFromLink =
+      <String, Future<({Song? song, String? error})>>{};
 
   Future<String?> addFromLink(
+    String url, {
+    YoutubeStatusCallback? onStatus,
+    YoutubeProgressCallback? onProgress,
+    DownloadCancellation? cancel,
+    int? videoHeight,
+  }) async {
+    final result = await _downloadLink(
+      url,
+      onStatus: onStatus,
+      onProgress: onProgress,
+      cancel: cancel,
+      videoHeight: videoHeight,
+    );
+    return result.error;
+  }
+
+  Future<({Song? song, String? error})> _downloadLink(
     String url, {
     YoutubeStatusCallback? onStatus,
     YoutubeProgressCallback? onProgress,
@@ -1235,40 +1300,55 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<String?> _addFromLinkInternal(
+  Future<({Song? song, String? error})> _addFromLinkInternal(
     String url, {
     YoutubeStatusCallback? onStatus,
     YoutubeProgressCallback? onProgress,
     DownloadCancellation? cancel,
     int? videoHeight,
   }) async {
-    Song? song;
-    Object? error;
-    final isAndroid = !kIsWeb && Platform.isAndroid;
-
+    // A timeout stops the worker too. Keep that separate from the caller's
+    // token so the UI can distinguish a timeout from pressing Cancel.
+    final worker = DownloadCancellation();
+    final detach = cancel?.onCancel(worker.cancel);
     try {
-      song = await (isAndroid
-              ? youtube.scrapeAndAddWithEmbeddedYtDlp(library, url,
-                  onStatus: onStatus, onProgress: onProgress, cancel: cancel)
-              : youtube.scrapeAndAddWithYtDlp(library, url,
-                  onStatus: onStatus,
-                  onProgress: onProgress,
-                  cancel: cancel,
-                  videoHeight: videoHeight))
-          .timeout(Duration(minutes: videoHeight == null ? 7 : 20));
+      worker.throwIfCancelled();
+      final download = !kIsWeb && Platform.isAndroid
+          ? youtube.scrapeAndAddWithEmbeddedYtDlp(
+              library,
+              url,
+              onStatus: onStatus,
+              onProgress: onProgress,
+              cancel: worker,
+            )
+          : youtube.scrapeAndAddWithYtDlp(
+              library,
+              url,
+              onStatus: onStatus,
+              onProgress: onProgress,
+              cancel: worker,
+              videoHeight: videoHeight,
+            );
+      final song = await download.timeout(
+        Duration(minutes: videoHeight == null ? 7 : 20),
+        onTimeout: () {
+          worker.cancel();
+          throw TimeoutException('Download timed out');
+        },
+      );
+      if (song == null) {
+        return (song: null, error: 'That track is already in your library.');
+      }
+      _postMessage('Added "${song.title}".');
+      return (song: song, error: null);
+    } on DownloadCancelledException {
+      return (song: null, error: 'Cancelled.');
     } catch (e) {
-      error = e;
       debugPrint('[pearmusic] yt-dlp download failed: $e');
+      return (song: null, error: _friendlyDownloadError(e));
+    } finally {
+      detach?.call();
     }
-
-    if (song == null) {
-      if (error is DownloadCancelledException) return 'Cancelled.';
-      if (error == null) return 'That track is already in your library.';
-      debugPrint('[pearmusic] addFromLink final error: $error');
-      return _friendlyDownloadError(error);
-    }
-    _postMessage('Added "${song.title}".');
-    return null;
   }
 
   Future<List<YouTubeSearchResult>> searchYouTube(String query) {
@@ -1280,40 +1360,12 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     YoutubeProgressCallback? onProgress,
     DownloadCancellation? cancel,
     int? videoHeight,
-  }) async {
-    final initialIds = library.songs.map((s) => s.id).toSet();
-
-    final err = await addFromLink(
-      result.url,
-      onProgress: onProgress,
-      cancel: cancel,
-      videoHeight: videoHeight,
-    );
-
-    if (err != null && !err.contains('already in your library')) {
-      return (song: null, error: err);
-    }
-
-    final newSongs = library.songs.where((s) => !initialIds.contains(s.id));
-    if (newSongs.isNotEmpty) {
-      return (song: newSongs.first, error: null);
-    }
-
-    final cleanTitle = result.title.toLowerCase().trim();
-    for (final s in library.songs) {
-      final sTitle = s.title.toLowerCase().trim();
-      if (sTitle == cleanTitle ||
-          sTitle.contains(cleanTitle) ||
-          cleanTitle.contains(sTitle)) {
-        return (song: s, error: null);
-      }
-    }
-
-    return (
-      song: library.songs.isNotEmpty ? library.songs.first : null,
-      error: null,
-    );
-  }
+  }) => _downloadLink(
+    result.url,
+    onProgress: onProgress,
+    cancel: cancel,
+    videoHeight: videoHeight,
+  );
 
   String _friendlyDownloadError(Object e) {
     if (e is TimeoutException) {
@@ -1350,6 +1402,30 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
       _postMessage('This playlist is empty.');
       return;
     }
+    await _playCollection(
+      songs,
+      sourceId: 'playlist:${playlist.id}',
+      sourceTitle: playlist.name,
+      shuffle: shuffle,
+      random: random,
+    );
+  }
+
+  Future<void> playLikedSongs({bool shuffle = false}) => _playCollection(
+    favoriteSongs,
+    sourceId: 'favorites',
+    sourceTitle: 'Liked songs',
+    shuffle: shuffle,
+  );
+
+  Future<void> _playCollection(
+    List<Song> songs, {
+    required String sourceId,
+    required String sourceTitle,
+    required bool shuffle,
+    math.Random? random,
+  }) async {
+    if (songs.isEmpty) return;
     var startIndex = 0;
     if (shuffle) {
       if (!player.shuffle) {
@@ -1363,8 +1439,8 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
       songs[startIndex],
       queue: songs,
       initialIndex: startIndex,
-      sourceId: 'playlist:${playlist.id}',
-      sourceTitle: playlist.name,
+      sourceId: sourceId,
+      sourceTitle: sourceTitle,
     );
   }
 
@@ -1474,7 +1550,16 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> saveStreamToLibrary(Song song) async {
     _postMessage('Downloading "${song.title}" to library…');
     final wasFav = isFavorite(song.id);
-    final saved = await StreamCacheManager.saveToLibrary(song, library);
+    final job = MusicDownload(song);
+    downloads.start(job);
+    Song? saved;
+    try {
+      saved = await StreamCacheManager.saveToLibrary(
+        song, library, onProgress: job.update,
+      );
+    } finally {
+      downloads.finish(job, error: saved == null ? 'Could not save this song.' : null);
+    }
     if (saved != null) {
       if (wasFav && !isFavorite(saved.id)) {
         await toggleFavorite(saved.id, song: saved);

@@ -12,11 +12,14 @@ import '../services/video_service.dart';
 import '../theme/glass.dart';
 import '../theme/tokens.dart';
 import 'pear_network_artwork.dart';
+import 'record_print.dart';
 import 'player/equalizer_dialog.dart';
 import 'player/playback_speed_dialog.dart';
 import 'player/player_artwork.dart';
 import 'player/lyric_sync_sheet.dart';
 import 'player/lyrics_view.dart';
+import 'player/player_preview.dart';
+import 'player/queue_controls.dart';
 import 'player/player_controls.dart';
 import 'player/player_stage_body.dart';
 import 'player/player_video_view.dart';
@@ -28,7 +31,7 @@ import 'tactile_button.dart';
 /// the song's tools, the cover (click for Theater mode), song info, seek
 /// line, transport, volume and Up next / Lyrics tabs, pinned to the right of
 /// the window.
-class NowPlayingPanel extends StatelessWidget {
+class NowPlayingPanel extends StatefulWidget {
   /// Folds the panel into [NowPlayingStrip].
   final VoidCallback onCollapse;
 
@@ -58,8 +61,21 @@ class NowPlayingPanel extends StatelessWidget {
   static double videoPaneWidthFor(double windowWidth) =>
       (windowWidth * 0.5).clamp(640.0, 860.0);
 
-  /// The card's border (one per side); the content area is inset by it.
-  static const double _kPaneBorder = 1;
+  /// Keep the content aligned while the shell animates its width.
+  static const double _paneInset = 1;
+
+  @override
+  State<NowPlayingPanel> createState() => _NowPlayingPanelState();
+}
+
+class _NowPlayingPanelState extends State<NowPlayingPanel> {
+  bool _expanded = false;
+  @override
+  void initState() {
+    super.initState();
+    final preview = PlayerPreview.of(context);
+    _expanded = preview?.queue == true || preview?.lyrics == true;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -72,28 +88,45 @@ class NowPlayingPanel extends StatelessWidget {
       (v) => v?.showingFor(song) ?? false,
     );
     final width = showVideo
-        ? videoPaneWidthFor(MediaQuery.sizeOf(context).width)
-        : expandedPaneWidth;
+        ? NowPlayingPanel.videoPaneWidthFor(MediaQuery.sizeOf(context).width)
+        : NowPlayingPanel.expandedPaneWidth;
 
     return PearGlass(
+      showBorder: false,
       key: const ValueKey('now_playing_panel'),
-      child: Padding(
-        // Inset by the rim so the content keeps the width it is laid out for
-        // (see [_kPaneBorder]).
-        padding: const EdgeInsets.all(_kPaneBorder),
-        child: song == null
+      color: song == null ? null : PearGlassTokens.rail,
+      child: song == null
           ? _buildEmptyState(theme)
-          : _PaneLayoutWidth(
-              width: width - 2 * _kPaneBorder,
-              child: _buildExpandedState(
-                context,
-                player,
-                song,
-                theme,
-                showVideo: showVideo,
+          : Ink(
+              padding: const EdgeInsets.all(NowPlayingPanel._paneInset),
+              decoration: BoxDecoration(
+                gradient: _coverTint(theme.colorScheme.tertiary, showVideo),
+              ),
+              child: _PaneLayoutWidth(
+                width: width - 2 * NowPlayingPanel._paneInset,
+                child: _buildExpandedState(
+                  context,
+                  player,
+                  song,
+                  theme,
+                  showVideo: showVideo,
+                ),
               ),
             ),
-      ),
+    );
+  }
+
+  // Let the album tint recede before the queue, even in a narrow pane.
+  LinearGradient _coverTint(Color accent, bool video) {
+    final depth = video || _expanded ? .32 : .65;
+    return LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: [
+        Color.lerp(PearGlassTokens.rail, accent, .16)!,
+        PearGlassTokens.rail,
+      ],
+      stops: [0, depth],
     );
   }
 
@@ -118,8 +151,27 @@ class NowPlayingPanel extends StatelessWidget {
           child: Row(
             children: [
               const SizedBox(width: 10),
-              PlayerViewTabs(song: song, accent: accent, lyrics: false),
-              const Spacer(),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child:
+                      (context.watch<VideoService?>()?.canOffer(song) ?? false)
+                      ? PlayerViewTabs(
+                          song: song,
+                          accent: accent,
+                          lyrics: false,
+                        )
+                      : const Text(
+                          'Now playing',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                ),
+              ),
               EqualizerButton(player: player),
               PlaybackSpeedButton(player: player),
               SleepTimerButton(player: player),
@@ -141,7 +193,7 @@ class NowPlayingPanel extends StatelessWidget {
                 iconSize: 20,
                 icon: const Icon(Icons.chevron_right_rounded),
                 tooltip: 'Collapse panel',
-                onPressed: onCollapse,
+                onPressed: widget.onCollapse,
               ),
               const SizedBox(width: 4),
             ],
@@ -154,10 +206,10 @@ class NowPlayingPanel extends StatelessWidget {
               // The player block takes what it needs and the queue gets the
               // rest, so no empty band opens between the seek bar and volume.
               // The artwork is the part that flexes: it gives way first so
-              // the queue keeps room for about four rows (44 each plus its
-              // header), and never drops below three.
+              // the queue has room for its tab bar and several tracks.
               final queueMin = showQueue ? 132.0 : 0.0;
-              final queueRoom = showQueue ? 224.0 : 0.0;
+              // Four 44px rows plus the tabs, gap and bottom inset.
+              final queueRoom = showQueue ? 4 * 44.0 + 36 + 8 + 16 : 0.0;
               final artSize = math
                   .min(
                     constraints.maxWidth - 44,
@@ -171,6 +223,48 @@ class NowPlayingPanel extends StatelessWidget {
               // Keep labels and controls aligned even on a short window
               // where the cover shrinks to make room for the queue.
               final lineWidth = constraints.maxWidth - 48;
+              final compact =
+                  !showVideo && (_expanded || constraints.maxHeight < 650);
+              final info = StageSongInfo(song: song, accent: accent);
+              final picture = PlayerPictureSwap(
+                video: showVideo,
+                child: showVideo
+                    ? PlayerVideoView(
+                        accent: accent,
+                        maxWidth: constraints.maxWidth - 44,
+                        maxHeight: constraints.maxHeight * 0.6,
+                      )
+                    : MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          key: const ValueKey('pane_theater'),
+                          onTap: widget.onOpenTheater,
+                          child: Tooltip(
+                            message: 'Theater mode',
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(16),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: const Color(0x61000000),
+                                    blurRadius: compact ? 14 : 26,
+                                    spreadRadius: compact ? -3 : -6,
+                                    offset: Offset(0, compact ? 5 : 10),
+                                  ),
+                                ],
+                              ),
+                              child: PlayerArtworkHero(
+                                song: song,
+                                size: compact ? 96 : artSize,
+                                artwork: ArtworkPalette.cachedBytes(song),
+                                accent: accent,
+                                viewButtons: false,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+              );
               final block = ConstrainedBox(
                 constraints: BoxConstraints(
                   maxHeight: constraints.maxHeight - queueMin,
@@ -183,39 +277,23 @@ class NowPlayingPanel extends StatelessWidget {
                         child: Column(
                           children: [
                             const SizedBox(height: 12),
-                            PlayerPictureSwap(
-                              video: showVideo,
-                              child: showVideo
-                                  ? PlayerVideoView(
-                                      accent: accent,
-                                      maxWidth: constraints.maxWidth - 44,
-                                      maxHeight: constraints.maxHeight * 0.6,
-                                    )
-                                  : MouseRegion(
-                                      cursor: SystemMouseCursors.click,
-                                      child: GestureDetector(
-                                        key: const ValueKey('pane_theater'),
-                                        onTap: onOpenTheater,
-                                        child: Tooltip(
-                                          message: 'Theater mode',
-                                          child: PlayerArtworkHero(
-                                            song: song,
-                                            size: artSize,
-                                            artwork: ArtworkPalette.cachedBytes(
-                                              song,
-                                            ),
-                                            accent: accent,
-                                            viewButtons: false,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                            ),
-                            const SizedBox(height: 16),
-                            SizedBox(
-                              width: lineWidth,
-                              child: StageSongInfo(song: song, accent: accent),
-                            ),
+                            if (compact)
+                              SizedBox(
+                                key: const ValueKey('pane_compact_track'),
+                                width: lineWidth,
+                                child: Row(
+                                  children: [
+                                    picture,
+                                    const SizedBox(width: 16),
+                                    Expanded(child: info),
+                                  ],
+                                ),
+                              )
+                            else ...[
+                              picture,
+                              const SizedBox(height: 20),
+                              SizedBox(width: lineWidth, child: info),
+                            ],
                             const SizedBox(height: 6),
                             SizedBox(
                               width: lineWidth,
@@ -239,7 +317,7 @@ class NowPlayingPanel extends StatelessWidget {
                     // heights it used to end up below the fold with no
                     // scrollbar cue, which read as a missing control.
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
                       child: PlayerVolumeRow(accent: control),
                     ),
                   ],
@@ -253,6 +331,10 @@ class NowPlayingPanel extends StatelessWidget {
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
                         child: _UpNextOrLyrics(
+                          expanded: _expanded,
+                          onExpand: constraints.maxHeight < 650
+                              ? null
+                              : () => setState(() => _expanded = !_expanded),
                           player: player,
                           song: song,
                           accent: accent,
@@ -273,7 +355,9 @@ class NowPlayingPanel extends StatelessWidget {
 
     // Widened for a picture: the queue stands beside the player at full
     // height instead of under it, where it had room for three rows.
-    final paneWidth = videoPaneWidthFor(MediaQuery.sizeOf(context).width);
+    final paneWidth = NowPlayingPanel.videoPaneWidthFor(
+      MediaQuery.sizeOf(context).width,
+    );
     return Row(
       children: [
         Expanded(child: column),
@@ -283,7 +367,7 @@ class NowPlayingPanel extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(0, 16, 16, 16),
             child: _QueueContextList(
               player: player,
-              control: Theme.of(context).colorScheme.primary,
+              control: Theme.of(context).colorScheme.tertiary,
               theme: theme,
             ),
           ),
@@ -347,12 +431,16 @@ class _UpNextOrLyrics extends StatefulWidget {
   final Song song;
   final Color accent;
   final ThemeData theme;
+  final bool expanded;
+  final VoidCallback? onExpand;
 
   const _UpNextOrLyrics({
     required this.player,
     required this.song,
     required this.accent,
     required this.theme,
+    required this.expanded,
+    required this.onExpand,
   });
 
   @override
@@ -360,125 +448,160 @@ class _UpNextOrLyrics extends StatefulWidget {
 }
 
 class _UpNextOrLyricsState extends State<_UpNextOrLyrics> {
-  bool _lyrics = false;
+  late bool _lyrics = PlayerPreview.of(context)?.lyrics ?? false;
   int _lyricsVersion = 0;
 
-  Widget _tab(String label, bool selected, VoidCallback onTap) => Expanded(
-    child: InkWell(
-      mouseCursor: WidgetStateMouseCursor.clickable,
-      onTap: onTap,
-      child: Container(
-        height: 34,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          border: Border(
-            bottom: BorderSide(
-              width: 2,
-              color: selected ? widget.accent : Colors.transparent,
+  Widget _tab(
+    String label,
+    bool selected,
+    VoidCallback onTap, {
+    String? position,
+  }) {
+    return Semantics(
+      selected: selected,
+      button: true,
+      child: InkWell(
+        mouseCursor: WidgetStateMouseCursor.clickable,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Container(
+            height: 36,
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(
+                  width: 2,
+                  color: selected ? widget.accent : Colors.transparent,
+                ),
+              ),
             ),
-          ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-            color: selected
-                ? Colors.white
-                : Colors.white.withValues(alpha: 0.55),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    color: selected ? Colors.white : Colors.white60,
+                  ),
+                ),
+                if (position != null) ...[
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      position,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Colors.white60,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final (index, count) = context.select<PlayerService, (int, int)>(
+      (p) => (
+        playingRow(p.queue, p.queueIndex, p.currentSong?.id),
+        p.queue.length,
+      ),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        DecoratedBox(
-          decoration: BoxDecoration(
-            border: Border(
-              bottom: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+        Row(
+          children: [
+            Expanded(
+              child: Row(
+                children: [
+                  Flexible(
+                    child: _tab(
+                      'Up next',
+                      !_lyrics,
+                      () => setState(() => _lyrics = false),
+                      position: index >= 0 ? '${index + 1} / $count' : null,
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  _tab('Lyrics', _lyrics, () => setState(() => _lyrics = true)),
+                ],
+              ),
             ),
-          ),
-          child: Row(
-            children: [
-              _tab('Up next', !_lyrics, () => setState(() => _lyrics = false)),
-              _tab('Lyrics', _lyrics, () => setState(() => _lyrics = true)),
-            ],
-          ),
+
+            if (_lyrics)
+              TextButton.icon(
+                key: const ValueKey('pane_lyrics_options'),
+                onPressed: () => showLyricSyncSheet(
+                  context,
+                  song: widget.song,
+                  player: widget.player,
+                  onLyricsUpdated: () {
+                    if (mounted) setState(() => _lyricsVersion++);
+                  },
+                ),
+                icon: const Icon(Icons.tune_rounded, size: 16),
+                label: const Text('Options'),
+                style: TextButton.styleFrom(
+                  foregroundColor: Colors.white70,
+                  minimumSize: const Size(0, 36),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              )
+            else
+              QueueControls(player: widget.player, compact: true),
+            if (widget.onExpand != null)
+              IconButton(
+                tooltip: widget.expanded
+                    ? 'Restore large cover'
+                    : 'Expand queue and lyrics',
+                onPressed: widget.onExpand,
+                icon: Icon(
+                  widget.expanded
+                      ? Icons.unfold_less_rounded
+                      : Icons.unfold_more_rounded,
+                  size: 20,
+                ),
+              ),
+          ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
         Expanded(
           child: _lyrics
-              ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Container(
-                      height: 34,
-                      alignment: Alignment.centerRight,
-                      decoration: BoxDecoration(
-                        border: Border(
-                          bottom: BorderSide(
-                            color: Colors.white.withValues(alpha: 0.08),
-                          ),
-                        ),
+              ? ClipRect(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) => LyricsView(
+                      key: ValueKey(
+                        'pane_lyrics_${widget.song.id}_$_lyricsVersion',
                       ),
-                      child: TextButton.icon(
-                        key: const ValueKey('pane_lyrics_options'),
-                        onPressed: () => showLyricSyncSheet(
-                          context,
-                          song: widget.song,
-                          player: widget.player,
-                          onLyricsUpdated: () {
-                            if (mounted) setState(() => _lyricsVersion++);
-                          },
-                        ),
-                        icon: const Icon(Icons.tune_rounded, size: 15),
-                        label: const Text(
-                          'Options',
-                          style: TextStyle(fontSize: 13),
-                        ),
-                        style: TextButton.styleFrom(
-                          foregroundColor: Colors.white.withValues(alpha: 0.75),
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          minimumSize: const Size(0, 32),
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                      ),
+                      song: widget.song,
+                      player: widget.player,
+                      accent: widget.accent,
+                      size: constraints.maxWidth,
+                      scrolling: true,
                     ),
-                    Expanded(
-                      child: ClipRect(
-                        child: LayoutBuilder(
-                          builder: (context, constraints) => LyricsView(
-                            key: ValueKey(
-                              'pane_lyrics_${widget.song.id}_$_lyricsVersion',
-                            ),
-                            song: widget.song,
-                            player: widget.player,
-                            accent: widget.accent,
-                            size: constraints.maxWidth,
-                            scrolling: true,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 )
-              : widget.player.queue.isEmpty
-              ? Center(
+              : count == 0
+              ? const Center(
                   child: Text(
                     'Nothing queued',
-                    style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.5),
-                    ),
+                    style: TextStyle(color: Colors.white60),
                   ),
                 )
               : _QueueContextList(
                   player: widget.player,
-                  control: widget.theme.colorScheme.primary,
+                  showHeader: false,
+                  control: widget.theme.colorScheme.tertiary,
                   theme: widget.theme,
                 ),
         ),
@@ -505,7 +628,9 @@ class NowPlayingStrip extends StatelessWidget {
         ? Theme.of(context).colorScheme.primary
         : ArtworkPalette.controlAccent(ArtworkPalette.dominantSync(song));
     return PearGlass(
+      showBorder: false,
       key: const ValueKey('now_playing_strip'),
+      color: song == null ? null : PearGlassTokens.playerPanel(accent),
       child: Column(
         children: [
           const SizedBox(height: 10),
@@ -611,7 +736,9 @@ class _StripSeekLineState extends State<_StripSeekLine> {
 
   @override
   Widget build(BuildContext context) {
-    final pending = context.select<PlayerService, Duration?>((p) => p.pendingSeek);
+    final pending = context.select<PlayerService, Duration?>(
+      (p) => p.pendingSeek,
+    );
     return ConstrainedBox(
       constraints: const BoxConstraints(maxHeight: 160),
       child: LayoutBuilder(
@@ -648,8 +775,10 @@ class _StripSeekLineState extends State<_StripSeekLine> {
                     stream: widget.player.uiPositionStream,
                     initialData: widget.player.position ?? Duration.zero,
                     builder: (context, snapshot) {
-                      final at = (pending ?? snapshot.data)?.inMilliseconds ?? 0;
-                      final fraction = _drag ??
+                      final at =
+                          (pending ?? snapshot.data)?.inMilliseconds ?? 0;
+                      final fraction =
+                          _drag ??
                           (seekable ? (at / _totalMs).clamp(0.0, 1.0) : 0.0);
                       final width = thick ? 5.0 : 3.0;
                       return Center(
@@ -747,7 +876,9 @@ class _ProgressLineState extends State<_ProgressLine> {
       );
     }
 
-    final pending = context.select<PlayerService, Duration?>((p) => p.pendingSeek);
+    final pending = context.select<PlayerService, Duration?>(
+      (p) => p.pendingSeek,
+    );
     return StreamBuilder<Duration?>(
       stream: player.durationStream,
       initialData: player.duration,
@@ -897,7 +1028,7 @@ class _Artwork extends StatelessWidget {
     final artwork = song.artwork;
     Widget image;
     if (artwork == null || artwork.isEmpty) {
-      image = placeholder;
+      image = RecordPrint(song.id, size: 52, radius: 8);
     } else if (artwork.startsWith('http')) {
       image = PearNetworkArtwork(
         url: artwork,
@@ -924,7 +1055,9 @@ class _Artwork extends StatelessWidget {
       );
     }
 
-    final radius = BorderRadius.circular(PearGlassTokens.r(PearRadius.sheet - 4));
+    final radius = BorderRadius.circular(
+      PearGlassTokens.r(PearRadius.sheet - 4),
+    );
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: radius,
@@ -958,7 +1091,10 @@ class _QueueContextList extends StatefulWidget {
   final Color control;
   final ThemeData theme;
 
+  final bool showHeader;
+
   const _QueueContextList({
+    this.showHeader = true,
     required this.player,
     required this.control,
     required this.theme,
@@ -986,9 +1122,11 @@ class _QueueContextListState extends State<_QueueContextList> {
   /// from [Song.id] keeps the indicator correct even when the queue and the
   /// index disagree.
   int _playingIndex(List<Song> queue) {
-    final songId = widget.player.currentSong?.id;
-    if (songId == null) return widget.player.queueIndex;
-    return queue.indexWhere((s) => s.id == songId);
+    return playingRow(
+      queue,
+      widget.player.queueIndex,
+      widget.player.currentSong?.id,
+    );
   }
 
   /// Keeps the playing track in view as the queue advances: jump on the first
@@ -1008,8 +1146,10 @@ class _QueueContextListState extends State<_QueueContextList> {
       final position = _scrollController.position;
       // Keep a whole row at the top when following the playing song.
       final rowsBefore = (position.viewportDimension / _rowExtent).floor() ~/ 2;
-      final target = ((index - rowsBefore) * _rowExtent)
-          .clamp(0.0, position.maxScrollExtent);
+      final target = ((index - rowsBefore) * _rowExtent).clamp(
+        0.0,
+        position.maxScrollExtent,
+      );
       if (animate) {
         _scrollController.animateTo(
           target,
@@ -1025,7 +1165,7 @@ class _QueueContextListState extends State<_QueueContextList> {
   @override
   Widget build(BuildContext context) {
     final player = widget.player;
-    final queue = player.queue;
+    final queue = context.select<PlayerService, List<Song>>((p) => p.queue);
     final index = _playingIndex(queue);
     final theme = widget.theme;
     final control = widget.control;
@@ -1034,24 +1174,28 @@ class _QueueContextListState extends State<_QueueContextList> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Icon(Icons.queue_music_rounded, size: 15, color: control),
-            const SizedBox(width: 6),
-            Text(
-              'QUEUE',
-              style: theme.textTheme.labelSmall?.copyWith(
-                fontSize: 10.5,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.8,
-                color: control.withValues(alpha: 0.9),
+        if (widget.showHeader)
+          Row(
+            children: [
+              Icon(Icons.queue_music_rounded, size: 15, color: control),
+              const SizedBox(width: 6),
+              Text(
+                'QUEUE',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.8,
+                  color: control.withValues(alpha: 0.9),
+                ),
               ),
-            ),
-            const Spacer(),
-            PearCountChip('${index + 1} / ${queue.length}', color: control),
-          ],
-        ),
-        const SizedBox(height: 6),
+              const Spacer(),
+              Text(
+                '${index + 1} / ${queue.length}',
+                style: const TextStyle(color: Colors.white60, fontSize: 12),
+              ),
+            ],
+          ),
+        if (widget.showHeader) const SizedBox(height: 6),
         Expanded(
           // The rows' hover and press fills paint on the nearest Material, not
           // on the list, so scrolling fast let them show through above the
@@ -1089,16 +1233,12 @@ class _QueueContextListState extends State<_QueueContextList> {
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 6),
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(PearGlassTokens.r(10)),
-                        // Same card language as the lists and the queue sheet:
-                        // artwork thumbnail per row, and the playing row carries
-                        // the track accent.
-                        // A faint fill and the accent bar, as the song lists
-                        // draw their playing row.
+                        borderRadius: BorderRadius.circular(
+                          PearGlassTokens.r(10),
+                        ),
                         color: isCurrent
-                            ? Colors.white.withValues(alpha: 0.05)
+                            ? control.withValues(alpha: .11)
                             : null,
-
                       ),
                       child: Row(
                         children: [
@@ -1115,41 +1255,76 @@ class _QueueContextListState extends State<_QueueContextList> {
                                     maxLines: 1,
                                     style: theme.textTheme.labelSmall?.copyWith(
                                       fontSize: 11,
-                                      fontFeatures: const [FontFeature.tabularFigures()],
-                                      color: Colors.white.withValues(alpha: 0.48),
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                      color: Colors.white.withValues(
+                                        alpha: 0.48,
+                                      ),
                                     ),
                                   ),
                           ),
                           _QueueThumb(song: song),
                           const SizedBox(width: 9),
                           Expanded(
-                            child: Text(
-                              song.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                fontSize: 12.5,
-                                fontWeight: isCurrent
-                                    ? FontWeight.w600
-                                    : FontWeight.w500,
-                                // Played tracks stay listed but recede, so the
-                                // queue reads as a fixed list with a moving cursor
-                                // instead of shrinking as it plays.
-                                color: isCurrent
-                                    ? control
-                                    : Colors.white.withValues(
-                                        alpha: isPlayed ? 0.55 : 0.85,
-                                      ),
-                              ),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  song.titleOnly,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    height: 1.18,
+                                    fontWeight: FontWeight.w600,
+                                    color: isCurrent
+                                        ? control
+                                        : isPlayed
+                                        ? Colors.white54
+                                        : Colors.white,
+                                  ),
+                                ),
+                                if (song.artist?.trim().isNotEmpty == true &&
+                                    MediaQuery.textScalerOf(context).scale(14) <
+                                        20)
+                                  Text(
+                                    song.artist!,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      height: 1.2,
+                                      color: isPlayed
+                                          ? Colors.white38
+                                          : Colors.white60,
+                                    ),
+                                  ),
+                              ],
                             ),
                           ),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: 6),
                           Text(
                             song.durationLabel ?? song.sizeLabel,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              fontSize: 11,
-                              color: Colors.white.withValues(alpha: 0.4),
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              color: Colors.white60,
+                              fontFeatures: [FontFeature.tabularFigures()],
                             ),
+                          ),
+                          SizedBox(
+                            width: 32,
+                            child: isCurrent
+                                ? null
+                                : IconButton(
+                                    padding: EdgeInsets.zero,
+                                    iconSize: 16,
+                                    color: Colors.white54,
+                                    tooltip: 'Remove from queue',
+                                    icon: const Icon(Icons.close_rounded),
+                                    onPressed: () => player.removeFromQueue(i),
+                                  ),
                           ),
                         ],
                       ),
@@ -1172,7 +1347,7 @@ class _QueueThumb extends StatelessWidget {
   final Song song;
   const _QueueThumb({required this.song});
 
-  static const double _size = 26;
+  static const double _size = 32;
 
   @override
   Widget build(BuildContext context) {
@@ -1193,7 +1368,7 @@ class _QueueThumb extends StatelessWidget {
     final art = song.artwork;
     Widget image;
     if (art == null || art.isEmpty) {
-      image = placeholder;
+      return RecordPrint(song.id, size: _size, radius: 6);
     } else if (art.startsWith('http')) {
       image = PearNetworkArtwork(
         url: art,
@@ -1227,7 +1402,10 @@ class _QueueThumb extends StatelessWidget {
       );
     }
 
-    return ClipRRect(borderRadius: BorderRadius.circular(PearGlassTokens.r(8)), child: image);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(PearGlassTokens.r(8)),
+      child: image,
+    );
   }
 }
 

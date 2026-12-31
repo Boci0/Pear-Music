@@ -4,18 +4,18 @@ import 'dart:io';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'controllers/app_controller.dart';
-import 'theme/glass.dart';
+
 import 'screens/home_shell.dart';
 import 'services/debug_control.dart';
 import 'services/test_control.dart';
 import 'services/debug_log.dart';
+import 'services/desktop_raster_cache.dart';
 import 'services/history_service.dart';
 import 'services/identity_service.dart';
 import 'services/library_service.dart';
@@ -34,6 +34,7 @@ import 'services/window_occlusion.dart';
 import 'services/window_title.dart';
 import 'services/youtube_service.dart';
 import 'widgets/beat_sparks.dart';
+import 'widgets/local_artwork.dart';
 import 'widgets/immersion_filter.dart';
 import 'widgets/pear_backdrop.dart';
 import 'widgets/playback_shortcuts.dart';
@@ -42,7 +43,11 @@ import 'widgets/resource_overlay.dart';
 Future<void> main([List<String> args = const []]) async {
   runZonedGuarded(() async {
     SessionDiagnostics.init();
-    WidgetsFlutterBinding.ensureInitialized();
+    if (Platform.isAndroid) {
+      AndroidArtworkBinding();
+    } else {
+      WidgetsFlutterBinding.ensureInitialized();
+    }
     // Windows: feed WM_ACTIVATE focus changes to the visualizer widgets so
     // they can pause rendering while the window is open but not in use.
     WindowFocus.init();
@@ -60,9 +65,11 @@ Future<void> main([List<String> args = const []]) async {
     // Keep room for covers and glyphs without retaining large transition
     // surfaces on Windows, where integrated graphics share system memory.
     final windows = !kIsWeb && Platform.isWindows;
-    if (windows) unawaited(_limitDesktopRasterCache());
+    if (windows) DesktopRasterCache.initialize();
     final images = PaintingBinding.instance.imageCache;
-    images.maximumSizeBytes = (windows ? 4 : 8) * 1024 * 1024;
+    // Bound idle decodes independently of live artwork. Flutter still keeps
+    // the full-resolution image while the card or a row is using it.
+    images.maximumSizeBytes = (windows ? 2 : 4) * 1024 * 1024;
     images.maximumSize = windows ? 32 : 48;
 
     // Mirror every debugPrint into a rotating peerm_debug.log file so release
@@ -127,45 +134,54 @@ Future<void> main([List<String> args = const []]) async {
   });
 }
 
-Future<void> _limitDesktopRasterCache() async {
+Future<PearAudioHandler?> _startAndroidAudio() async {
   try {
-    await SystemChannels.skia.invokeMethod<bool>(
-      'Skia.setResourceCacheMaxBytes',
-      2 * 1024 * 1024,
+    return await AudioService.init(
+      builder: () => PearAudioHandler(),
+      config: const AudioServiceConfig(
+        androidNotificationChannelId: 'com.peerm.peerm_app.channel.audio',
+        androidNotificationChannelName: 'Audio playback',
+        androidNotificationIcon: 'mipmap/ic_notification',
+        androidStopForegroundOnPause: false,
+        androidNotificationOngoing: false,
+        // Sample large notification bitmaps during decode. The player and
+        // library still use the original image and their own sizing rules.
+        artDownscaleWidth: 512,
+        artDownscaleHeight: 512,
+      ),
     );
-  } on MissingPluginException {
-    // Other renderers can manage their own cache.
-  } on PlatformException catch (error) {
-    debugPrint('[renderer] Could not set the cache budget: $error');
+  } catch (e) {
+    debugPrint('[pearmusic] AudioService.init error: $e');
+    return null;
   }
 }
 
 Future<void> _bootstrapAndRunApp(List<String> args) async {
-  // On Android, host the media notification (play/pause + next/previous + lock
-  // screen) via PearAudioHandler and audio_service. Windows stays on media_kit
-  // and gets no notification (it is a desktop app).
+  final library = LibraryService();
   PearAudioHandler? audioHandler;
+  final SharedPreferences prefs;
   if (Platform.isAndroid) {
-    try {
-      audioHandler = await AudioService.init(
-        builder: () => PearAudioHandler(),
-        config: const AudioServiceConfig(
-          androidNotificationChannelId: 'com.peerm.peerm_app.channel.audio',
-          androidNotificationChannelName: 'Audio playback',
-          androidNotificationIcon: 'mipmap/ic_notification',
-          androidStopForegroundOnPause: false,
-          androidNotificationOngoing: false,
-        ),
-      );
-    } catch (e) {
-      debugPrint('[pearmusic] AudioService.init error: $e');
+    // No player or UI observes the library until all three operations finish.
+    final startup = await (
+      _startAndroidAudio(),
+      SharedPreferences.getInstance(),
+      library.init(),
+    ).wait;
+    audioHandler = startup.$1;
+    prefs = startup.$2;
+  } else {
+    final preferences = SharedPreferences.getInstance();
+    if (Platform.isWindows) {
+      try {
+        JustAudioMediaKit.prepareFirstEngine();
+      } catch (error) {
+        debugPrint('[player] Will initialize on demand: $error');
+      }
     }
+    prefs = await preferences;
   }
-
-  final prefs = await SharedPreferences.getInstance();
   final identity = IdentityService(prefs);
   await LyricsDisplay.init(prefs);
-  final library = LibraryService();
   final history = HistoryService(prefs);
   final player = PlayerService(
     library,
@@ -181,11 +197,16 @@ Future<void> _bootstrapAndRunApp(List<String> args) async {
   // Desktop window caption follows the playing song.
   WindowTitle.init(player);
   final youtube = YoutubeService();
-  // Check for desktop yt-dlp updates in the background; do not spawn an idle
-  // yt-dlp spare at startup (~40-55 MB Python child) since local playback and
-  // the InnerTube fast engine do not need it. Windows spares are opt-in.
-  unawaited(YoutubeService.checkDesktopYtDlpUpdate());
-  unawaited(YoutubeService.cleanupOrphanedTempDirs());
+  // Avoid competing with Windows library reads and the first frame for disk
+  // access. The updater still runs once per session, even on a silent launch.
+  if (Platform.isWindows) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(YoutubeService.checkDesktopYtDlpUpdate());
+      unawaited(YoutubeService.cleanupOrphanedTempDirs());
+    });
+  } else {
+    unawaited(YoutubeService.cleanupOrphanedTempDirs());
+  }
 
   final controller = AppController(
     identity: identity,
@@ -194,7 +215,11 @@ Future<void> _bootstrapAndRunApp(List<String> args) async {
     youtube: youtube,
     history: history,
   );
-  await controller.init();
+  if (Platform.isAndroid) {
+    await controller.initWithLoadedLibrary();
+  } else {
+    await controller.init();
+  }
   // Lengths for the library's length column, read in the background.
   SongLengthReader.attach(library);
 
@@ -259,15 +284,7 @@ class PearMusicApp extends StatelessWidget {
       child: Builder(
         builder: (context) {
           final baseTheme = context.watch<PlayerTheme>().theme;
-          // Notices (Removed, Undo, saved...) use the Graphite panel like the
-          // dialogs.
-          final theme = baseTheme.copyWith(
-            snackBarTheme: baseTheme.snackBarTheme.copyWith(
-              backgroundColor: PearGlassTokens.angularPanel,
-              actionTextColor: baseTheme.colorScheme.primary,
-              shape: PearGlassTokens.angularShape(),
-            ),
-          );
+          final theme = baseTheme;
           // Flutter 3.44.9's Windows AccessibilityBridge can access-violate in
           // CreateRemoveReparentedNodesUpdate when overlays/dialogs/snackbars
           // reparent semantics nodes while UIA is active; keep semantics
@@ -348,10 +365,7 @@ class PearMusicApp extends StatelessWidget {
                         Builder(
                           builder: (context) => BeatSparks(
                             enabled: context.select<AppController, bool>(
-                              (c) =>
-                                  c.identity.synthesizerBar &&
-                                  c.identity.beatSparks &&
-                                  !c.identity.reducedEffects,
+                              (c) => c.identity.reactiveDotsEnabled,
                             ),
                             player: context.read<AppController>().player,
                           ),
@@ -390,7 +404,7 @@ class PearMusicErrorWidget extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               const Icon(
-                Icons.warning_amber_rounded,
+                Icons.broken_image_outlined,
                 color: Colors.amber,
                 size: 28,
               ),
@@ -461,7 +475,15 @@ class _PearMusicBootstrapErrorAppState extends State<PearMusicBootstrapErrorApp>
       if (await stateFile.exists()) {
         await stateFile.delete();
       }
-      final prefs = await SharedPreferences.getInstance();
+      final preferences = SharedPreferences.getInstance();
+  if (Platform.isWindows) {
+    try {
+      JustAudioMediaKit.prepareFirstEngine();
+    } catch (error) {
+      debugPrint('[player] Will initialize on demand: $error');
+    }
+  }
+  final prefs = await preferences;
       await prefs.clear();
       await widget.onRetry();
     } catch (e) {
@@ -480,66 +502,35 @@ class _PearMusicBootstrapErrorAppState extends State<PearMusicBootstrapErrorApp>
       title: 'Pear Music Startup Error',
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark(useMaterial3: true),
-      home: Scaffold(
-        body: SafeArea(
-          child: Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(24),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 480),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Icon(
-                      Icons.error_outline_rounded,
-                      size: 56,
-                      color: Colors.orangeAccent,
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      'Unable to Start Pear Music',
-                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.bold,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      _retryError ?? widget.error.toString(),
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        fontSize: 13,
-                        color: Colors.white70,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 24),
-                    if (_isRetrying)
-                      const CircularProgressIndicator()
-                    else ...[
-                      FilledButton.icon(
-                        onPressed: _handleRetry,
-                        icon: const Icon(Icons.refresh_rounded),
-                        label: const Text('Retry Startup'),
-                      ),
-                      const SizedBox(height: 12),
-                      OutlinedButton.icon(
-                        onPressed: _handleResetAndRetry,
-                        icon: const Icon(Icons.cleaning_services_rounded),
-                        label: const Text('Reset Cached State & Retry'),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
+      home: StartupRecovery(error:_retryError??widget.error.toString(),busy:_isRetrying,retry:_handleRetry,reset:_handleResetAndRetry),
     );
   }
 }
 
-/// Shows controller.messages as SnackBars.
+class StartupRecovery extends StatelessWidget {
+  const StartupRecovery({super.key,required this.error, required this.busy,required this.retry,required this.reset});
+  final String error;
+  final bool busy;
+  final VoidCallback retry,reset;
+  @override
+  Widget build(BuildContext context)=>Scaffold(
+    body:ColoredBox(color: const Color(0xff111622),
+      child:SafeArea(child:Center(child:SingleChildScrollView(padding:const EdgeInsets.all(28),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:460),
+        child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
+          const Icon(Icons.restart_alt_rounded,color:Color(0xffffb696),size:58),
+          const SizedBox(height:22),
+          const Text('Unable to Start Pear Music',style:TextStyle(fontSize:28,fontWeight:FontWeight.w700,color:Colors.white,letterSpacing:-.7)),
+          const SizedBox(height:12),
+          SelectableText(error,style:const TextStyle(color:Colors.white70,height:1.45)),
+          const SizedBox(height:26),
+          if(busy)const LinearProgressIndicator() else ...[
+            FilledButton.icon(onPressed:retry,icon:const Icon(Icons.refresh_rounded),label:const Text('Retry Startup'),style:FilledButton.styleFrom(backgroundColor:const Color(0xff70ebc6),foregroundColor:const Color(0xff0d201e),minimumSize:const Size(170,48),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(13)))),
+            const SizedBox(height:12),
+            TextButton.icon(onPressed:reset,icon:const Icon(Icons.cleaning_services_rounded),label:const Text('Reset Cached State & Retry'),style:TextButton.styleFrom(foregroundColor:const Color(0xffffb696))),
+          ]
+        ])))))));
+}
+
 class _MessagesListener extends StatefulWidget {
   final Widget child;
   const _MessagesListener({required this.child});
@@ -559,7 +550,7 @@ class _MessagesListenerState extends State<_MessagesListener> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(message),
+          content: Row(children:[const Icon(Icons.music_note_rounded,color:Color(0xff78e9c4)),const SizedBox(width:12),Expanded(child:Text(message))]),
           behavior: SnackBarBehavior.floating,
         ),
       );

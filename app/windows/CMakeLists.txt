@@ -60,6 +60,14 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# Audio playback uses libmpv without an EGL surface. Load ANGLE only when
+# the registered video plugin makes its first graphics call.
+if(MSVC AND TARGET media_kit_video_plugin)
+  target_link_libraries(media_kit_video_plugin PRIVATE delayimp)
+  target_link_options(media_kit_video_plugin PRIVATE
+    "/DELAYLOAD:libEGL.dll" "/DELAYLOAD:libGLESv2.dll")
+endif()
+
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can

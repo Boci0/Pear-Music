@@ -1,3 +1,5 @@
+import 'player/player_preview.dart';
+import 'local_artwork.dart';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -42,6 +44,9 @@ class PlayerBar extends StatelessWidget {
     );
     if (song == null) return const SizedBox.shrink();
     final player = context.read<PlayerService>();
+    final preview=PlayerPreview.of(context);
+    final error=preview?.error??player.playbackError?.label;
+    final buffering=preview?.buffering==true||player.isBuffering;
     final controller = context.read<AppController>();
     final theme = Theme.of(context);
 
@@ -90,6 +95,9 @@ class PlayerBar extends StatelessWidget {
               onTap: () => _openPlayer(context),
               child: Stack(
                 children: [
+                  Positioned.fill(child:IgnorePointer(child:DecoratedBox(decoration:BoxDecoration(
+                    borderRadius:BorderRadius.circular(15),
+                    gradient:LinearGradient(colors:[control.withValues(alpha:.14),control.withValues(alpha:0)]))))),
                   if (showVisualizer)
                     Positioned.fill(
                       child: IgnorePointer(
@@ -132,10 +140,10 @@ class PlayerBar extends StatelessWidget {
                                   letterSpacing: -0.1,
                                 ),
                               ),
-                              if (player.playbackError != null) ...[
+                              if (error != null) ...[
                                 const SizedBox(height: 2),
                                 Text(
-                                  player.playbackError!.label,
+                                  error,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: theme.textTheme.labelSmall?.copyWith(
@@ -144,7 +152,7 @@ class PlayerBar extends StatelessWidget {
                                   ),
                                 ),
                               ] else if (player.isLive &&
-                                  !player.isBuffering) ...[
+                                  !buffering) ...[
                                 const SizedBox(height: 3),
                                 Row(
                                   mainAxisSize: MainAxisSize.min,
@@ -164,7 +172,7 @@ class PlayerBar extends StatelessWidget {
                                   ],
                                 ),
                               ] else if (player.isLoadingRecommendations ||
-                                  player.isBuffering) ...[
+                                  buffering) ...[
                                 const SizedBox(height: 2),
                                 Text(
                                   player.isLoadingRecommendations
@@ -219,24 +227,24 @@ class PlayerBar extends StatelessWidget {
                         TactileBounce(
                           onTap: () => controller.togglePlayback(),
                           scaleDown: 0.88,
-                          tooltip: player.playbackError != null
+                          tooltip: error != null
                               ? 'Retry'
                               : (player.playing ? 'Pause' : 'Play'),
                           child: SizedBox(
                             width: 38,
                             height: 38,
                             child: Center(
-                              child: player.isBuffering
+                              child: buffering
                                   ? SizedBox(
                                       width: 26,
                                       height: 26,
                                       child: CircularProgressIndicator(
-                                        strokeWidth: 2.5,
+                                        strokeWidth: 3,strokeCap:StrokeCap.round,backgroundColor:Colors.white12,
                                         color: control,
                                       ),
                                     )
                                   : Icon(
-                                      player.playing
+                                      error != null ? Icons.refresh_rounded : player.playing
                                           ? Icons.pause_circle_filled
                                           : Icons.play_circle_filled,
                                       size: 38,
@@ -342,7 +350,7 @@ class PlayerBarThumb extends StatelessWidget {
   Widget _memoryThumb(Uint8List bytes, Widget placeholder) {
     return ClipRRect(
       borderRadius: BorderRadius.circular(PearGlassTokens.r(radius)),
-      child: Image.memory(
+      child: LocalArtwork.memory(
         bytes,
         width: 40,
         height: 40,
@@ -373,15 +381,19 @@ class _ProgressPips extends StatelessWidget {
         final count = box.maxWidth.isFinite
             ? (box.maxWidth / 5).floor().clamp(0, most)
             : most;
-        return _pips(count);
+        return _pips(context, count);
       },
     );
   }
 
-  Widget _pips(int count) {
+  Widget _pips(BuildContext context, int count) {
+    // A covered route stays mounted. Drop its position subscription and
+    // take a fresh snapshot before the first visible frame on return.
+    final visible = count > 0 && TickerMode.valuesOf(context).enabled;
     return RepaintBoundary(
       child: StreamBuilder<Duration>(
-        stream: player.uiPositionStream,
+        key: ValueKey(visible),
+        stream: visible ? player.uiPositionStream : null,
         initialData: player.position ?? Duration.zero,
         builder: (context, snap) {
           final total = (player.duration ?? Duration.zero).inMilliseconds;
