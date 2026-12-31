@@ -512,6 +512,9 @@ class LibraryService extends ChangeNotifier {
   bool _indexDirty = false;
   Completer<void>? _saveIndexCompleter;
 
+  @visibleForTesting
+  Future<void>? get pendingIndexSave => _saveIndexCompleter?.future;
+
   /// Saves the song index. A call made while a save is already running
   /// waits for it and then saves once more, so changes made during the
   /// first write are never dropped.
