@@ -22,6 +22,7 @@ enum SongOption {
   save('Save to library', Icons.download_rounded),
   audio('Download audio', Icons.file_download_outlined),
   video('Download video', Icons.movie_outlined),
+  info('Track info', Icons.info_outline_rounded),
   copy('Copy title', Icons.content_copy_rounded),
   remove('Remove from library', Icons.delete_outline_rounded);
 
@@ -39,6 +40,7 @@ Future<SongOption?> showSongOptions(
   bool downloading = false,
   Offset? anchor,
   bool atPointer = false,
+  bool includeTrackInfo = false,
 }) {
   final controller = context.read<AppController>();
   return showActionPanel<SongOption>(
@@ -51,6 +53,7 @@ Future<SongOption?> showSongOptions(
       result: result,
       desktop: desktop,
       downloading: downloading,
+      includeTrackInfo: includeTrackInfo,
     ),
   );
 }
@@ -62,12 +65,14 @@ class _Options extends StatelessWidget {
     required this.result,
     required this.desktop,
     required this.downloading,
+    required this.includeTrackInfo,
   });
   final AppController controller;
   final Song song;
   final YouTubeSearchResult? result;
   final bool desktop;
   final bool downloading;
+  final bool includeTrackInfo;
 
   @override
   Widget build(BuildContext context) {
@@ -115,6 +120,7 @@ class _Options extends StatelessWidget {
         SongOption.playlist,
         if (online) SongOption.save,
       ],
+      if (includeTrackInfo) SongOption.info,
       SongOption.copy,
       if (!online && !search) SongOption.remove,
     ];

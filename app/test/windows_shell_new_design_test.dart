@@ -187,6 +187,21 @@ void main() {
     });
   });
 
+  testWidgets('More opens song actions directly in the Windows player', (tester) async {
+    await onWindows(tester, const Size(1440, 900), () async {
+      await tester.pumpWidget(await buildShell());
+      await settle(tester);
+      await tester.tap(find.descendant(
+        of: find.byType(NowPlayingPanel),
+        matching: find.byTooltip('More'),
+      ));
+      await settle(tester);
+      expect(find.text('Add to playlist').hitTestable(), findsOneWidget);
+      expect(find.text('Track info').hitTestable(), findsOneWidget);
+      expect(find.byKey(const ValueKey('option_queue')).hitTestable(), findsOneWidget);
+    });
+  });
+
   testWidgets('Home cover options open the song menu', (tester) async {
     await onWindows(tester, const Size(1440, 900), () async {
       await tester.pumpWidget(await buildShell(playing: false));

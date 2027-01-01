@@ -9,6 +9,8 @@ import 'package:peerm_app/services/lyrics_display.dart';
 import 'package:peerm_app/services/lyrics_service.dart';
 import 'package:peerm_app/services/player_service.dart';
 import 'package:peerm_app/widgets/player/lyrics_view.dart';
+import 'package:peerm_app/widgets/player/lyric_sync_sheet.dart';
+import 'package:peerm_app/widgets/player/player_preview.dart';
 
 /// An engine parked at [position_] whose position stream a test drives.
 class _FakePlayer extends AudioPlayer {
@@ -23,8 +25,9 @@ class _FakePlayer extends AudioPlayer {
   @override
   Duration? get duration => const Duration(minutes: 3);
 
+  bool running = false;
   @override
-  bool get playing => false;
+  bool get playing => running;
 
   @override
   Stream<Duration> createPositionStream({
@@ -52,17 +55,12 @@ void main() {
   setUp(() => LyricsService.setLyricsForTesting(song.id, lrc));
   tearDown(LyricsService.clearMemoryCache);
 
-  /// The opacity each piece of [text] is drawn with, in order.
-  List<double> pieceAlphas(WidgetTester tester, String text) {
-    final rich = tester.widget<Text>(find.text(text)).textSpan! as TextSpan;
-    return [for (final s in rich.children!) s.style!.color!.a];
-  }
-
   Future<_FakePlayer> pumpLyrics(
     WidgetTester tester, {
     Duration at = const Duration(seconds: 6, milliseconds: 500),
     double bottomInset = 0,
     bool scrolling = false,
+    bool onBrightArt = false,
   }) async {
     final engine = _FakePlayer()..position_ = at;
     final player = PlayerService(LibraryService(), player: engine);
@@ -78,6 +76,7 @@ void main() {
               size: 320,
               bottomInset: bottomInset,
               scrolling: scrolling,
+              onBrightArt: onBrightArt,
             ),
           ),
         ),
@@ -86,6 +85,62 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     return engine;
+  }
+
+  for (final platform in [TargetPlatform.android, TargetPlatform.windows]) {
+    testWidgets('Lyrics options help and sections on $platform', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = platform == TargetPlatform.android
+          ? const Size(360, 740)
+          : const Size(1280, 800);
+      addTearDown(tester.view.reset);
+      final player = PlayerService(LibraryService(), player: _FakePlayer());
+      await tester.pumpWidget(
+        PlayerPreview(
+          lyrics: true,
+          queue: false,
+          lines: const ['Sample line'],
+          child: MaterialApp(
+            theme: ThemeData.dark().copyWith(platform: platform),
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  onPressed: () =>
+                      showLyricSyncSheet(context, player: player, song: song),
+                  child: const Text('Open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('Whole song'), findsNothing);
+      expect(find.text('Colour'), findsNothing);
+      expect(find.byKey(const ValueKey('help_Colour')), findsNothing);
+      expect(find.text('Text size'), findsOneWidget);
+      final help = find.byKey(const ValueKey('help_Word glow'));
+      await tester.tap(help);
+      await tester.pump();
+      expect(find.textContaining('Words light up'), findsOneWidget);
+      await tester.tap(help);
+      await tester.pump();
+      expect(find.textContaining('Words light up'), findsNothing);
+      await tester.tap(find.text('Timing'));
+      await tester.pumpAndSettle();
+      expect(find.text('Whole song'), findsOneWidget);
+      expect(find.text('Text size'), findsNothing);
+      await tester.tap(find.text('Sources'));
+      await tester.pumpAndSettle();
+      expect(find.text('Report timing'), findsOneWidget);
+      expect(find.byType(TextField), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('lyrics_options_close')));
+      await tester.pumpAndSettle();
+    });
   }
 
   testWidgets('manual browsing can return to the current line', (tester) async {
@@ -264,9 +319,7 @@ void main() {
   testWidgets('with black text the sung words light up in colour', (
     tester,
   ) async {
-    LyricsDisplay.mode.value = LyricsColorMode.dark;
-    addTearDown(() => LyricsDisplay.mode.value = LyricsColorMode.auto);
-    await pumpLyrics(tester);
+    await pumpLyrics(tester, onBrightArt: true);
     final rich =
         tester.widget<Text>(find.text('Line two has words')).textSpan!
             as TextSpan;
@@ -277,23 +330,58 @@ void main() {
     expect(upcoming.shadows, isNull);
   });
 
+  testWidgets(
+    'the audio clock crosses line and word boundaries between stream events',
+    (tester) async {
+      final engine = await pumpLyrics(
+        tester,
+        at: const Duration(milliseconds: 4990),
+      );
+      engine.running = true;
+      engine.position_ = const Duration(milliseconds: 5010);
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.pump(const Duration(milliseconds: 160));
+      String lit() =>
+          ((tester.widget<Text>(find.text('Line two has words')).textSpan!
+                          as TextSpan)
+                      .children!
+                      .first
+                  as TextSpan)
+              .text!;
+      expect(lit(), 'Line two ');
+      engine.position_ = const Duration(seconds: 6);
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(lit(), 'Line two has ');
+      await tester.pump(const Duration(seconds: 2));
+      expect(lit(), 'Line two has ');
+      engine.position_ = const Duration(milliseconds: 5500);
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(lit(), 'Line two ');
+    },
+  );
+
   testWidgets('the words light up as they are sung', (tester) async {
-    await pumpLyrics(tester, at: const Duration(seconds: 6, milliseconds: 150));
-    // At 6.15 s: "two" is sung, "has" has just begun, "words" is still to
-    // come.
-    // The light moves letter by letter, so the letters fade in one after the
-    // other rather than a whole word switching on.
-    final alphas = pieceAlphas(tester, 'Line two has words');
-    expect(alphas.first, closeTo(1, 0.01));
-    expect(alphas.last, closeTo(0.30, 0.01));
-    for (var i = 1; i < alphas.length; i++) {
-      expect(alphas[i], lessThanOrEqualTo(alphas[i - 1] + 1e-9));
-    }
-    expect(
-      alphas.where((a) => a > 0.31 && a < 0.999),
-      isNotEmpty,
-      reason: 'a letter is part way lit',
+    final engine = await pumpLyrics(
+      tester,
+      at: const Duration(milliseconds: 5999),
     );
+    String lit() =>
+        ((tester.widget<Text>(find.text('Line two has words')).textSpan!
+                        as TextSpan)
+                    .children!
+                    .first
+                as TextSpan)
+            .text!;
+    expect(lit(), 'Line two ');
+    engine.position_ = const Duration(seconds: 6);
+    engine.positions.add(engine.position_);
+    await tester.pump();
+    await tester.pump();
+    expect(lit(), 'Line two has ');
+    LyricsDisplay.glowDelayMs.value = 100;
+    addTearDown(() => LyricsDisplay.glowDelayMs.value = 0);
+    await tester.pump();
+    expect(lit(), 'Line two ');
   });
 
   testWidgets(

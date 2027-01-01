@@ -76,7 +76,9 @@ class StreamQualityInfoDialog extends StatelessWidget {
             context.select<PlayerService, bool>((p) => p.isLive));
     final path =
         (!opening && !live ? loaded : null) ??
-        (stream ? null : player.library.songFile(song).path);
+        (stream || !player.library.hasSongFile(song)
+            ? null
+            : player.library.songFile(song).path);
     return _TrackDetails(
       key: ValueKey((song.id, path, opening, live)),
       song: song,

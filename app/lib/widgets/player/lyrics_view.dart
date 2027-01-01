@@ -7,10 +7,10 @@ import 'package:flutter/scheduler.dart';
 import '../../models/song.dart';
 import '../../services/artwork_palette.dart';
 import '../../services/lyrics_display.dart';
-import '../../services/loudness_service.dart';
 import '../../services/lyrics_service.dart';
 import '../../services/player_service.dart';
 import 'lyric_sync_sheet.dart';
+import 'lyric_highlight.dart';
 import 'player_preview.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 
@@ -23,6 +23,7 @@ class LyricsView extends StatefulWidget {
   final Color? accent;
   final double size;
   final bool isVisible;
+  final bool onBrightArt;
 
   /// Space kept free at the bottom of the card (the visualizer's bars); the
   /// line is centred in what is left above it.
@@ -39,6 +40,7 @@ class LyricsView extends StatefulWidget {
     this.accent,
     required this.size,
     this.isVisible = true,
+    this.onBrightArt = false,
     this.bottomInset = 0,
     this.scrolling = false,
   });
@@ -65,17 +67,8 @@ class _LyricsViewState extends State<LyricsView>
   /// current so flipping back shows the right lyrics without a reload.
   bool _lyricsRequested = false;
 
-  /// The song position, advanced every frame between the player's position
-  /// updates (4 a second) so the glow moves smoothly through the line.
-  final ValueNotifier<Duration> _sweepPosition = ValueNotifier(Duration.zero);
+  final _highlight = LyricHighlight();
   late final Ticker _sweepTicker;
-  Duration _anchorPosition = Duration.zero;
-  final Stopwatch _sinceAnchor = Stopwatch();
-  int _spansIndex = -1;
-  List<LyricSpan> _spans = const [];
-
-  /// [_spans] cut into letters, each with the moment it is sung.
-  List<({String text, Duration at})> _glyphs = const [];
   bool _isForeground = true;
 
   /// The page this view sits on is sliding away. The per-frame sweep and the
@@ -107,15 +100,13 @@ class _LyricsViewState extends State<LyricsView>
     WidgetsBinding.instance.addObserver(this);
     _sweepTicker = createTicker(_onSweepTick);
     widget.player.scrubbingPositionNotifier.addListener(_onScrubbingChanged);
-    ArtworkPalette.paletteNotifier.addListener(_onPaletteUpdated);
-    LyricsDisplay.mode.addListener(_onPaletteUpdated);
-    LyricsDisplay.wordGlow.addListener(_onPaletteUpdated);
-    LyricsDisplay.glowDelayMs.addListener(_onPaletteUpdated);
-    LyricsDisplay.textScale.addListener(_onPaletteUpdated);
+    LyricsDisplay.wordGlow.addListener(_onDisplayUpdated);
+    LyricsDisplay.glowDelayMs.addListener(_onDisplayUpdated);
+    LyricsDisplay.textScale.addListener(_onDisplayUpdated);
     _ensureLyricsLoaded();
   }
 
-  void _onPaletteUpdated() {
+  void _onDisplayUpdated() {
     if (mounted) setState(() {});
   }
 
@@ -243,46 +234,21 @@ class _LyricsViewState extends State<LyricsView>
   TextDirection? _fitCacheDir;
   double? _fitCacheResult;
 
-  /// Takes a fresh position from the player as the point the sweep runs on
-  /// from.
-  void _anchorAt(Duration position) {
-    _anchorPosition = position;
-    _lastSweepEmit = Duration.zero;
-    _sinceAnchor
-      ..reset()
-      ..start();
-    _sweepPosition.value = position;
-  }
-
   void _onSweepTick(Duration elapsed) {
-    final scrub = widget.player.scrubbingPosition;
-    if (scrub != null) {
-      _sweepPosition.value = scrub;
+    if (!widget.player.playing || widget.player.scrubbingPosition != null) {
       return;
     }
-    if (!widget.player.playing) {
-      // Hold still while paused, and restart the clock from here so resuming
-      // does not first leap ahead by the time spent paused.
-      _anchorPosition = _sweepPosition.value;
-      _sinceAnchor.reset();
-      return;
-    }
-    // Cap sweep redraws to ~60 Hz so 120-144 Hz panels do not redo text
-    // layout twice per human-visible frame.
+    // Sample at most once every 16 ms on high refresh rate displays.
     if (elapsed != Duration.zero &&
         _lastSweepEmit != Duration.zero &&
         elapsed - _lastSweepEmit < const Duration(milliseconds: 16)) {
       return;
     }
     _lastSweepEmit = elapsed;
-    // Never run more than a moment past the last real position, so a stall
-    // (buffering) does not let the glow race ahead of the singer.
-    final elapsedSinceAnchor = _sinceAnchor.elapsed * widget.player.speed;
-    _sweepPosition.value =
-        _anchorPosition +
-        (elapsedSinceAnchor > const Duration(milliseconds: 600)
-            ? const Duration(milliseconds: 600)
-            : elapsedSinceAnchor);
+    // just_audio interpolates its position at the current speed and freezes
+    // during buffering. Check line boundaries here too between stream events.
+    final position = widget.player.position;
+    if (position != null) _onPositionUpdate(position);
   }
 
   /// [style] with its font made smaller (down to 60%) until [text] fits
@@ -338,9 +304,6 @@ class _LyricsViewState extends State<LyricsView>
   /// of the line stands out on any cover.
   static const double _waitingAlpha = 0.30;
 
-  /// How long a letter takes to go from waiting to fully lit.
-  static const int _glowRampMicros = 150000;
-
   /// The colour sung words take in dark-text mode: a very dark shade of the
   /// song accent when it has real colour, otherwise plain [ink]. A pale or
   /// grey accent darkened only a little ends up the same grey as the words
@@ -359,14 +322,12 @@ class _LyricsViewState extends State<LyricsView>
     WidgetsBinding.instance.removeObserver(this);
     _routeAnimation?.removeStatusListener(_onRouteStatus);
     widget.player.scrubbingPositionNotifier.removeListener(_onScrubbingChanged);
-    ArtworkPalette.paletteNotifier.removeListener(_onPaletteUpdated);
-    LyricsDisplay.mode.removeListener(_onPaletteUpdated);
-    LyricsDisplay.wordGlow.removeListener(_onPaletteUpdated);
-    LyricsDisplay.glowDelayMs.removeListener(_onPaletteUpdated);
-    LyricsDisplay.textScale.removeListener(_onPaletteUpdated);
+    LyricsDisplay.wordGlow.removeListener(_onDisplayUpdated);
+    LyricsDisplay.glowDelayMs.removeListener(_onDisplayUpdated);
+    LyricsDisplay.textScale.removeListener(_onDisplayUpdated);
     _positionSub?.cancel();
     _sweepTicker.dispose();
-    _sweepPosition.dispose();
+    _highlight.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -391,7 +352,6 @@ class _LyricsViewState extends State<LyricsView>
       _activeIndex = -1;
       _previousActiveIndex = -1;
       _scrolledIndex = -1;
-      _spansIndex = -1;
       _sweeping = false;
     });
     _positionSub?.cancel();
@@ -442,7 +402,6 @@ class _LyricsViewState extends State<LyricsView>
     if (upgraded == null || !mounted || widget.song.id != songId) return;
     setState(() {
       _lyrics = upgraded;
-      _spansIndex = -1;
     });
     _snapToCurrentPosition();
   }
@@ -450,7 +409,6 @@ class _LyricsViewState extends State<LyricsView>
   void _snapToCurrentPosition() {
     if (_sample || _lyrics.isEmpty) return;
     final currentPos = widget.player.position ?? Duration.zero;
-    _anchorAt(currentPos);
     final index = LyricsService.findActiveIndex(_lyrics, currentPos);
     if (index >= 0 && mounted) {
       setState(() {
@@ -484,8 +442,10 @@ class _LyricsViewState extends State<LyricsView>
     // Suppress background audio playback ticks while user is actively dragging the slider
     if (!isScrubbing && widget.player.scrubbingPosition != null) return;
 
-    _anchorAt(position);
     final newIndex = LyricsService.findActiveIndex(_lyrics, position);
+    if (_sweeping && newIndex == _activeIndex) {
+      _highlight.update(_lyrics, newIndex, position, widget.song);
+    }
     if (newIndex != _activeIndex) {
       setState(() {
         _previousActiveIndex = _activeIndex;
@@ -499,16 +459,7 @@ class _LyricsViewState extends State<LyricsView>
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final glowColor = widget.accent ?? scheme.primary;
-    // Dark text wins earlier for lyrics readability: saturated bright covers
-    // (red, pink, orange) read poorly with white text even though the
-    // decorative tinting heuristic calls them dark. The heuristic is only a
-    // guess, so the Lyrics Options sheet lets the user force the text colour.
-    final isLight =
-        !widget.scrolling &&
-        LyricsDisplay.resolveDarkText(
-          mode: LyricsDisplay.mode.value,
-          artworkPrefersDarkText: ArtworkPalette.prefersDarkText(widget.song),
-        );
+    final isLight = !widget.scrolling && widget.onBrightArt;
 
     if (_isLoading) {
       return Center(
@@ -656,7 +607,7 @@ class _LyricsViewState extends State<LyricsView>
           ),
         ];
 
-  /// The sung line's text: lit letter by letter when it has timing and Word
+  /// The sung line's text: lit word by word when it has timing and Word
   /// Glow is on, otherwise lit as a whole. Also keeps the per-frame clock
   /// running only while a line is sweeping.
   Widget Function(TextStyle?) _activeLine({
@@ -677,17 +628,17 @@ class _LyricsViewState extends State<LyricsView>
         active.timed &&
         active.text.isNotEmpty &&
         LyricsDisplay.wordGlow.value != WordGlowMode.off;
-    if (canSweep && _spansIndex != lineIndex) {
-      _spansIndex = lineIndex;
-      _spans = LyricsService.spansFor(
+    if (canSweep) {
+      _highlight.update(
         _lyrics,
         lineIndex,
-        onsets: LoudnessService.onsetsFor(widget.song),
+        widget.player.scrubbingPosition ??
+            widget.player.position ??
+            Duration.zero,
+        widget.song,
+        notify: false,
       );
-      _glyphs = LyricsService.glyphTimes(_spans);
     }
-    final glyphs = _glyphs;
-    final glowDelay = Duration(milliseconds: LyricsDisplay.glowDelayMs.value);
     if (_sweeping != canSweep) {
       _sweeping = canSweep;
       _syncSweepTicker();
@@ -701,77 +652,24 @@ class _LyricsViewState extends State<LyricsView>
           style: style?.copyWith(shadows: glow(1)),
         );
       }
-      // Each letter brightens smoothly over a moment once it is sung, so the
-      // light travels through the line like a soft wave instead of switching
-      // a whole word on at once; letters not yet sung wait dimmed.
-      // Coalesce contiguous fully-lit and waiting glyphs into shared spans so
-      // only the 1-3 letters currently ramping allocate per-frame styles.
-      final waitingColor = textColor.withValues(alpha: _waitingAlpha);
-      final litStyle = TextStyle(color: sungColor, shadows: glow(1.0));
-      final waitingStyle = TextStyle(color: waitingColor);
-      // Its own layer: the per-frame glow repaints only the line, not the page.
       return RepaintBoundary(
-        child: ValueListenableBuilder<Duration>(
-          valueListenable: _sweepPosition,
-          builder: (context, position, _) {
-            final spans = <TextSpan>[];
-            final adjustedMicros = (position - glowDelay).inMicroseconds;
-            StringBuffer? runBuf;
-            int runKind = 0; // 1 = lit, -1 = waiting
-
-            void flushRun() {
-              if (runBuf == null) return;
-              spans.add(
-                TextSpan(
-                  text: runBuf.toString(),
-                  style: runKind == 1 ? litStyle : waitingStyle,
-                ),
-              );
-              runBuf = null;
-              runKind = 0;
-            }
-
-            for (final glyph in glyphs) {
-              final delta = adjustedMicros - glyph.at.inMicroseconds;
-              if (delta >= _glowRampMicros) {
-                if (runKind != 1) {
-                  flushRun();
-                  runKind = 1;
-                  runBuf = StringBuffer(glyph.text);
-                } else {
-                  runBuf!.write(glyph.text);
-                }
-              } else if (delta <= 0) {
-                if (runKind != -1) {
-                  flushRun();
-                  runKind = -1;
-                  runBuf = StringBuffer(glyph.text);
-                } else {
-                  runBuf!.write(glyph.text);
-                }
-              } else {
-                flushRun();
-                final t = delta / _glowRampMicros;
-                final p = t * t * (3 - 2 * t);
-                spans.add(
-                  TextSpan(
-                    text: glyph.text,
-                    style: TextStyle(
-                      color: Color.lerp(waitingColor, sungColor, p),
-                      shadows: glow(p),
+        child: ListenableBuilder(
+          listenable: _highlight,
+          builder: (context, _) => Text.rich(
+            lineIndex != _activeIndex
+                ? TextSpan(
+                    text: text,
+                    style: TextStyle(color: sungColor),
+                  )
+                : _highlight.text(
+                    TextStyle(color: sungColor, shadows: glow(1)),
+                    TextStyle(
+                      color: textColor.withValues(alpha: _waitingAlpha),
                     ),
                   ),
-                );
-              }
-            }
-            flushRun();
-
-            return Text.rich(
-              TextSpan(children: spans),
-              textAlign: align,
-              style: style,
-            );
-          },
+            textAlign: align,
+            style: style,
+          ),
         ),
       );
     };
@@ -1097,7 +995,7 @@ class _LyricsViewState extends State<LyricsView>
             duration: isScrubbing
                 ? Duration.zero
                 : const Duration(milliseconds: 140),
-            switchInCurve: const Interval(0.35, 1.0, curve: Curves.easeOutQuad),
+            switchInCurve: Curves.easeOutQuad,
             switchOutCurve: const Interval(0.65, 1.0, curve: Curves.easeInQuad),
             layoutBuilder:
                 (Widget? currentChild, List<Widget> previousChildren) {

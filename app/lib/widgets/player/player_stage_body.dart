@@ -14,11 +14,7 @@ import '../../services/player_service.dart';
 import '../../services/screen_awake.dart';
 import '../../services/video_service.dart';
 import '../../theme/glass.dart';
-import '../action_panel.dart';
 import '../pear_popup.dart';
-import '../playlist_artwork.dart';
-import '../pear_sheet.dart';
-import 'playback_tool.dart';
 import '../song_tile.dart';
 import '../tactile_button.dart';
 import 'equalizer_dialog.dart';
@@ -804,36 +800,36 @@ class _SleepToolButtonState extends State<_SleepToolButton> {
   }
 }
 
-/// The player's more menu: the song's options (add to a playlist, play
-/// next, radio, save) and the track info.
+/// Opens the current song's actions directly from the player.
 class PlayerMoreButton extends StatelessWidget {
   final Song song;
   const PlayerMoreButton({super.key, required this.song});
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox.square(dimension:40,child:IconButton(padding:EdgeInsets.zero,tooltip:'More',icon:const Icon(Icons.more_vert_rounded),onPressed:() async {
-      final result=await showPlayerMore(context,song,anchor:popupAnchorBelowRight(context));
-      if(!context.mounted)return;
-      if(result=='info')StreamQualityInfoDialog.show(context);
-      if(result=='options')SongTile.showMenuFor(context,song);
-    }));
+    return SizedBox.square(
+      dimension: 40,
+      child: IconButton(
+        padding: EdgeInsets.zero,
+        tooltip: 'More',
+        icon: const Icon(Icons.more_vert_rounded),
+        onPressed: () => showPlayerMore(
+          context,
+          song,
+          anchor: popupAnchorBelowRight(context),
+        ),
+      ),
+    );
   }
 }
 
-Future<String?> showPlayerMore(BuildContext context,Song song,{Offset? anchor}) {
-  final player=context.read<PlayerService>();
-  return showActionPanel<String>(context,width:360,anchoredWidth:332,anchor:anchor,builder:(desktop)=>Builder(builder:(c)=>Material(
-    color:const Color(0xff131c24),clipBehavior:Clip.antiAlias,borderRadius:BorderRadius.vertical(top:const Radius.circular(20),bottom:Radius.circular(desktop?20:0)),
-    child:SafeArea(top:false,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
-      Stack(children:[Positioned.fill(child:ToolDots(player)),Padding(padding:const EdgeInsets.fromLTRB(20,20,10,14),child:Row(children:[
-        PlaylistArtwork(firstSong:song,size:50),const SizedBox(width:14),Expanded(child:Text(song.title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:18,fontWeight:FontWeight.bold,color:Colors.white))),const ToolClose()
-      ]))]),
-      PearSheetRow(label:'Song options',icon:Icons.queue_music_rounded,onTap:()=>Navigator.pop(c,'options')),
-      PearSheetRow(label:'Track info',icon:Icons.info_outline_rounded,onTap:()=>Navigator.pop(c,'info')),
-      const SizedBox(height:12)
-    ]))))));
-}
+Future<void> showPlayerMore(BuildContext context, Song song, {Offset? anchor}) =>
+    SongTile.showMenuFor(
+      context,
+      song,
+      anchor: anchor,
+      onTrackInfo: () => StreamQualityInfoDialog.show(context),
+    );
 
 /// The full-height lyrics in the player: a rounded panel with every line,
 /// following the song, and the Lyrics Options button in its corner.

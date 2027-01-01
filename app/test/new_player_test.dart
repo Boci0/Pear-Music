@@ -121,8 +121,16 @@ void main() {
 
     // The more menu holds the song's options and the track info.
     await tester.tap(find.byTooltip('More'));
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('Song options'), findsOneWidget);
+    expect(find.text('Song options'), findsNothing);
+    expect(find.byKey(const ValueKey('option_next')), findsOneWidget);
+    expect(find.byKey(const ValueKey('option_queue')), findsOneWidget);
+    expect(find.text('Add to playlist'), findsOneWidget);
+    await tester.tap(find.text('Track info'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byKey(const ValueKey('song_options_panel')), findsNothing);
     expect(find.text('Track info'), findsOneWidget);
   });
 

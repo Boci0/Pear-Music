@@ -121,7 +121,8 @@ class _YouTubeSongTileState extends State<YouTubeSongTile> {
       return;
     }
     switch (selected) {
-      case SongOption.radio ||
+      case SongOption.info ||
+          SongOption.radio ||
           SongOption.save ||
           SongOption.playlist ||
           SongOption.remove:

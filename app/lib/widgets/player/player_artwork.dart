@@ -101,7 +101,6 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
     PlayerArtwork.showLyricsNotifier.addListener(_onLyricsVisibilityChanged);
     ArtworkPalette.paletteNotifier.addListener(_onPaletteUpdated);
     // The visualizer follows the lyrics text colour setting.
-    LyricsDisplay.mode.addListener(_onPaletteUpdated);
     LyricsDisplay.keepScreenOn.addListener(_updateScreenAwake);
   }
 
@@ -143,7 +142,6 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
   void dispose() {
     PlayerArtwork.showLyricsNotifier.removeListener(_onLyricsVisibilityChanged);
     ArtworkPalette.paletteNotifier.removeListener(_onPaletteUpdated);
-    LyricsDisplay.mode.removeListener(_onPaletteUpdated);
     LyricsDisplay.keepScreenOn.removeListener(_updateScreenAwake);
     ScreenAwake.hold(this, false);
     _lyricsAnimController.dispose();
@@ -160,13 +158,7 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
     final artwork = widget.artwork;
     final baseShadowColor = (widget.accent ?? scheme.primary);
     final isAccentDark = ThemeData.estimateBrightnessForColor(baseShadowColor) == Brightness.dark;
-    final isLight = ArtworkPalette.prefersDarkText(song);
-    // The colour the lyrics text actually uses (the Lyrics text colour
-    // setting can override the cover's guess) also guides the backdrop and visualizer.
-    final darkText = LyricsDisplay.resolveDarkText(
-      mode: LyricsDisplay.mode.value,
-      artworkPrefersDarkText: isLight,
-    );
+    final darkText = ArtworkPalette.prefersDarkText(song);
     final useSynthesizer = context.select<AppController?, bool>(
       (c) => (c?.identity.synthesizerBar ?? false) && !(c?.identity.reducedEffects ?? false),
     );
@@ -489,6 +481,7 @@ class _PlayerArtworkState extends State<PlayerArtwork> with SingleTickerProvider
                               accent: widget.accent,
                               size: size,
                               isVisible: isLyricsFullyOpen,
+                              onBrightArt: darkText,
                             ),
                           ),
                         ),

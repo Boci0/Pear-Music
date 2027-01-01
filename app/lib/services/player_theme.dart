@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 
 import '../theme/glass.dart';
@@ -63,6 +64,11 @@ class PlayerTheme extends ChangeNotifier {
 
     return ThemeData(
       useMaterial3: true,
+      // Keep press, hover and focus fills without an expanding tap wave.
+      splashFactory: switch (defaultTargetPlatform) {
+        TargetPlatform.android || TargetPlatform.windows => NoSplash.splashFactory,
+        _ => null,
+      },
       // Hover and press fills: plain enough to stay calm, strong enough that
       // every click visibly lands.
       hoverColor: scheme.primary.withValues(alpha: 0.08),

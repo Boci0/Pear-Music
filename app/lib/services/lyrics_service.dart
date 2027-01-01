@@ -834,7 +834,7 @@ class LyricsService {
   /// Written into saved lyrics once NetEase has been asked for word timing,
   /// so it is asked only once per song. (Also set on lyrics picked by hand,
   /// which are never replaced.)
-  static const String wordTimingCheckedMark = '[pear:word-timing-checked]';
+  static const String wordTimingCheckedMark = '[pear:word-timing-checked-v2]';
   /// Written when word timing was borrowed from NetEase onto lyrics picked
   /// by hand, so the timing report can say so.
   static const String timingBorrowedMark = '[pear:timing-borrowed]';
@@ -996,22 +996,46 @@ class LyricsService {
       return netease == null ? null : parsed;
     }
     if (raw == null ||
+        sourceOf(raw) == 'lrclib-manual' ||
         raw.contains(wordTimingCheckedMark) ||
         hasWordTiming(raw)) {
       return null;
     }
-    final netease = await NeteaseLyrics.fetch(
-      song,
-      duration: duration,
-      wordTimingOnly: true,
-    );
-    final updated = netease == null
+    final merged = await _mergeWordTiming(song, duration, raw);
+    // A source selection or timing edit may have finished during the lookup.
+    if (await getRawLrc(song, localAudioPath: localAudioPath) != raw) return null;
+    final updated = merged == null
         ? '$raw\n$wordTimingCheckedMark'
-        : '${netease.lrc}\n$wordTimingCheckedMark\n${sourceMark('netease')}\n$spacingCheckedMark';
+        : '$merged\n$wordTimingCheckedMark\n$timingBorrowedMark\n$spacingCheckedMark';
     final parsed = parseLrc(updated);
     _setMemoryCache(song.id, parsed, rawContent: updated);
     await _saveToDiskCache(song.id, updated);
-    return netease == null ? null : parsed;
+    return merged == null ? null : parsed;
+  }
+
+  // A timed release can still be a different cut. Try the next match
+  // before giving up, and keep only the merge that passed the line checks.
+  static Future<String?> _mergeWordTiming(
+    Song song, Duration duration, String raw,
+  ) async {
+    final testFetch = neteaseWordTimingForTesting;
+    if (testFetch != null) {
+      final result = await testFetch(song, duration: duration);
+      return result != null && result.hasWordTiming
+          ? LyricTimingBorrow.merge(raw, result.lrc)
+          : null;
+    }
+    String? merged;
+    await NeteaseLyrics.fetch(
+      song,
+      duration: duration,
+      wordTimingOnly: true,
+      acceptsTiming: (lrc) {
+        merged = LyricTimingBorrow.merge(raw, lrc);
+        return merged != null;
+      },
+    );
+    return merged;
   }
 
   @visibleForTesting
@@ -1030,13 +1054,11 @@ class LyricsService {
     if (duration == null || duration.inSeconds <= 0) return null;
     final raw = await getRawLrc(song, localAudioPath: localAudioPath);
     if (raw == null || hasWordTiming(raw)) return null;
-    final fetch = neteaseWordTimingForTesting ??
-        (Song s, {Duration? duration}) =>
-            NeteaseLyrics.fetch(s, duration: duration, wordTimingOnly: true);
-    final netease = await fetch(song, duration: duration);
-    if (netease == null || !netease.hasWordTiming) return null;
-    final merged = LyricTimingBorrow.merge(raw, netease.lrc);
-    if (merged == null) return null;
+    final merged = await _mergeWordTiming(song, duration, raw);
+    if (merged == null ||
+        await getRawLrc(song, localAudioPath: localAudioPath) != raw) {
+      return null;
+    }
 
     final content = StringBuffer(merged);
     if (!merged.contains(wordTimingCheckedMark)) {

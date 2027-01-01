@@ -26,6 +26,19 @@ class NeteaseLyrics {
         connectionTimeout: const Duration(seconds: 8),
       );
 
+  /// A translated title in brackets can hide the original release.
+  /// Keep the complete title for scoring, even when searching by its prefix.
+  @visibleForTesting
+  static Set<String> searchTitles(String title) {
+    final first = title.split(' - ').first.trim();
+    final bare = first.split(RegExp(r'[（(]')).first.trim();
+    return {
+      if (title.isNotEmpty) title,
+      if (first.isNotEmpty) first,
+      if (bare.runes.length >= 3) bare,
+    };
+  }
+
   /// Lyrics for [song] as LRC text (enhanced with word tags when NetEase has
   /// word timing that fits [duration]), or null. With [wordTimingOnly] a
   /// match without usable word timing also returns null.
@@ -33,51 +46,85 @@ class NeteaseLyrics {
     Song song, {
     Duration? duration,
     bool wordTimingOnly = false,
+    bool Function(String lrc)? acceptsTiming,
   }) async {
     try {
       final title = LyricsService.cleanTrackTitle(song.title);
-      final queries = <String>{title};
-      // Titles are often "Title - Artist" or "Title - English title - Artist";
-      // the first part alone usually finds the original release.
-      if (title.contains(' - ')) queries.add(title.split(' - ').first.trim());
-
       final found = <NeteaseSong>[];
-      for (final q in queries) {
-        if (q.isEmpty) continue;
+      for (final q in searchTitles(title)) {
         found.addAll(await _search(q));
+      }
+      if (wordTimingOnly) {
+        if (duration == null) return null;
+        return await findWordTiming(
+          found, title, duration, (pick) => _lyricsFor(pick, duration, true),
+          acceptsTiming: acceptsTiming,
+        );
       }
       final pick = pickSong(found, title, duration: duration);
       if (pick == null) return null;
-
-      final lyric = await _getJson(
-        Uri.https('music.163.com', '/api/song/lyric', {
-          'id': '${pick.id}',
-          'lv': '1',
-          'yv': '1',
-          'tv': '-1',
-        }),
-      );
-      if (lyric is! Map) return null;
-      final yrc = (lyric['yrc'] as Map?)?['lyric'] as String?;
-      final lrc = (lyric['lrc'] as Map?)?['lyric'] as String?;
-
-      final lengthFits = duration != null &&
-          (pick.duration - duration).abs() <= wordTimingTolerance;
-      if (yrc != null && yrc.trim().isNotEmpty && lengthFits) {
-        final converted = yrcToEnhancedLrc(yrc, plainLrc: lrc);
-        if (converted.isNotEmpty) {
-          return NeteaseResult(converted, hasWordTiming: true);
-        }
-      }
-      if (wordTimingOnly) return null;
-      if (lrc != null && lrc.trim().isNotEmpty) {
-        final cleaned = dropCredits(lrc);
-        if (cleaned.trim().isNotEmpty) {
-          return NeteaseResult(cleaned, hasWordTiming: false);
-        }
-      }
+      return await _lyricsFor(pick, duration, false);
     } catch (e) {
       debugPrint('[NeteaseLyrics] lookup failed: $e');
+    }
+    return null;
+  }
+
+  /// Duplicate releases can carry different lyrics. Keep the original
+  /// confidence checks and only try distinct recordings within tolerance.
+  @visibleForTesting
+  static Future<NeteaseResult?> findWordTiming(
+    List<NeteaseSong> found,
+    String title,
+    Duration duration,
+    Future<NeteaseResult?> Function(NeteaseSong) load, {
+    bool Function(String lrc)? acceptsTiming,
+  }) async {
+    final remaining = found.where((song) =>
+        (song.duration - duration).abs() <= wordTimingTolerance).toList();
+    for (var attempt = 0; attempt < 3; attempt++) {
+      final pick = pickSong(remaining, title, duration: duration);
+      if (pick == null) break;
+      remaining.removeWhere((song) => song.id == pick.id);
+      final result = await load(pick).timeout(const Duration(seconds: 4));
+      if (result != null &&
+          result.hasWordTiming &&
+          (acceptsTiming == null || acceptsTiming(result.lrc))) {
+        return result;
+      }
+    }
+    return null;
+  }
+
+  static Future<NeteaseResult?> _lyricsFor(
+    NeteaseSong pick, Duration? duration, bool wordTimingOnly,
+  ) async {
+    final lyric = await _getJson(
+      Uri.https('music.163.com', '/api/song/lyric', {
+        'id': '${pick.id}',
+        'lv': '1',
+        'yv': '1',
+        'tv': '-1',
+      }),
+    );
+    if (lyric is! Map) return null;
+    final yrc = (lyric['yrc'] as Map?)?['lyric'] as String?;
+    final lrc = (lyric['lrc'] as Map?)?['lyric'] as String?;
+
+    final lengthFits = duration != null &&
+        (pick.duration - duration).abs() <= wordTimingTolerance;
+    if (yrc != null && yrc.trim().isNotEmpty && lengthFits) {
+      final converted = yrcToEnhancedLrc(yrc, plainLrc: lrc);
+      if (converted.isNotEmpty) {
+        return NeteaseResult(converted, hasWordTiming: true);
+      }
+    }
+    if (wordTimingOnly) return null;
+    if (lrc != null && lrc.trim().isNotEmpty) {
+      final cleaned = dropCredits(lrc);
+      if (cleaned.trim().isNotEmpty) {
+        return NeteaseResult(cleaned, hasWordTiming: false);
+      }
     }
     return null;
   }

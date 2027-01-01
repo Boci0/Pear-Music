@@ -14,6 +14,7 @@ import '../../services/player_service.dart';
 import '../action_panel.dart';
 import '../../services/artwork_palette.dart';
 import 'player_preview.dart';
+import 'lyric_highlight.dart';
 import 'playback_tool.dart';
 import '../playlist_artwork.dart';
 
@@ -66,7 +67,8 @@ class _LyricSyncSheetContentState extends State<_LyricSyncSheetContent> {
   bool _isSearching = false;
   List<LrcCandidate> _candidates = const [];
   bool _hasSearched = false;
-  late bool _isSearchExpanded;
+  late int _page;
+  String? _help;
 
   String? _localAudioPath;
   String? _currentRawLrc;
@@ -85,7 +87,7 @@ class _LyricSyncSheetContentState extends State<_LyricSyncSheetContent> {
   @override
   void initState() {
     super.initState();
-    _isSearchExpanded = widget.initialSearchOpen;
+    _page = widget.initialSearchOpen ? 2 : 0;
     final library = widget.player.library;
     if (library.hasSongFile(widget.song)) {
       _localAudioPath = library.songFile(widget.song).path;
@@ -146,26 +148,35 @@ class _LyricSyncSheetContentState extends State<_LyricSyncSheetContent> {
       _currentOffsetMs = newOffset;
     });
     if (_preview) return;
-    await LyricsService.setOffset(
+    final lines = await LyricsService.setOffset(
       widget.song,
       newOffset,
       localAudioPath: _localAudioPath,
     );
+    if (mounted && newOffset == _currentOffsetMs && lines.isNotEmpty) {
+      // A global shift preserves line order. Keep the selected occurrence
+      // even when the same text appears in several choruses.
+      final selected = _nudgeTarget == null
+          ? -1
+          : _lines.indexOf(_nudgeTarget!);
+      setState(() {
+        _loadedOffset = newOffset;
+        _lines = lines;
+        _nudgeTarget = selected < 0 || selected >= lines.length
+            ? null
+            : lines[selected];
+        if (_currentRawLrc != null) {
+          _currentRawLrc = LyricsService.applyOffsetTag(
+            _currentRawLrc!,
+            newOffset,
+          );
+        }
+      });
+    }
     widget.onLyricsUpdated?.call();
   }
 
-  Future<void> _resetOffset() async {
-    setState(() {
-      _currentOffsetMs = 0;
-    });
-    if (_preview) return;
-    await LyricsService.setOffset(
-      widget.song,
-      0,
-      localAudioPath: _localAudioPath,
-    );
-    widget.onLyricsUpdated?.call();
-  }
+  Future<void> _resetOffset() => _adjustOffset(-_currentOffsetMs);
 
   /// Copies what is needed to diagnose a lyric timing report (never the
   /// lyric text itself).
@@ -251,6 +262,7 @@ class _LyricSyncSheetContentState extends State<_LyricSyncSheetContent> {
     }
     setState(() {
       _lines = lines;
+      _loadedOffset = _currentOffsetMs;
       _nudgeTarget = playing;
       _nudgedMs = 0;
     });
@@ -342,20 +354,6 @@ class _LyricSyncSheetContentState extends State<_LyricSyncSheetContent> {
     );
   }
 
-  /// A section heading in spaced capitals, like the rest of the app's labels.
-  Widget _sectionTitle(String title, ColorScheme scheme) => Padding(
-    padding: const EdgeInsets.only(bottom: 4),
-    child: Text(
-      title,
-      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-        fontSize: 10.5,
-        fontWeight: FontWeight.w700,
-        letterSpacing: 1.6,
-        color: scheme.primary,
-      ),
-    ),
-  );
-
   TextStyle? _rowLabel(ColorScheme scheme) =>
       Theme.of(context).textTheme.bodyMedium?.copyWith(
         fontSize: 14,
@@ -363,34 +361,49 @@ class _LyricSyncSheetContentState extends State<_LyricSyncSheetContent> {
         color: scheme.onSurface,
       );
 
-  /// One setting: its name (hover or long-press it for the explanation) on
-  /// the left, its control on the right.
   Widget _settingRow(String label, String help, Widget control) {
     final scheme = Theme.of(context).colorScheme;
+    final open = _help == label;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Tooltip(
-            message: help,
-            preferBelow: false,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(label, style: _rowLabel(scheme)),
-                const SizedBox(width: 4),
-                Icon(
-                  Icons.info_outline_rounded,
-                  size: 13,
-                  color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(label, style: _rowLabel(scheme)),
+                  IconButton(
+                    key: ValueKey('help_$label'),
+                    tooltip: open ? 'Hide help for $label' : 'About $label',
+                    onPressed: () =>
+                        setState(() => _help = open ? null : label),
+                    icon: Icon(
+                      open ? Icons.info_rounded : Icons.info_outline_rounded,
+                      size: 18,
+                      color: open ? scheme.primary : scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+              control,
+            ],
+          ),
+          if (open)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                help,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  height: 1.4,
                 ),
-              ],
+              ),
             ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Align(alignment: Alignment.centerRight, child: control),
-          ),
         ],
       ),
     );
@@ -517,6 +530,8 @@ class _LyricSyncSheetContentState extends State<_LyricSyncSheetContent> {
       setState(() {
         _currentRawLrc = raw;
         _lines = result!;
+        _nudgeTarget = null;
+        _nudgedMs = 0;
         _loadedOffset = _currentOffsetMs;
       });
       widget.onLyricsUpdated?.call();
@@ -582,6 +597,8 @@ class _LyricSyncSheetContentState extends State<_LyricSyncSheetContent> {
         _selectedCandidateId = candidate.id;
         _loadedOffset = _currentOffsetMs;
         _lines = LyricsService.parseLrc(candidate.lyricsContent);
+        _nudgeTarget = null;
+        _nudgedMs = 0;
       });
     }
     widget.onLyricsUpdated?.call();
@@ -616,59 +633,19 @@ class _LyricSyncSheetContentState extends State<_LyricSyncSheetContent> {
       widget.song,
       fallbackColor: const Color(0xff665390),
     );
-    final ink = LyricsDisplay.mode.value == LyricsColorMode.dark
-        ? Colors.black
-        : Colors.white;
+    const ink = Colors.white;
     final preview = Padding(
       padding: const EdgeInsets.symmetric(vertical: 12),
       child: StreamBuilder<Duration>(
-        stream: widget.player.positionStream
-            .map((p) => p.inMilliseconds ~/ 200)
-            .distinct()
-            .map((i) => Duration(milliseconds: i * 200)),
-        initialData: widget.player.position ?? Duration.zero,
-        builder: (context, snap) {
-          final clock =
-              snap.data!.inMilliseconds + _loadedOffset - _currentOffsetMs;
-          final line = _lines.lastWhere(
-            (l) => l.timestamp.inMilliseconds <= clock && l.text.isNotEmpty,
-            orElse: () => LyricLine(
-              timestamp: Duration.zero,
-              text: _lines.firstOrNull?.text ?? widget.song.title,
-            ),
-          );
-          final words = line.words.isEmpty
-              ? line.text.split(' ')
-              : line.words.map((w) => w.text).toList();
-          final highlight =
-              LyricsDisplay.wordGlow.value == WordGlowMode.estimated;
-          final elapsed =
-              clock -
-              line.timestamp.inMilliseconds -
-              LyricsDisplay.glowDelayMs.value;
-          final word = line.words.isNotEmpty
-              ? line.words.lastIndexWhere(
-                  (w) =>
-                      w.start.inMilliseconds <=
-                      clock - LyricsDisplay.glowDelayMs.value,
-                )
-              : elapsed < 0
-              ? -1
-              : (elapsed ~/ 420).clamp(0, words.length - 1);
-          return Text.rich(
-            TextSpan(
-              children: [
-                for (final (i, w) in words.indexed)
-                  TextSpan(
-                    text: '$w ',
-                    style: TextStyle(
-                      color: highlight && i > word
-                          ? ink.withValues(alpha: .58)
-                          : ink,
-                    ),
-                  ),
-              ],
-            ),
+        stream: widget.player.positionStream,
+        builder: (context, _) => _LyricPreview(
+          player: widget.player,
+          song: widget.song,
+          lines: _lines,
+          offset: _loadedOffset - _currentOffsetMs,
+          ink: ink,
+          builder: (span) => Text.rich(
+            span,
             maxLines: wide && media.size.height > 650 ? 4 : 2,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
@@ -677,8 +654,8 @@ class _LyricSyncSheetContentState extends State<_LyricSyncSheetContent> {
               letterSpacing: -.6,
               fontWeight: FontWeight.w700,
             ),
-          );
-        },
+          ),
+        ),
       ),
     );
     final banner = Stack(
@@ -689,15 +666,10 @@ class _LyricSyncSheetContentState extends State<_LyricSyncSheetContent> {
               gradient: LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
-                colors: ink == Colors.black
-                    ? [
-                        Color.lerp(accent, Colors.white, .74)!,
-                        const Color(0xffc4c3ee),
-                      ]
-                    : [
-                        Color.lerp(accent, const Color(0xff301946), .58)!,
-                        const Color(0xff151322),
-                      ],
+                colors: [
+                  Color.lerp(accent, const Color(0xff301946), .58)!,
+                  const Color(0xff151322),
+                ],
               ),
             ),
             child: ToolDots(widget.player),
@@ -758,574 +730,604 @@ class _LyricSyncSheetContentState extends State<_LyricSyncSheetContent> {
         ),
       ],
     );
-    final controls = SingleChildScrollView(
-      primary: false,
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _sectionTitle('DISPLAY', scheme),
-          _settingRow(
-            'Text size',
-            'How big the lyrics are. Long lines still shrink to fit.',
-            _segments<double>(
-              key: const ValueKey('lyrics_text_size'),
-              values: LyricsDisplay.textSizes.values.toList(),
-              labels: LyricsDisplay.textSizes.keys.toList(),
-              selected: LyricsDisplay.textScale.value,
-              onSelected: LyricsDisplay.setTextScale,
-            ),
-          ),
-          _settingRow(
-            'Colour',
-            'Auto matches the artwork; White or Black forces the lyric '
-                'colour. The glow follows the song accent.',
-            _segments<LyricsColorMode>(
-              values: LyricsColorMode.values,
-              labels: const ['Auto', 'White', 'Black'],
-              selected: LyricsDisplay.mode.value,
-              onSelected: LyricsDisplay.set,
-            ),
-          ),
-          _settingRow(
-            'Word glow',
-            'Word by word lights each word as it is sung, using the '
-                "lyrics' own word timing when they have it. Off lights "
-                'the whole line at once.',
-            _segments<WordGlowMode>(
-              key: const ValueKey('lyrics_word_glow'),
-              values: const [WordGlowMode.estimated, WordGlowMode.off],
-              labels: const ['Word by word', 'Off'],
-              selected: LyricsDisplay.wordGlow.value,
-              onSelected: LyricsDisplay.setWordGlow,
-            ),
-          ),
-          // Its own transparent surface: the tile's tap ripple needs one.
-          Material(
-            type: MaterialType.transparency,
-            child: SwitchListTile(
-              key: const ValueKey('lyrics_keep_screen_on'),
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              title: Text('Keep screen on', style: _rowLabel(scheme)),
-              subtitle: const Text(
-                'While lyrics or the visualizer are showing.',
-              ),
-              value: LyricsDisplay.keepScreenOn.value,
-              onChanged: (value) {
-                LyricsDisplay.setKeepScreenOn(value);
-                setState(() {});
+    final controls = Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+          child: SizedBox(
+            width: double.infinity,
+            child: _segments<int>(
+              values: const [0, 1, 2],
+              labels: const ['Display', 'Timing', 'Sources'],
+              selected: _page,
+              onSelected: (page) async {
+                _page = page;
+                _help = null;
               },
             ),
           ),
-          const SizedBox(height: 10),
-          _sectionTitle('TIMING', scheme),
-          _settingRow(
-            'Whole song',
-            'Whole song early or late? Shift every line together. '
-                'Negative shows lyrics earlier; positive delays them.',
-            Text(
-              _isLoadingOffset
-                  ? '···'
-                  : _currentOffsetMs == 0
-                  ? 'In sync'
-                  : '${_currentOffsetMs > 0 ? '+' : ''}'
-                        '${(_currentOffsetMs / 1000.0).toStringAsFixed(1)}s',
-              style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                fontWeight: FontWeight.w600,
-                color: _currentOffsetMs == 0
-                    ? scheme.onSurfaceVariant
-                    : scheme.primary,
-              ),
-            ),
-          ),
-          _nudgeRow(
-            onNudge: _adjustOffset,
-            middle: OutlinedButton(
-              onPressed: _currentOffsetMs == 0 ? null : _resetOffset,
-              style: _smallButtonStyle(outlined: true),
-              child: const Text('Reset'),
-            ),
-          ),
-          if (!_isLoadingOffset &&
-              _currentRawLrc != null &&
-              LyricsService.parseLrc(_currentRawLrc!).any((l) => l.timed))
-            _buildLineNudgeCard(scheme),
-          _settingRow(
-            'Highlight delay',
-            'Lines are right but the word highlight is off? Slide right '
-                'if it runs ahead of the words, left if it lags. Only the '
-                'highlight moves, not the lines.',
-            Text(
-              LyricsDisplay.glowDelayMs.value == 0
-                  ? 'Default'
-                  : '${LyricsDisplay.glowDelayMs.value > 0 ? '+' : ''}'
-                        '${LyricsDisplay.glowDelayMs.value} ms',
-              style: Theme.of(
-                context,
-              ).textTheme.labelLarge?.copyWith(color: scheme.onSurfaceVariant),
-            ),
-          ),
-          Slider(
-            key: const ValueKey('lyrics_glow_delay'),
-            min: -LyricsDisplay.glowDelayLimitMs.toDouble(),
-            max: LyricsDisplay.glowDelayLimitMs.toDouble(),
-            divisions: 20,
-            value: LyricsDisplay.glowDelayMs.value.toDouble(),
-            onChanged: (v) {
-              LyricsDisplay.setGlowDelayMs(v.round());
-              setState(() {});
-            },
-          ),
-          Wrap(
-            spacing: 4,
-            children: [
-              if (_currentRawLrc != null &&
-                  !LyricsService.hasWordTiming(_currentRawLrc!))
-                TextButton.icon(
-                  key: const ValueKey('lyrics_borrow_word_timing'),
-                  onPressed: _isLoadingOffset || _isBorrowing
-                      ? null
-                      : _borrowWordTiming,
-                  icon: const Icon(Icons.timer_outlined, size: 16),
-                  label: const Text('Try NetEase word timing'),
-                  style: _smallButtonStyle(),
-                ),
-              TextButton.icon(
-                key: const ValueKey('lyrics_report_timing'),
-                onPressed: _isLoadingOffset ? null : _copyTimingReport,
-                icon: const Icon(Icons.content_copy_rounded, size: 16),
-                label: const Text('Report timing'),
-                style: _smallButtonStyle(),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          // Search Alternate Section
-          Container(
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerHighest.withValues(alpha: 0.25),
-              borderRadius: BorderRadius.circular(PearGlassTokens.r(16)),
-            ),
+        ),
+        Expanded(
+          child: SingleChildScrollView(
+            key: ValueKey(_page),
+            primary: false,
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                InkWell(
-                  mouseCursor: WidgetStateMouseCursor.clickable,
-                  onTap: () {
-                    setState(() {
-                      _isSearchExpanded = !_isSearchExpanded;
-                    });
-                    if (_isSearchExpanded && !_hasSearched) {
-                      _performSearch();
-                    }
-                  },
-                  borderRadius: BorderRadius.circular(PearGlassTokens.r(16)),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 11,
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.search_rounded,
-                          size: 16,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Search Alternate Lyrics',
-                            style: Theme.of(context).textTheme.labelLarge
-                                ?.copyWith(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: scheme.onSurface,
-                                ),
-                          ),
-                        ),
-                        Icon(
-                          _isSearchExpanded
-                              ? Icons.keyboard_arrow_up_rounded
-                              : Icons.keyboard_arrow_down_rounded,
-                          size: 20,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ],
+                if (_page == 0) ...[
+                  _settingRow(
+                    'Text size',
+                    'How big the lyrics are. Long lines still shrink to fit.',
+                    _segments<double>(
+                      key: const ValueKey('lyrics_text_size'),
+                      values: LyricsDisplay.textSizes.values.toList(),
+                      labels: LyricsDisplay.textSizes.keys.toList(),
+                      selected: LyricsDisplay.textScale.value,
+                      onSelected: LyricsDisplay.setTextScale,
                     ),
                   ),
-                ),
-                if (_isSearchExpanded)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                  _settingRow(
+                    'Word glow',
+                    'Words light up at their timestamps. When only line times are available, Pear estimates the words. Off lights the whole line.',
+                    _segments<WordGlowMode>(
+                      key: const ValueKey('lyrics_word_glow'),
+                      values: const [WordGlowMode.estimated, WordGlowMode.off],
+                      labels: const ['Word by word', 'Off'],
+                      selected: LyricsDisplay.wordGlow.value,
+                      onSelected: LyricsDisplay.setWordGlow,
+                    ),
+                  ),
+                  // Its own transparent surface: the tile's tap ripple needs one.
+                  Material(
+                    type: MaterialType.transparency,
+                    child: SwitchListTile(
+                      key: const ValueKey('lyrics_keep_screen_on'),
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: Text('Keep screen on', style: _rowLabel(scheme)),
+                      subtitle: const Text(
+                        'While lyrics or the visualizer are showing.',
+                      ),
+                      value: LyricsDisplay.keepScreenOn.value,
+                      onChanged: (value) {
+                        LyricsDisplay.setKeepScreenOn(value);
+                        setState(() {});
+                      },
+                    ),
+                  ),
+                ] else if (_page == 1) ...[
+                  _settingRow(
+                    'Whole song',
+                    'Whole song early or late? Shift every line together. '
+                        'Negative shows lyrics earlier; positive delays them.',
+                    Text(
+                      _isLoadingOffset
+                          ? '···'
+                          : _currentOffsetMs == 0
+                          ? 'In sync'
+                          : '${_currentOffsetMs > 0 ? '+' : ''}'
+                                '${(_currentOffsetMs / 1000.0).toStringAsFixed(1)}s',
+                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: _currentOffsetMs == 0
+                            ? scheme.onSurfaceVariant
+                            : scheme.primary,
+                      ),
+                    ),
+                  ),
+                  _nudgeRow(
+                    onNudge: _adjustOffset,
+                    middle: OutlinedButton(
+                      onPressed: _currentOffsetMs == 0 ? null : _resetOffset,
+                      style: _smallButtonStyle(outlined: true),
+                      child: const Text('Reset'),
+                    ),
+                  ),
+                  if (!_isLoadingOffset &&
+                      _currentRawLrc != null &&
+                      LyricsService.parseLrc(
+                        _currentRawLrc!,
+                      ).any((l) => l.timed))
+                    _buildLineNudgeCard(scheme),
+                  _settingRow(
+                    'Highlight delay',
+                    'Lines are right but the word highlight is off? Slide right '
+                        'if it runs ahead of the words, left if it lags. Only the '
+                        'highlight moves, not the lines.',
+                    Text(
+                      LyricsDisplay.glowDelayMs.value == 0
+                          ? 'Default'
+                          : '${LyricsDisplay.glowDelayMs.value > 0 ? '+' : ''}'
+                                '${LyricsDisplay.glowDelayMs.value} ms',
+                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  Slider(
+                    key: const ValueKey('lyrics_glow_delay'),
+                    min: -LyricsDisplay.glowDelayLimitMs.toDouble(),
+                    max: LyricsDisplay.glowDelayLimitMs.toDouble(),
+                    divisions: 20,
+                    value: LyricsDisplay.glowDelayMs.value.toDouble(),
+                    onChanged: (v) {
+                      LyricsDisplay.setGlowDelayMs(v.round());
+                      setState(() {});
+                    },
+                  ),
+                ] else ...[
+                  if (_lines.any((line) => line.timed))
+                    Text(
+                      _lines.any((line) => line.words.isNotEmpty)
+                          ? 'Word timestamps available'
+                          : 'Line timestamps only. Word timing is estimated.',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  Wrap(
+                    spacing: 4,
+                    children: [
+                      if (_currentRawLrc != null &&
+                          !LyricsService.hasWordTiming(_currentRawLrc!))
+                        TextButton.icon(
+                          key: const ValueKey('lyrics_borrow_word_timing'),
+                          onPressed: _isLoadingOffset || _isBorrowing
+                              ? null
+                              : _borrowWordTiming,
+                          icon: const Icon(Icons.timer_outlined, size: 16),
+                          label: const Text('Try NetEase word timing'),
+                          style: _smallButtonStyle(),
+                        ),
+                      TextButton.icon(
+                        key: const ValueKey('lyrics_report_timing'),
+                        onPressed: _isLoadingOffset ? null : _copyTimingReport,
+                        icon: const Icon(Icons.content_copy_rounded, size: 16),
+                        label: const Text('Report timing'),
+                        style: _smallButtonStyle(),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  // Search Alternate Section
+                  Container(
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHighest.withValues(
+                        alpha: 0.25,
+                      ),
+                      borderRadius: BorderRadius.circular(
+                        PearGlassTokens.r(16),
+                      ),
+                    ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        const SizedBox(height: 10),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextField(
-                                controller: _searchController,
-                                style: Theme.of(context).textTheme.bodyMedium
-                                    ?.copyWith(fontSize: 12.5),
-                                decoration: InputDecoration(
-                                  hintText: 'Song or artist name...',
-                                  hintStyle: Theme.of(context)
-                                      .textTheme
-                                      .bodyMedium
-                                      ?.copyWith(
-                                        fontSize: 12.5,
-                                        color: scheme.onSurfaceVariant,
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _searchController,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.copyWith(fontSize: 12.5),
+                                      decoration: InputDecoration(
+                                        hintText: 'Song or artist name...',
+                                        hintStyle: Theme.of(context)
+                                            .textTheme
+                                            .bodyMedium
+                                            ?.copyWith(
+                                              fontSize: 12.5,
+                                              color: scheme.onSurfaceVariant,
+                                            ),
+                                        isDense: true,
+                                        contentPadding:
+                                            const EdgeInsets.symmetric(
+                                              horizontal: 12,
+                                              vertical: 8,
+                                            ),
+                                        border: OutlineInputBorder(
+                                          borderRadius: BorderRadius.circular(
+                                            PearGlassTokens.r(10),
+                                          ),
+                                        ),
                                       ),
-                                  isDense: true,
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 8,
-                                  ),
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(
-                                      PearGlassTokens.r(10),
+                                      onSubmitted: (_) => _performSearch(),
                                     ),
                                   ),
-                                ),
-                                onSubmitted: (_) => _performSearch(),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            FilledButton.tonalIcon(
-                              onPressed: _isSearching ? null : _performSearch,
-                              icon: _isSearching
-                                  ? const SizedBox(
-                                      width: 14,
-                                      height: 14,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
+                                  const SizedBox(width: 8),
+                                  FilledButton.tonalIcon(
+                                    onPressed: _isSearching
+                                        ? null
+                                        : _performSearch,
+                                    icon: _isSearching
+                                        ? const SizedBox(
+                                            width: 14,
+                                            height: 14,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          )
+                                        : const Icon(
+                                            Icons.search_rounded,
+                                            size: 15,
+                                          ),
+                                    label: Text(
+                                      'Search',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .labelSmall
+                                          ?.copyWith(fontSize: 12),
+                                    ),
+                                    style: FilledButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
                                       ),
-                                    )
-                                  : const Icon(Icons.search_rounded, size: 15),
-                              label: Text(
-                                'Search',
-                                style: Theme.of(
-                                  context,
-                                ).textTheme.labelSmall?.copyWith(fontSize: 12),
+                                    ),
+                                  ),
+                                ],
                               ),
-                              style: FilledButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (_hasSearched) ...[
-                          const SizedBox(height: 10),
-                          if (_candidates.isEmpty && !_isSearching)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 14),
-                              child: Center(
-                                child: Text(
-                                  'No alternate lyrics found on LRCLIB.',
-                                  style: Theme.of(context).textTheme.bodyMedium
-                                      ?.copyWith(
-                                        color: scheme.onSurfaceVariant,
-                                        fontSize: 12,
+                              if (_hasSearched) ...[
+                                const SizedBox(height: 10),
+                                if (_candidates.isEmpty && !_isSearching)
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 14,
+                                    ),
+                                    child: Center(
+                                      child: Text(
+                                        'No alternate lyrics found on LRCLIB.',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodyMedium
+                                            ?.copyWith(
+                                              color: scheme.onSurfaceVariant,
+                                              fontSize: 12,
+                                            ),
                                       ),
-                                ),
-                              ),
-                            )
-                          else
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxHeight: 220),
-                              child: ListView.separated(
-                                shrinkWrap: true,
-                                padding: EdgeInsets.zero,
-                                itemCount: _candidates.length,
-                                separatorBuilder: (_, _) =>
-                                    const SizedBox(height: 6),
-                                itemBuilder: (context, index) {
-                                  final c = _candidates[index];
-                                  final trackDur =
-                                      widget.player.duration?.inSeconds ?? 0;
-                                  final durSec = c.duration.round();
-                                  final diff = durSec - trackDur;
-                                  final isCloseDuration =
-                                      trackDur > 0 && diff.abs() <= 3;
+                                    ),
+                                  )
+                                else
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxHeight: 220,
+                                    ),
+                                    child: ListView.separated(
+                                      shrinkWrap: true,
+                                      padding: EdgeInsets.zero,
+                                      itemCount: _candidates.length,
+                                      separatorBuilder: (_, _) =>
+                                          const SizedBox(height: 6),
+                                      itemBuilder: (context, index) {
+                                        final c = _candidates[index];
+                                        final trackDur =
+                                            widget.player.duration?.inSeconds ??
+                                            0;
+                                        final durSec = c.duration.round();
+                                        final diff = durSec - trackDur;
+                                        final isCloseDuration =
+                                            trackDur > 0 && diff.abs() <= 3;
 
-                                  final normalizedCurrent = _normalizeLrc(
-                                    _currentRawLrc ?? '',
-                                  );
-                                  final int activeCandidateIndex =
-                                      _selectedCandidateId != null
-                                      ? _candidates.indexWhere(
-                                          (cand) =>
-                                              cand.id == _selectedCandidateId,
-                                        )
-                                      : (normalizedCurrent.isNotEmpty
+                                        final normalizedCurrent = _normalizeLrc(
+                                          _currentRawLrc ?? '',
+                                        );
+                                        final int activeCandidateIndex =
+                                            _selectedCandidateId != null
                                             ? _candidates.indexWhere(
                                                 (cand) =>
-                                                    _normalizeLrc(
-                                                      cand.lyricsContent,
-                                                    ) ==
-                                                    normalizedCurrent,
+                                                    cand.id ==
+                                                    _selectedCandidateId,
                                               )
-                                            : -1);
+                                            : (normalizedCurrent.isNotEmpty
+                                                  ? _candidates.indexWhere(
+                                                      (cand) =>
+                                                          _normalizeLrc(
+                                                            cand.lyricsContent,
+                                                          ) ==
+                                                          normalizedCurrent,
+                                                    )
+                                                  : -1);
 
-                                  final bool isCurrent =
-                                      index == activeCandidateIndex;
+                                        final bool isCurrent =
+                                            index == activeCandidateIndex;
 
-                                  final String durBadgeText;
-                                  if (trackDur > 0) {
-                                    if (diff == 0) {
-                                      durBadgeText =
-                                          '${_formatDuration(c.duration)} • Match';
-                                    } else if (diff > 0) {
-                                      durBadgeText =
-                                          '${_formatDuration(c.duration)} (+${diff}s)';
-                                    } else {
-                                      durBadgeText =
-                                          '${_formatDuration(c.duration)} (${diff}s)';
-                                    }
-                                  } else {
-                                    durBadgeText = _formatDuration(c.duration);
-                                  }
+                                        final String durBadgeText;
+                                        if (trackDur > 0) {
+                                          if (diff == 0) {
+                                            durBadgeText =
+                                                '${_formatDuration(c.duration)} • Match';
+                                          } else if (diff > 0) {
+                                            durBadgeText =
+                                                '${_formatDuration(c.duration)} (+${diff}s)';
+                                          } else {
+                                            durBadgeText =
+                                                '${_formatDuration(c.duration)} (${diff}s)';
+                                          }
+                                        } else {
+                                          durBadgeText = _formatDuration(
+                                            c.duration,
+                                          );
+                                        }
 
-                                  return Container(
-                                    decoration: BoxDecoration(
-                                      color: isCurrent
-                                          ? scheme.primary.withValues(
-                                              alpha: 0.14,
-                                            )
-                                          : (isCloseDuration
+                                        return Container(
+                                          decoration: BoxDecoration(
+                                            color: isCurrent
                                                 ? scheme.primary.withValues(
-                                                    alpha: 0.07,
+                                                    alpha: 0.14,
                                                   )
-                                                : scheme.surfaceContainerHighest
-                                                      .withValues(alpha: 0.25)),
-                                      borderRadius: BorderRadius.circular(
-                                        PearGlassTokens.r(12),
-                                      ),
-                                    ),
-                                    child: ListTile(
-                                      dense: true,
-                                      contentPadding:
-                                          const EdgeInsets.symmetric(
-                                            horizontal: 10,
-                                            vertical: 2,
-                                          ),
-                                      title: Row(
-                                        children: [
-                                          Expanded(
-                                            child: Text(
-                                              c.trackName.isNotEmpty
-                                                  ? c.trackName
-                                                  : widget.song.title,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: Theme.of(context)
-                                                  .textTheme
-                                                  .bodyMedium
-                                                  ?.copyWith(
-                                                    fontWeight: FontWeight.w600,
-                                                    fontSize: 12.5,
-                                                    color: isCurrent
-                                                        ? scheme.primary
-                                                        : Colors.white,
-                                                  ),
+                                                : (isCloseDuration
+                                                      ? scheme.primary
+                                                            .withValues(
+                                                              alpha: 0.07,
+                                                            )
+                                                      : scheme
+                                                            .surfaceContainerHighest
+                                                            .withValues(
+                                                              alpha: 0.25,
+                                                            )),
+                                            borderRadius: BorderRadius.circular(
+                                              PearGlassTokens.r(12),
                                             ),
                                           ),
-                                          const SizedBox(width: 8),
-                                          // Duration Badge
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 6,
-                                              vertical: 2,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: isCloseDuration
-                                                  ? scheme.primary.withValues(
-                                                      alpha: 0.20,
-                                                    )
-                                                  : Colors.white.withValues(
-                                                      alpha: 0.08,
-                                                    ),
-                                              borderRadius:
-                                                  BorderRadius.circular(
-                                                    PearGlassTokens.r(6),
-                                                  ),
-                                            ),
-                                            child: Text(
-                                              durBadgeText,
-                                              style: Theme.of(context)
-                                                  .textTheme
-                                                  .labelSmall
-                                                  ?.copyWith(
-                                                    fontSize: 10,
-                                                    fontWeight: FontWeight.w600,
-                                                    color: isCloseDuration
-                                                        ? scheme.primary
-                                                        : Colors.white
-                                                              .withValues(
-                                                                alpha: 0.60,
-                                                              ),
-                                                  ),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 4),
-                                          // Synced Badge
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 6,
-                                              vertical: 2,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: c.hasSyncedLyrics
-                                                  ? scheme.secondary.withValues(
-                                                      alpha: 0.18,
-                                                    )
-                                                  : Colors.white.withValues(
-                                                      alpha: 0.08,
-                                                    ),
-                                              borderRadius:
-                                                  BorderRadius.circular(
-                                                    PearGlassTokens.r(6),
-                                                  ),
-                                            ),
-                                            child: Text(
-                                              c.hasSyncedLyrics
-                                                  ? 'Synced'
-                                                  : 'Plain',
-                                              style: Theme.of(context)
-                                                  .textTheme
-                                                  .labelSmall
-                                                  ?.copyWith(
-                                                    fontSize: 10,
-                                                    fontWeight: FontWeight.w600,
-                                                    color: c.hasSyncedLyrics
-                                                        ? scheme.secondary
-                                                        : Colors.white
-                                                              .withValues(
-                                                                alpha: 0.60,
-                                                              ),
-                                                  ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                      subtitle: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          const SizedBox(height: 2),
-                                          Text(
-                                            '${c.artistName}${c.albumName.isNotEmpty ? ' • ${c.albumName}' : ''}',
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: Theme.of(context)
-                                                .textTheme
-                                                .bodySmall
-                                                ?.copyWith(
-                                                  fontSize: 11,
-                                                  color: Colors.white
-                                                      .withValues(alpha: 0.65),
+                                          child: ListTile(
+                                            dense: true,
+                                            contentPadding:
+                                                const EdgeInsets.symmetric(
+                                                  horizontal: 10,
+                                                  vertical: 2,
                                                 ),
-                                          ),
-                                          if (c.snippet.isNotEmpty) ...[
-                                            const SizedBox(height: 2),
-                                            Text(
-                                              '"${c.snippet}"',
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: Theme.of(context)
-                                                  .textTheme
-                                                  .bodySmall
-                                                  ?.copyWith(
-                                                    fontSize: 10.5,
-                                                    fontStyle: FontStyle.italic,
-                                                    color: Colors.white
-                                                        .withValues(
-                                                          alpha: 0.40,
+                                            title: Row(
+                                              children: [
+                                                Expanded(
+                                                  child: Text(
+                                                    c.trackName.isNotEmpty
+                                                        ? c.trackName
+                                                        : widget.song.title,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: Theme.of(context)
+                                                        .textTheme
+                                                        .bodyMedium
+                                                        ?.copyWith(
+                                                          fontWeight:
+                                                              FontWeight.w600,
+                                                          fontSize: 12.5,
+                                                          color: isCurrent
+                                                              ? scheme.primary
+                                                              : Colors.white,
                                                         ),
                                                   ),
-                                            ),
-                                          ],
-                                        ],
-                                      ),
-                                      trailing: isCurrent
-                                          ? Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 8,
-                                                    vertical: 4,
+                                                ),
+                                                const SizedBox(width: 8),
+                                                // Duration Badge
+                                                Container(
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                        horizontal: 6,
+                                                        vertical: 2,
+                                                      ),
+                                                  decoration: BoxDecoration(
+                                                    color: isCloseDuration
+                                                        ? scheme.primary
+                                                              .withValues(
+                                                                alpha: 0.20,
+                                                              )
+                                                        : Colors.white
+                                                              .withValues(
+                                                                alpha: 0.08,
+                                                              ),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          PearGlassTokens.r(6),
+                                                        ),
                                                   ),
-                                              decoration: BoxDecoration(
-                                                color: scheme.primary
-                                                    .withValues(alpha: 0.20),
-                                                borderRadius:
-                                                    BorderRadius.circular(
-                                                      PearGlassTokens.r(8),
-                                                    ),
-                                              ),
-                                              child: Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  Icon(
-                                                    Icons.check_rounded,
-                                                    size: 14,
-                                                    color: scheme.primary,
-                                                  ),
-                                                  const SizedBox(width: 4),
-                                                  Text(
-                                                    'Active',
+                                                  child: Text(
+                                                    durBadgeText,
                                                     style: Theme.of(context)
                                                         .textTheme
                                                         .labelSmall
                                                         ?.copyWith(
-                                                          fontSize: 11,
+                                                          fontSize: 10,
                                                           fontWeight:
                                                               FontWeight.w600,
-                                                          color: scheme.primary,
+                                                          color: isCloseDuration
+                                                              ? scheme.primary
+                                                              : Colors.white
+                                                                    .withValues(
+                                                                      alpha:
+                                                                          0.60,
+                                                                    ),
+                                                        ),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 4),
+                                                // Synced Badge
+                                                Container(
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                        horizontal: 6,
+                                                        vertical: 2,
+                                                      ),
+                                                  decoration: BoxDecoration(
+                                                    color: c.hasSyncedLyrics
+                                                        ? scheme.secondary
+                                                              .withValues(
+                                                                alpha: 0.18,
+                                                              )
+                                                        : Colors.white
+                                                              .withValues(
+                                                                alpha: 0.08,
+                                                              ),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          PearGlassTokens.r(6),
+                                                        ),
+                                                  ),
+                                                  child: Text(
+                                                    c.hasSyncedLyrics
+                                                        ? 'Synced'
+                                                        : 'Plain',
+                                                    style: Theme.of(context)
+                                                        .textTheme
+                                                        .labelSmall
+                                                        ?.copyWith(
+                                                          fontSize: 10,
+                                                          fontWeight:
+                                                              FontWeight.w600,
+                                                          color:
+                                                              c.hasSyncedLyrics
+                                                              ? scheme.secondary
+                                                              : Colors.white
+                                                                    .withValues(
+                                                                      alpha:
+                                                                          0.60,
+                                                                    ),
+                                                        ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            subtitle: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                const SizedBox(height: 2),
+                                                Text(
+                                                  '${c.artistName}${c.albumName.isNotEmpty ? ' • ${c.albumName}' : ''}',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: Theme.of(context)
+                                                      .textTheme
+                                                      .bodySmall
+                                                      ?.copyWith(
+                                                        fontSize: 11,
+                                                        color: Colors.white
+                                                            .withValues(
+                                                              alpha: 0.65,
+                                                            ),
+                                                      ),
+                                                ),
+                                                if (c.snippet.isNotEmpty) ...[
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    '"${c.snippet}"',
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: Theme.of(context)
+                                                        .textTheme
+                                                        .bodySmall
+                                                        ?.copyWith(
+                                                          fontSize: 10.5,
+                                                          fontStyle:
+                                                              FontStyle.italic,
+                                                          color: Colors.white
+                                                              .withValues(
+                                                                alpha: 0.40,
+                                                              ),
                                                         ),
                                                   ),
                                                 ],
-                                              ),
-                                            )
-                                          : FilledButton.tonal(
-                                              onPressed: () =>
-                                                  _applyCandidate(c),
-                                              style: FilledButton.styleFrom(
-                                                visualDensity:
-                                                    VisualDensity.compact,
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                      horizontal: 10,
-                                                    ),
-                                              ),
-                                              child: Text(
-                                                'Apply',
-                                                style: Theme.of(context)
-                                                    .textTheme
-                                                    .labelSmall
-                                                    ?.copyWith(fontSize: 11.5),
-                                              ),
+                                              ],
                                             ),
+                                            trailing: isCurrent
+                                                ? Container(
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                          horizontal: 8,
+                                                          vertical: 4,
+                                                        ),
+                                                    decoration: BoxDecoration(
+                                                      color: scheme.primary
+                                                          .withValues(
+                                                            alpha: 0.20,
+                                                          ),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            PearGlassTokens.r(
+                                                              8,
+                                                            ),
+                                                          ),
+                                                    ),
+                                                    child: Row(
+                                                      mainAxisSize:
+                                                          MainAxisSize.min,
+                                                      children: [
+                                                        Icon(
+                                                          Icons.check_rounded,
+                                                          size: 14,
+                                                          color: scheme.primary,
+                                                        ),
+                                                        const SizedBox(
+                                                          width: 4,
+                                                        ),
+                                                        Text(
+                                                          'Active',
+                                                          style: Theme.of(context)
+                                                              .textTheme
+                                                              .labelSmall
+                                                              ?.copyWith(
+                                                                fontSize: 11,
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w600,
+                                                                color: scheme
+                                                                    .primary,
+                                                              ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  )
+                                                : FilledButton.tonal(
+                                                    onPressed: () =>
+                                                        _applyCandidate(c),
+                                                    style: FilledButton.styleFrom(
+                                                      visualDensity:
+                                                          VisualDensity.compact,
+                                                      padding:
+                                                          const EdgeInsets.symmetric(
+                                                            horizontal: 10,
+                                                          ),
+                                                    ),
+                                                    child: Text(
+                                                      'Apply',
+                                                      style: Theme.of(context)
+                                                          .textTheme
+                                                          .labelSmall
+                                                          ?.copyWith(
+                                                            fontSize: 11.5,
+                                                          ),
+                                                    ),
+                                                  ),
+                                          ),
+                                        );
+                                      },
                                     ),
-                                  );
-                                },
-                              ),
-                            ),
-                        ],
+                                  ),
+                              ],
+                            ],
+                          ),
+                        ),
                       ],
                     ),
                   ),
+                ],
               ],
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
     return Padding(
       padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
@@ -1390,6 +1392,103 @@ class _LyricSyncSheetContentState extends State<_LyricSyncSheetContent> {
           ).textTheme.labelSmall?.copyWith(fontSize: 11.5),
         ),
       ),
+    );
+  }
+}
+
+class _LyricPreview extends StatefulWidget {
+  final PlayerService player;
+  final Song song;
+  final List<LyricLine> lines;
+  final int offset;
+  final Color ink;
+  final Widget Function(TextSpan) builder;
+
+  const _LyricPreview({
+    required this.player,
+    required this.song,
+    required this.lines,
+    required this.offset,
+    required this.ink,
+    required this.builder,
+  });
+
+  @override
+  State<_LyricPreview> createState() => _LyricPreviewState();
+}
+
+class _LyricPreviewState extends State<_LyricPreview>
+    with SingleTickerProviderStateMixin {
+  final _highlight = LyricHighlight();
+  late final _ticker = createTicker((_) => _refresh());
+  int _index = -1;
+
+  @override
+  void initState() {
+    super.initState();
+    _highlight.addListener(_repaint);
+    widget.player.addListener(_syncClock);
+    _syncClock();
+  }
+
+  void _syncClock() {
+    if (widget.player.playing && !_ticker.isActive) {
+      _ticker.start();
+    } else if (!widget.player.playing && _ticker.isActive) {
+      _ticker.stop();
+    }
+  }
+
+  void _repaint() => setState(() {});
+
+  void _refresh({bool notify = true}) {
+    final position =
+        (widget.player.scrubbingPosition ??
+            widget.player.position ??
+            Duration.zero) +
+        Duration(milliseconds: widget.offset);
+    _index = LyricsService.findActiveIndex(widget.lines, position);
+    if (_index >= 0) {
+      _highlight.update(
+        widget.lines,
+        _index,
+        position,
+        widget.song,
+        notify: notify,
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.player.removeListener(_syncClock);
+    _ticker.dispose();
+    _highlight.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _refresh(notify: false);
+    final line = _index < 0 ? null : widget.lines[_index];
+    final lit = TextStyle(color: widget.ink);
+    if (line == null ||
+        !line.timed ||
+        line.text.isEmpty ||
+        LyricsDisplay.wordGlow.value == WordGlowMode.off) {
+      return widget.builder(
+        TextSpan(
+          text: line == null
+              ? widget.song.title
+              : line.text.isEmpty
+              ? '···'
+              : line.text,
+          style: lit,
+        ),
+      );
+    }
+    return widget.builder(
+      _highlight.text(lit, TextStyle(color: widget.ink.withValues(alpha: .45))),
     );
   }
 }

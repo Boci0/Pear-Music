@@ -93,9 +93,37 @@ void main() {
     }
   });
 
+  testWidgets('Press fills replace ripples in the theme and Home banner', (
+    tester,
+  ) async {
+    final theme = PlayerTheme.buildFromScheme(const ColorScheme.dark());
+    expect(theme.splashFactory, NoSplash.splashFactory);
+    expect(theme.highlightColor.a, greaterThan(0));
+    expect(theme.hoverColor.a, greaterThan(0));
+    expect(theme.focusColor.a, greaterThan(0));
+    await useSize(tester, const Size(390, 844));
+    await tester.pumpWidget(await buildShell());
+    await tester.pumpAndSettle();
+    final banner = find.byKey(const ValueKey('home_feature'));
+    expect(tester.widget<InkWell>(banner).splashFactory, NoSplash.splashFactory);
+    final gesture = await tester.startGesture(tester.getCenter(banner));
+    await tester.pump(const Duration(milliseconds: 50));
+    await gesture.cancel();
+    await tester.pumpAndSettle();
+    expect(find.byType(HomeFeedScreen), findsOneWidget);
+    await tester.tap(banner);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant(<TargetPlatform>{
+    TargetPlatform.android,
+    TargetPlatform.windows,
+  }));
+
   testWidgets('reduced effects leave the shell untinted', (tester) async {
     await useSize(tester, const Size(390, 844));
     await tester.pumpWidget(await buildShell(dots: true, reduced: true));
+    final banner = find.byKey(const ValueKey('home_feature'));
+    expect(tester.widget<InkWell>(banner).splashFactory, NoSplash.splashFactory);
     await tester.pumpAndSettle();
     expect(
       tester.widget<Scaffold>(find.byType(Scaffold).first).backgroundColor,

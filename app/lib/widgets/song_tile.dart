@@ -66,11 +66,16 @@ class SongTile extends StatelessWidget {
   });
 
   /// Opens the options sheet for [song] (the control port's /sheet check).
-  static Future<void> showMenuFor(BuildContext context, Song song) =>
-      SongTile(song: song)._showMenu(
-        context,
-        anchor: popupAnchorBelowRight(context),
-      );
+  static Future<void> showMenuFor(
+    BuildContext context,
+    Song song, {
+    Offset? anchor,
+    VoidCallback? onTrackInfo,
+  }) => SongTile(song: song)._showMenu(
+    context,
+    anchor: anchor ?? popupAnchorBelowRight(context),
+    onTrackInfo: onTrackInfo,
+  );
 
   /// The right-click menu at [position]; the control port opens it this way.
   static Future<void> showContextMenuFor(
@@ -83,6 +88,7 @@ class SongTile extends StatelessWidget {
     BuildContext context, {
     Offset? anchor,
     bool atPointer = false,
+    VoidCallback? onTrackInfo,
   }) async {
     final controller = context.read<AppController>();
     final action = await showSongOptions(
@@ -90,8 +96,12 @@ class SongTile extends StatelessWidget {
       song,
       anchor: anchor,
       atPointer: atPointer,
+      includeTrackInfo: onTrackInfo != null,
     );
-    if (context.mounted && action != null) {
+    if (!context.mounted || action == null) return;
+    if (action == SongOption.info) {
+      onTrackInfo?.call();
+    } else {
       await _applyAction(context, controller, action);
     }
   }

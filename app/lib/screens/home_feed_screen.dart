@@ -187,9 +187,9 @@ class HomeFeedScreen extends StatelessWidget {
             TactileIconButton(
               tooltip: 'Animations',
               icon: const Icon(Icons.animation_rounded),
-              onPressed: () => Navigator.of(context).push(
-                PearPageRoute<void>(builder: builder),
-              ),
+              onPressed: () => Navigator.of(
+                context,
+              ).push(PearPageRoute<void>(builder: builder)),
             ),
           if (!wide) ...[
             TactileIconButton(
@@ -553,97 +553,101 @@ class _FeaturedRecord extends StatelessWidget {
                   ),
                 ),
               ),
-              Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  key: const ValueKey('home_feature'),
-                  onTap: onTap,
-                  child: Container(
-                    width: double.infinity,
-                    constraints: BoxConstraints(minHeight: height),
-                    padding: EdgeInsets.fromLTRB(
-                      20,
-                      20,
-                      box.maxWidth * .23,
-                      20,
-                    ),
-                    alignment: Alignment.centerLeft,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          resume != null
-                              ? 'CONTINUE LISTENING'
-                              : empty
-                              ? 'PEAR MUSIC'
-                              : '$songCount ${songCount == 1 ? "SONG" : "SONGS"}',
-                          style: const TextStyle(
-                            color: Colors.white70,
-                            fontWeight: FontWeight.w600,
-                            fontSize: 11,
-                            letterSpacing: 1.5,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: box.maxWidth >= 480 ? 36 : 28,
-                            letterSpacing: -1,
-                            height: 1.08,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        if (subtitle != null && subtitle.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 5),
-                            child: Text(
-                              subtitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: Colors.white70),
+              // Keep ink repaints off the artwork and gradient below.
+              RepaintBoundary(
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    key: const ValueKey('home_feature'),
+                    splashFactory: NoSplash.splashFactory,
+                    onTap: onTap,
+                    child: Container(
+                      width: double.infinity,
+                      constraints: BoxConstraints(minHeight: height),
+                      padding: EdgeInsets.fromLTRB(
+                        20,
+                        20,
+                        box.maxWidth * .23,
+                        20,
+                      ),
+                      alignment: Alignment.centerLeft,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            resume != null
+                                ? 'CONTINUE LISTENING'
+                                : empty
+                                ? 'PEAR MUSIC'
+                                : '$songCount ${songCount == 1 ? "SONG" : "SONGS"}',
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 11,
+                              letterSpacing: 1.5,
                             ),
                           ),
-                        const SizedBox(height: 20),
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: PearRadius.pillAll,
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 10,
+                          const SizedBox(height: 8),
+                          Text(
+                            title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: box.maxWidth >= 480 ? 36 : 28,
+                              letterSpacing: -1,
+                              height: 1.08,
+                              fontWeight: FontWeight.w700,
                             ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  resume != null
-                                      ? Icons.play_arrow_rounded
-                                      : Icons.arrow_forward_rounded,
-                                  color: Colors.black,
-                                  size: 20,
-                                ),
-                                const SizedBox(width: 6),
-                                Flexible(
-                                  child: Text(
-                                    action,
-                                    style: const TextStyle(
-                                      color: Colors.black,
-                                      fontWeight: FontWeight.w700,
+                          ),
+                          if (subtitle != null && subtitle.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 5),
+                              child: Text(
+                                subtitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(color: Colors.white70),
+                              ),
+                            ),
+                          const SizedBox(height: 20),
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: PearRadius.pillAll,
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 10,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    resume != null
+                                        ? Icons.play_arrow_rounded
+                                        : Icons.arrow_forward_rounded,
+                                    color: Colors.black,
+                                    size: 20,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
+                                      action,
+                                      style: const TextStyle(
+                                        color: Colors.black,
+                                        fontWeight: FontWeight.w700,
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),

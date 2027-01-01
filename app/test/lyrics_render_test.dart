@@ -13,7 +13,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:peerm_app/models/song.dart';
 import 'package:peerm_app/services/library_service.dart';
-import 'package:peerm_app/services/lyrics_display.dart';
 import 'package:peerm_app/services/lyrics_service.dart';
 import 'package:peerm_app/services/player_service.dart';
 import 'package:peerm_app/widgets/player/lyric_sync_sheet.dart';
@@ -91,12 +90,10 @@ void main() {
     String name, {
     required List<Color> cover,
     required Color accent,
-    required LyricsColorMode mode,
     required Duration at,
     bool bars = false,
   }) async {
     LyricsService.setLyricsForTesting(song.id, lrc);
-    LyricsDisplay.mode.value = mode;
     final key = GlobalKey();
     final player = PlayerService(LibraryService(), player: _ParkedPlayer(at));
     await tester.pumpWidget(
@@ -150,6 +147,7 @@ void main() {
                       player: player,
                       accent: accent,
                       size: 320,
+                      onBrightArt: cover.first.computeLuminance() > .20,
                     ),
                   ],
                 ),
@@ -168,7 +166,6 @@ void main() {
       final png = await image.toByteData(format: ui.ImageByteFormat.png);
       File('${out.path}/$name.png').writeAsBytesSync(png!.buffer.asUint8List());
     });
-    LyricsDisplay.mode.value = LyricsColorMode.auto;
     LyricsService.clearMemoryCache();
   }
 
@@ -253,7 +250,6 @@ void main() {
       'pale_black_text',
       cover: pale,
       accent: greyTeal,
-      mode: LyricsColorMode.dark,
       at: halfLine,
     );
     await render(
@@ -261,7 +257,6 @@ void main() {
       'pale_black_text_visualizer',
       cover: pale,
       accent: greyTeal,
-      mode: LyricsColorMode.dark,
       at: halfLine,
       bars: true,
     );
@@ -270,7 +265,6 @@ void main() {
       'red_white_text',
       cover: red,
       accent: coral,
-      mode: LyricsColorMode.light,
       at: halfLine,
     );
     await render(
@@ -278,7 +272,6 @@ void main() {
       'red_white_text_visualizer',
       cover: red,
       accent: coral,
-      mode: LyricsColorMode.light,
       at: halfLine,
       bars: true,
     );
@@ -287,7 +280,6 @@ void main() {
       'japanese_black_text',
       cover: pale,
       accent: coral,
-      mode: LyricsColorMode.dark,
       at: const Duration(seconds: 21, milliseconds: 200),
     );
     // A long line with the visualizer on, as on a phone-sized card.
@@ -296,7 +288,6 @@ void main() {
       'long_line_visualizer',
       cover: const [Color(0xFF8A5AB0), Color(0xFF5E3A7A), Color(0xFFB07A30)],
       accent: const Color(0xFFB58AD6),
-      mode: LyricsColorMode.light,
       at: const Duration(seconds: 33),
       bars: true,
     );

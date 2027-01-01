@@ -47,6 +47,49 @@ void main() {
     const title = '忘れてやらない - Never forget - kessoku band';
     const length = Duration(seconds: 222);
 
+    test('also searches the original title without its translation', () {
+      expect(NeteaseLyrics.searchTitles('Original (English) - Artist'),
+          ['Original (English) - Artist', 'Original (English)', 'Original']);
+      expect(NeteaseLyrics.searchTitles('Original'), ['Original']);
+    });
+
+    test('continues past incompatible timed releases within the cap', () async {
+      final calls = <int>[];
+      final found = [
+        for (var i = 1; i <= 4; i++)
+          NeteaseSong(id: i, name: 'Example Song', artists: 'Singer',
+              duration: length),
+      ];
+      Future<NeteaseResult?> load(NeteaseSong song) async {
+        calls.add(song.id);
+        return NeteaseResult('cut${song.id}', hasWordTiming: true);
+      }
+      final result = await NeteaseLyrics.findWordTiming(
+        found, 'Example Song', length, load, acceptsTiming: (s) => s == 'cut2',
+      );
+      expect(result?.lrc, 'cut2');
+      expect(calls, [1, 2]);
+      calls.clear();
+      expect(await NeteaseLyrics.findWordTiming(
+        found, 'Example Song', length, load, acceptsTiming: (_) => false,
+      ), isNull);
+      expect(calls, [1, 2, 3]);
+    });
+
+    test('tries another matching release once per ID for word times', () async {
+      final calls = <int>[];
+      final result = await NeteaseLyrics.findWordTiming([
+        for (final id in [1, 1, 2, 3, 4])
+          NeteaseSong(id: id, name: 'Example Song', artists: 'Singer',
+              duration: Duration(seconds: id == 2 ? 230 : 222)),
+      ], 'Example Song', length, (song) async {
+        calls.add(song.id);
+        return NeteaseResult('sample', hasWordTiming: song.id == 3);
+      });
+      expect(result?.hasWordTiming, isTrue);
+      expect(calls, [1, 3]);
+    });
+
     test('the release whose length matches, not a longer cut', () {
       final pick = NeteaseLyrics.pickSong(
         const [

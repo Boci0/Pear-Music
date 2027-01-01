@@ -113,6 +113,30 @@ void main() {
       LyricsService.clearMemoryCache();
     });
 
+    test('rechecks old automatic matches once and preserves offsets', () async {
+      const duration = Duration(minutes: 3);
+      var calls = 0;
+      LyricsService.neteaseWordTimingForTesting = (s, {duration}) async {
+        calls++;
+        return NeteaseResult(_timed([10000, 14000, 18000, 22000], texts),
+            hasWordTiming: true);
+      };
+      for (final source in ['lrclib-manual', 'lrclib']) {
+        LyricsService.setLyricsForTesting('borrow_song',
+            '$_user[pear:word-timing-checked]\n[pear:source:$source]');
+        final lines = await LyricsService.upgradeWordTiming(_song(), duration: duration);
+        if (source == 'lrclib-manual') {
+          expect(calls, 0);
+          expect(lines, isNull);
+        } else {
+          expect(lines!.every((l) => l.words.isNotEmpty), isTrue);
+          expect(LyricsService.extractOffsetMs((await LyricsService.getRawLrc(_song()))!), 150);
+          await LyricsService.upgradeWordTiming(_song(), duration: duration);
+          expect(calls, 1);
+        }
+      }
+    });
+
     test('borrows timing, keeping the hand-picked source and text', () async {
       LyricsService.setLyricsForTesting(
         'borrow_song',
