@@ -286,6 +286,11 @@ class LibraryService extends ChangeNotifier {
 
   File songFile(Song song) => File(p.join(_libraryDir!.path, song.fileName));
 
+  /// Track details can open before initialization, or before the disk
+  /// index has caught up with an import. Resolving a path needs only the root.
+  File? songFileIfReady(Song song) =>
+      _libraryDir == null ? null : songFile(song);
+
   bool hasSongFile(Song song) => _filesOnDisk.contains(song.id);
 
   /// Force a real disk check for [song] and refresh the cache.

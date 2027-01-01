@@ -1173,8 +1173,8 @@ class _ReviewToolState extends State<_ReviewTool> {
             UpdatePanel(
               info: UpdateInfo(
                 hasUpdate: true,
-                currentVersion: UpdateService.currentVersion,
-                latestVersion: '6.5.0',
+                currentVersion: '6.5.0',
+                latestVersion: UpdateService.currentVersion,
                 htmlUrl: '',
                 zipUrl: '',
                 apkUrl: '',
