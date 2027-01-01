@@ -27,6 +27,13 @@ mixin _PlayerPreload on ChangeNotifier {
 
   int? _planShuffle();
   Timer? _preloadDebounceTimer;
+  int _preloadRevision = 0;
+
+  void _setPreloading(bool active) {
+    if (_isPreloadingUpcoming == active) return;
+    _isPreloadingUpcoming = active;
+    notifyListeners();
+  }
 
   bool _isSongInLocalLibrary(String videoId) =>
       library.findLocalByVideoId(videoId) != null;
@@ -39,12 +46,24 @@ mixin _PlayerPreload on ChangeNotifier {
   // ignore: unused_element
   void _preloadUpcomingStreams({Duration delay = const Duration(seconds: 2)}) {
     _preloadDebounceTimer?.cancel();
+    // Queue edits do not change the playback token. Retire callbacks from
+    // the previous plan even when this edit leaves nothing to preload.
+    final revision = ++_preloadRevision;
+    final token = _playRequestToken;
+    bool current() =>
+        revision == _preloadRevision && token == _playRequestToken;
+    _setPreloading(false);
+    if (!current() || _loopMode == LoopSetting.one) return;
     if (_queueIndex < 0 || _queue.isEmpty) {
-      DebugLog.write('[preload] Skipping preload: queueIdx=$_queueIndex queueLen=${_queue.length}');
+      DebugLog.write(
+        '[preload] Skipping preload: queueIdx=$_queueIndex queueLen=${_queue.length}',
+      );
       return;
     }
     if (_autoRerollSeed && (_isRerolling || _autoRerollDebounceTimer != null)) {
-      DebugLog.write('[preload] Auto-reroll option is ON (reroll active/pending); waiting for reroll before preloading');
+      DebugLog.write(
+        '[preload] Auto-reroll option is ON (reroll active/pending); waiting for reroll before preloading',
+      );
       return;
     }
     const maxLookahead = 3;
@@ -75,8 +94,9 @@ mixin _PlayerPreload on ChangeNotifier {
           }
         }
       }
-      if (upcomingVideoIds.length < maxLookahead && _loopMode == LoopSetting.all) {
-        for (int idx = 0; idx <= _queueIndex; idx++) {
+      if (upcomingVideoIds.length < maxLookahead &&
+          _loopMode == LoopSetting.all) {
+        for (int idx = 0; idx < _queueIndex; idx++) {
           final s = _queue[idx];
           if (rerolledBeforePlaying(idx, s)) continue;
           if (s.sourceDeviceId == 'stream') {
@@ -94,93 +114,115 @@ mixin _PlayerPreload on ChangeNotifier {
           currentSong != null &&
           _queueIndex >= _queue.length - 1 &&
           !_isLoadingRecommendations) {
-        DebugLog.write('[preload] Queue on last song with autoplay ON, pre-fetching recommendations...');
+        DebugLog.write(
+          '[preload] Queue on last song with autoplay ON, pre-fetching recommendations...',
+        );
         unawaited(fetchAndAppendRecommendations());
       }
       DebugLog.write('[preload] No upcoming stream tracks to preload');
-      _isPreloadingUpcoming = false;
-      notifyListeners();
       return;
     }
     final uncachedTrackIds = upcomingVideoIds
-        .where((id) => !StreamCacheManager.isStreamCachedSync(id) && !_isSongInLocalLibrary(id))
+        .where(
+          (id) =>
+              !StreamCacheManager.isStreamCachedSync(id) &&
+              !_isSongInLocalLibrary(id),
+        )
         .toList();
     if (uncachedTrackIds.isEmpty) {
-      DebugLog.write('[preload] All upcoming stream tracks already cached on disk');
-      _isPreloadingUpcoming = false;
-      notifyListeners();
+      DebugLog.write(
+        '[preload] All upcoming stream tracks already cached on disk',
+      );
       return;
     }
-    final nextTrackId = uncachedTrackIds.first;
 
-    final token = _playRequestToken;
     _preloadDebounceTimer = Timer(delay, () {
-      if (token != _playRequestToken) return;
+      if (!current()) return;
       if (_isManuallyPaused || (!_player.playing && !_isLoadingTrack)) {
-        DebugLog.write('[preload] Playback is paused or idle; skipping upcoming stream preload');
-        _isPreloadingUpcoming = false;
-        notifyListeners();
+        DebugLog.write(
+          '[preload] Playback is paused or idle; skipping upcoming stream preload',
+        );
         return;
       }
-      if (_isRerolling || _isLoadingRecommendations || (_autoRerollSeed && _autoRerollDebounceTimer != null)) {
-        DebugLog.write('[preload] Reroll or recommendation in progress; deferring preload until settled');
+      if (_isRerolling ||
+          _isLoadingRecommendations ||
+          (_autoRerollSeed && _autoRerollDebounceTimer != null)) {
+        DebugLog.write(
+          '[preload] Reroll or recommendation in progress; deferring preload until settled',
+        );
         _preloadDebounceTimer = Timer(const Duration(milliseconds: 500), () {
-          if (token == _playRequestToken) {
+          if (current()) {
             _preloadUpcomingStreams(delay: Duration.zero);
           }
         });
         return;
       }
-      if (isBuffering || _bufferingVideoId != null || StreamCacheManager.isForegroundDownloadActive) {
-        DebugLog.write('[preload] Current track is still downloading/buffering; deferring preload until completion');
+      if (isBuffering ||
+          _bufferingVideoId != null ||
+          StreamCacheManager.isForegroundDownloadActive) {
+        DebugLog.write(
+          '[preload] Current track is still downloading/buffering; deferring preload until completion',
+        );
         final activeId = StreamCacheManager.activeDownloadingVideoId;
-        final inFlight = activeId != null ? StreamCacheManager.getInFlightDownload(activeId) : null;
+        final inFlight = activeId != null
+            ? StreamCacheManager.getInFlightDownload(activeId)
+            : null;
         if (inFlight != null) {
-          inFlight.whenComplete(() {
-            if (token == _playRequestToken) {
+          void resume() {
+            if (current()) {
               _preloadUpcomingStreams(delay: const Duration(milliseconds: 300));
             }
-          });
+          }
+
+          unawaited(
+            inFlight.then<void>(
+              (_) => resume(),
+              onError: (Object _) => resume(),
+            ),
+          );
         } else {
           _preloadDebounceTimer = Timer(const Duration(seconds: 1), () {
-            if (token == _playRequestToken) {
+            if (current()) {
               _preloadUpcomingStreams(delay: Duration.zero);
             }
           });
         }
         return;
       }
-      DebugLog.write(
-        '[preload] Starting 2-track sequential lookahead preloader: window=${uncachedTrackIds.take(2).toList()}',
-      );
-      _isPreloadingUpcoming = true;
-      notifyListeners();
-
-      // Always prioritize the next pick. Only sample power on a second miss,
-      // never in the playback path or on a periodic timer.
-      final nextTrackWindow = uncachedTrackIds.take(2).toList();
+      // The foreground load or a library import can fill the window while
+      // the debounce timer is waiting.
+      final nextTrackWindow = uncachedTrackIds
+          .where(
+            (id) =>
+                !StreamCacheManager.isStreamCachedSync(id) &&
+                !_isSongInLocalLibrary(id),
+          )
+          .take(2)
+          .toList();
+      if (nextTrackWindow.isEmpty) return;
+      final nextTrackId = nextTrackWindow.first;
+      _setPreloading(true);
+      if (!current()) return;
       StreamCacheManager.preloadSlidingWindow(
         nextTrackWindow,
-        canFetch: () => token == _playRequestToken &&
-            !_isManuallyPaused && _player.playing && !isBuffering &&
+        canFetch: () =>
+            current() &&
+            !_isManuallyPaused &&
+            _player.playing &&
+            !isBuffering &&
             !StreamCacheManager.isForegroundDownloadActive,
         allowSecondary: () async {
+          if (!current()) return false;
           final battery = await SessionDiagnostics.updateBatterySnapshot();
           return battery?.powerSave != true;
         },
         onTrackCached: (cachedId) {
-          DebugLog.write('[preload] onTrackCached: $cachedId');
+          if (!current()) return;
           _levelNextSong();
-          if (cachedId == nextTrackId) {
-            _isPreloadingUpcoming = false;
-            notifyListeners();
-          }
+          if (current() && cachedId == nextTrackId) _setPreloading(false);
         },
         onDone: () {
-          if (_isPreloadingUpcoming) {
-            _isPreloadingUpcoming = false;
-            notifyListeners();
-          }
+          if (current()) _setPreloading(false);
         },
       );
     });

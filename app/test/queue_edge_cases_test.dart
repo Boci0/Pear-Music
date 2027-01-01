@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -118,6 +119,99 @@ void main() {
   }
 
   Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 50));
+
+  test(
+    'tapping a queue row reuses the view and keeps its occurrence',
+    () async {
+      final [a, b, c, d] = ids.map(_streamSong).toList();
+      final (_, player) = await start([a, b, a, c], a);
+      addTearDown(player.dispose);
+      final view = player.queue;
+      await player.playSong(a, queue: view, initialIndex: 2);
+      expect(identical(player.queue, view), isTrue);
+      player.updateQueue(view);
+      expect(identical(player.queue, view), isTrue);
+      expect(player.queueIndex, 2);
+      player.addSongsToQueue([d], playNext: true);
+      expect(player.queue, [a, b, a, d, c]);
+      expect(player.queueIndex, 2);
+      player.playNext(b);
+      expect(player.queue, [a, a, b, d, c]);
+      expect(player.queueIndex, 1);
+      player.playNext(a);
+      expect(player.queue, [a, a, a, b, d, c]);
+      expect(player.queueIndex, 1);
+    },
+  );
+
+  test('edits keep the playing duplicate and skip no-op work', () async {
+    final [a, b, c, d] = ids.map(_streamSong).toList();
+    final (engine, player) = await start([a, b, a, c, d], a);
+    addTearDown(player.dispose);
+    await player.playSong(a, queue: player.queue, initialIndex: 2);
+    var notifications = 0;
+    player.addListener(() => notifications++);
+    final before = player.queue;
+    player.reorderQueue(1, 2);
+    player.removeSongsFromQueue({'missing'});
+    expect(identical(player.queue, before), isTrue);
+    expect(notifications, 0);
+    player.reorderQueue(2, 5);
+    expect(player.queueIndex, 4);
+    player.reorderQueue(1, 5);
+    expect(player.queueIndex, 3);
+    player.removeFromQueue(1);
+    expect(player.queueIndex, 2);
+    player.removeSongsFromQueue({d.id});
+    expect(player.queue, [a, a, b]);
+    expect(player.queueIndex, 1);
+    expect(engine.loaded.length, 2);
+  });
+
+  test(
+    'batch removal selects the following occurrence, not its earlier copy',
+    () async {
+      final [a, b, c, d] = ids.map(_streamSong).toList();
+      final (_, player) = await start([a, b, c, a, d], c);
+      addTearDown(player.dispose);
+      player.removeSongsFromQueue({b.id, c.id});
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(player.queue, [a, a, d]);
+      expect(player.queueIndex, 1);
+    },
+  );
+
+  test(
+    'editing the queue during a preload retires its second request',
+    () async {
+      final first = Completer<void>();
+      final finish = Completer<File?>();
+      final attempted = <String>[];
+      final old = StreamCacheManager.debugEnsureStreamCachedOverride;
+      StreamCacheManager.debugEnsureStreamCachedOverride =
+          (id, {required isPreload}) async {
+            if (!isPreload) return null;
+            attempted.add(id);
+            if (!first.isCompleted) first.complete();
+            return finish.future;
+          };
+      addTearDown(
+        () => StreamCacheManager.debugEnsureStreamCachedOverride = old,
+      );
+      final a = _streamSong(ids.first);
+      final b = _streamSong('uncached101');
+      final c = _streamSong('uncached102');
+      final (_, player) = await start([a, b, c], a);
+      addTearDown(player.dispose);
+      await first.future.timeout(const Duration(seconds: 4));
+      expect(player.isPreloadingUpcoming, isTrue);
+      player.removeSongsFromQueue({b.id, c.id});
+      expect(player.isPreloadingUpcoming, isFalse);
+      finish.complete(null);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(attempted, ['uncached101']);
+    },
+  );
 
   test('removing the current song and one before it plays the song that '
       'followed the current one', () async {

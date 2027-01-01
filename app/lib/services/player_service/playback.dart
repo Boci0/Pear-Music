@@ -11,6 +11,7 @@ mixin _PlayerPlayback
         _PlayerQueueEdit {
   // What playback and the transport controls need from the player they are
   // mixed into (the rest comes from the mixins above).
+  List<Song> get queue;
   DateTime get _lastInteraction;
   abstract int _consecutiveStreamFailures;
   set _currentLoadedFileSize(int? value);
@@ -248,6 +249,7 @@ mixin _PlayerPlayback
     _pendingNaturalAdvance = false;
     clearPlaybackError(notify: false);
     _preloadDebounceTimer?.cancel();
+    _isPreloadingUpcoming = false;
     _isAdvancing = true;
     _isLoadingTrack = true;
 
@@ -292,7 +294,7 @@ mixin _PlayerPlayback
       // A queue the listener just picked (not this queue handed back when
       // moving along it) starts with nothing added by the app, and starts
       // shuffle over: ids played in the old queue are not part of this one.
-      if (!identical(queue, _queue)) {
+      if (!identical(queue, _queue) && !identical(queue, this.queue)) {
         _autoAddedSongIds.clear();
         _shufflePlayedSongIds.clear();
         _queue = List<Song>.of(queue);
@@ -692,8 +694,9 @@ mixin _PlayerPlayback
     // A different list is a new shuffle pool: ids played in the previous
     // queue must not make songs of this one count as already played. An
     // identical list (same songs in the same order) keeps the shuffle history.
+    final reuse = identical(newQueue, _queue) || identical(newQueue, queue);
     var sameQueue = newQueue.length == _queue.length;
-    if (sameQueue) {
+    if (!reuse && sameQueue) {
       for (var i = 0; i < newQueue.length; i++) {
         if (newQueue[i].id != _queue[i].id) {
           sameQueue = false;
@@ -701,7 +704,7 @@ mixin _PlayerPlayback
         }
       }
     }
-    _queue = List.from(newQueue);
+    if (!reuse) _queue = List.of(newQueue);
     if (!sameQueue) {
       _shufflePlayedSongIds.clear();
       if (_shuffle && currentSong != null) {
@@ -713,7 +716,10 @@ mixin _PlayerPlayback
       queueTitle = sourceTitle;
     }
     if (currentSong != null) {
-      final idx = _queue.indexWhere((s) => s.id == currentSong!.id);
+      final idx = sameQueue && _queueIndex >= 0 &&
+              _queueIndex < _queue.length && _queue[_queueIndex].id == currentSong!.id
+          ? _queueIndex
+          : _queue.indexWhere((s) => s.id == currentSong!.id);
       if (idx >= 0) {
         _queueIndex = idx;
       } else {
@@ -1129,6 +1135,7 @@ mixin _PlayerPlayback
       LoopSetting.one => LoopSetting.off,
     };
     _syncEngineLoop();
+    if (_player.playing) _preloadUpcomingStreams(delay: const Duration(milliseconds: 500));
     _publishNotificationState();
     notifyListeners();
     return Future.value();

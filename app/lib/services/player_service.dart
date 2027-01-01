@@ -606,6 +606,7 @@ class PlayerService extends ChangeNotifier with
   bool get sleepTimerEndOfSong => _sleep.endOfSong;
   bool get sleepTimerEndOfQueue => _sleep.endOfQueue;
 
+  @override
   List<Song> get queue => _queueView;
   int get queueIndex {
     _syncQueueIndexWithCurrentSong();
@@ -1185,6 +1186,7 @@ class PlayerService extends ChangeNotifier with
   @override
   void _resetAbandonedLoad() {
     _preloadDebounceTimer?.cancel();
+    _isPreloadingUpcoming = false;
     StreamCacheManager.cancelPreload();
     if (_isLoadingTrack || _isBufferingNext) {
       _pendingSeek = null;

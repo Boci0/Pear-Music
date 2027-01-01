@@ -32,17 +32,23 @@ mixin _PlayerQueueEdit on ChangeNotifier {
     _shufflePlayedSongIds.remove(song.id);
     _lockedSongIds.add(song.id);
 
-    final mutableQueue = List<Song>.from(_queue);
-    mutableQueue.removeWhere((s) => s.id == song.id);
-
-    // Compute insertion position directly against mutableQueue so any prior
-    // index shift cannot cause an off-by-one or N+2 displacement.
-    final currentIdx = mutableQueue.indexWhere((s) => s.id == currentSong!.id);
-    final insertIndex = (currentIdx >= 0) ? currentIdx + 1 : 0;
-
-    mutableQueue.insert(insertIndex, song);
-    _queue = mutableQueue;
-    _queueIndex = currentIdx >= 0 ? currentIdx : _queue.indexWhere((s) => s.id == currentSong!.id);
+    _syncQueueIndexWithCurrentSong();
+    // Keep the active occurrence in place even if this is a request to
+    // replay the current song. Keep earlier plays of that song in history.
+    final updated = <Song>[];
+    final active = _queueIndex;
+    final replay = song.id == currentSong!.id;
+    for (var i = 0; i < _queue.length; i++) {
+      if (i == active) {
+        _queueIndex = updated.length;
+        updated.add(_queue[i]);
+        updated.add(song);
+      } else if (_queue[i].id != song.id || (replay && i < active)) {
+        updated.add(_queue[i]);
+      }
+    }
+    if (active < 0 || active >= _queue.length) updated.add(song);
+    _queue = updated;
     _updateActiveQueueCacheProtection();
     _preloadUpcomingStreams();
     notifyListeners();
@@ -77,16 +83,11 @@ mixin _PlayerQueueEdit on ChangeNotifier {
         _lockedSongIds.add(s.id);
       }
     }
-    final mutableQueue = List<Song>.from(_queue);
-    if (playNext) {
-      final currentIdx = mutableQueue.indexWhere((s) => s.id == currentSong!.id);
-      final insertIndex = (currentIdx >= 0) ? currentIdx + 1 : mutableQueue.length;
-      mutableQueue.insertAll(insertIndex, songs);
-    } else {
-      mutableQueue.addAll(songs);
-    }
-    _queue = mutableQueue;
     _syncQueueIndexWithCurrentSong();
+    final insertAt = playNext && _queueIndex >= 0 && _queueIndex < _queue.length
+        ? _queueIndex + 1
+        : _queue.length;
+    _queue = [..._queue.take(insertAt), ...songs, ..._queue.skip(insertAt)];
     _updateActiveQueueCacheProtection();
     _preloadUpcomingStreams();
     notifyListeners();
@@ -102,11 +103,20 @@ mixin _PlayerQueueEdit on ChangeNotifier {
     if (oldIndex < newIndex) {
       newIndex -= 1;
     }
+    if (oldIndex == newIndex) return;
+    _syncQueueIndexWithCurrentSong();
+    // Index arithmetic also works when the same Song object appears twice.
+    if (_queueIndex == oldIndex) {
+      _queueIndex = newIndex;
+    } else if (oldIndex < _queueIndex && _queueIndex <= newIndex) {
+      _queueIndex--;
+    } else if (newIndex <= _queueIndex && _queueIndex < oldIndex) {
+      _queueIndex++;
+    }
     final mutableQueue = List<Song>.from(_queue);
     final item = mutableQueue.removeAt(oldIndex);
     mutableQueue.insert(newIndex, item);
     _queue = mutableQueue;
-    _syncQueueIndexWithCurrentSong();
     _updateActiveQueueCacheProtection();
     _preloadUpcomingStreams();
     notifyListeners();
@@ -126,20 +136,22 @@ mixin _PlayerQueueEdit on ChangeNotifier {
     final mutableQueue = List<Song>.from(_queue);
     mutableQueue.removeAt(index);
     _queue = mutableQueue;
-    _syncQueueIndexWithCurrentSong();
-    _shufflePlayedSongIds.remove(removedSong.id);
-    _lockedSongIds.remove(removedSong.id);
-    _updateActiveQueueCacheProtection();
+    if (index < _queueIndex) _queueIndex--;
+    if (!_queue.any((s) => s.id == removedSong.id)) {
+      _shufflePlayedSongIds.remove(removedSong.id);
+      _lockedSongIds.remove(removedSong.id);
+    }
 
     if (isRemovingCurrent) {
       final nextIdx = index < _queue.length ? index : 0;
       _queueIndex = nextIdx;
       final nextSong = _queue[_queueIndex];
       currentSong = nextSong;
+      _updateActiveQueueCacheProtection();
       notifyListeners();
       unawaited(playSong(nextSong, queue: _queue, initialIndex: nextIdx));
     } else {
-      _syncQueueIndexWithCurrentSong();
+      _updateActiveQueueCacheProtection();
       _preloadUpcomingStreams();
       notifyListeners();
     }
@@ -147,7 +159,19 @@ mixin _PlayerQueueEdit on ChangeNotifier {
 
   void removeSongsFromQueue(Set<String> songIds) {
     if (songIds.isEmpty || _queue.isEmpty) return;
-    final remaining = _queue.where((s) => !songIds.contains(s.id)).toList();
+    _syncQueueIndexWithCurrentSong();
+    // Count survivors before the cursor while filtering. If the active row
+    // is removed, this same slot is occupied by its first surviving successor.
+    final remaining = <Song>[];
+    var cursor = _queueIndex;
+    for (var i = 0; i < _queue.length; i++) {
+      if (songIds.contains(_queue[i].id)) {
+        if (i < _queueIndex) cursor--;
+      } else {
+        remaining.add(_queue[i]);
+      }
+    }
+    if (remaining.length == _queue.length) return;
     if (remaining.isEmpty) {
       unawaited(stop());
       return;
@@ -156,32 +180,18 @@ mixin _PlayerQueueEdit on ChangeNotifier {
       _shufflePlayedSongIds.remove(id);
       _lockedSongIds.remove(id);
     }
-    final currentAffected = currentSong != null && songIds.contains(currentSong!.id);
-    _syncQueueIndexWithCurrentSong();
-    // The first surviving song after the current one (removed songs before
-    // it shift the indexes, so the old index cannot be reused as is).
-    Song? following;
-    for (var i = _queueIndex + 1; i < _queue.length; i++) {
-      if (!songIds.contains(_queue[i].id)) {
-        following = _queue[i];
-        break;
-      }
-    }
+    final currentAffected =
+        currentSong != null && songIds.contains(currentSong!.id);
     _queue = remaining;
+    _queueIndex = cursor >= remaining.length ? 0 : cursor;
     if (currentAffected) {
-      final nextIdx = following == null
-          ? 0
-          : _queue.indexWhere((s) => identical(s, following));
-      _queueIndex = nextIdx < 0 ? 0 : nextIdx;
+      if (_queueIndex < 0) _queueIndex = 0;
       final nextSong = _queue[_queueIndex];
       currentSong = nextSong;
       _updateActiveQueueCacheProtection();
       notifyListeners();
       unawaited(playSong(nextSong, queue: _queue, initialIndex: _queueIndex));
     } else {
-      if (currentSong != null) {
-        _queueIndex = _queue.indexWhere((s) => s.id == currentSong!.id);
-      }
       _updateActiveQueueCacheProtection();
       _preloadUpcomingStreams();
       notifyListeners();
